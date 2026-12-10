@@ -437,21 +437,8 @@ func applyWildcardEffects(statBlock map[string]any, effects []Effect) error {
 	accumulating := isAccumulatingOp(effects[0].Operation)
 
 	for _, rv := range resolved {
-		for _, eff := range effects {
-			if evaluateConditional(statBlock, eff.Conditional, rv.ArrayIndex) {
-				eff, skip, err := withComputedValue(statBlock, eff)
-				if err != nil {
-					return err
-				}
-				if !skip {
-					if err := applyOperation(statBlock, rv, eff); err != nil {
-						return err
-					}
-				}
-				if !accumulating {
-					break // first match wins for non-accumulating ops
-				}
-			}
+		if err := applyToElement(statBlock, rv, effects, accumulating); err != nil {
+			return err
 		}
 	}
 
@@ -467,6 +454,32 @@ func applyWildcardEffects(statBlock map[string]any, effects []Effect) error {
 	}
 
 	return nil
+}
+
+// applyToElement applies a wildcard group to one resolved element: every
+// matching effect for accumulating ops, else the first match only.
+func applyToElement(statBlock map[string]any, rv ResolvedValue, effects []Effect, accumulating bool) error {
+	for _, eff := range effects {
+		if !evaluateConditional(statBlock, eff.Conditional, rv.ArrayIndex) {
+			continue
+		}
+		if err := applyComputed(statBlock, rv, eff); err != nil {
+			return err
+		}
+		if !accumulating {
+			return nil // first match wins for non-accumulating ops
+		}
+	}
+	return nil
+}
+
+// applyComputed resolves eff's value_from, then applies it at rv.
+func applyComputed(statBlock map[string]any, rv ResolvedValue, eff Effect) error {
+	eff, skip, err := withComputedValue(statBlock, eff)
+	if err != nil || skip {
+		return err
+	}
+	return applyOperation(statBlock, rv, eff)
 }
 
 // setMovementName rebuilds a speed item's display name around its computed
@@ -607,33 +620,12 @@ var traditionSkills = map[string]string{
 // it. A creature with no recognised tradition is left alone, with a warning:
 // the template asked for something this creature can't take.
 func applySetTraditionSkill(statBlock map[string]any, rv ResolvedValue, eff Effect) error {
-	traditions, err := resolvePath(statBlock, "$.offense.offensive_actions[*].spells.spell_tradition")
+	names, err := traditionSkillNames(statBlock)
 	if err != nil {
-		return fmt.Errorf("resolve spell traditions: %w", err)
+		return err
 	}
 	skills, _ := rv.Get().([]any)
-	set := false
-	for _, t := range traditions {
-		tradition, _ := t.Get().(string)
-		name, ok := traditionSkills[strings.ToLower(tradition)]
-		if !ok {
-			continue
-		}
-		set = true
-		found := false
-		for _, sk := range skills {
-			if m, ok := sk.(map[string]any); ok && strings.EqualFold(abilityName(m), name) {
-				m["value"] = eff.Value
-				found = true
-			}
-		}
-		if !found {
-			skills = append(skills, map[string]any{
-				"name": name, "value": eff.Value, "subtype": "skill", "type": "stat_block_section",
-			})
-		}
-	}
-	if !set {
+	if len(names) == 0 {
 		slog.Warn("set_tradition_skill: creature has no spell tradition, effect skipped")
 		// Don't leave behind the empty skills array resolveOrCreate made.
 		if m, ok := rv.Parent.(map[string]any); ok && len(skills) == 0 {
@@ -641,8 +633,41 @@ func applySetTraditionSkill(statBlock map[string]any, rv ResolvedValue, eff Effe
 		}
 		return nil
 	}
+	for _, name := range names {
+		skills = setSkill(skills, name, eff.Value)
+	}
 	rv.Set(skills)
 	return nil
+}
+
+// traditionSkillNames lists the skill linked to each recognised spell
+// tradition on the creature's spellcasting blocks.
+func traditionSkillNames(statBlock map[string]any) ([]string, error) {
+	traditions, err := resolvePath(statBlock, "$.offense.offensive_actions[*].spells.spell_tradition")
+	if err != nil {
+		return nil, fmt.Errorf("resolve spell traditions: %w", err)
+	}
+	var names []string
+	for _, t := range traditions {
+		tradition, _ := t.Get().(string)
+		if name, ok := traditionSkills[strings.ToLower(tradition)]; ok {
+			names = append(names, name)
+		}
+	}
+	return names, nil
+}
+
+// setSkill sets a named skill's value, adding the skill when absent.
+func setSkill(skills []any, name string, value any) []any {
+	for _, sk := range skills {
+		if m, ok := sk.(map[string]any); ok && strings.EqualFold(abilityName(m), name) {
+			m["value"] = value
+			return skills
+		}
+	}
+	return append(skills, map[string]any{
+		"name": name, "value": value, "subtype": "skill", "type": "stat_block_section",
+	})
 }
 
 // sizeLadder orders the PF2 size categories for size_increment stepping.
