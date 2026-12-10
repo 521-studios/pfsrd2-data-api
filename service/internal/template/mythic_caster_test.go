@@ -86,6 +86,13 @@ func TestMythicKnowledge(t *testing.T) {
 	if skill(sb, "Arcana") != float64(3) || len(sb["statistics"].(map[string]any)["skills"].([]any)) != 2 {
 		t.Errorf("non-caster changed: %v", sb["statistics"])
 	}
+	// Skill-less non-caster: no empty skills array left behind.
+	sb = casterBlock(12)
+	delete(sb["statistics"].(map[string]any), "skills")
+	applyChangeJSON(t, sb, mythicKnowledge)
+	if _, ok := sb["statistics"].(map[string]any)["skills"]; ok {
+		t.Errorf("empty skills array created: %v", sb["statistics"])
+	}
 }
 
 func TestSpellTableValueFrom(t *testing.T) {

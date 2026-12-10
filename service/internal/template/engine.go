@@ -635,6 +635,10 @@ func applySetTraditionSkill(statBlock map[string]any, rv ResolvedValue, eff Effe
 	}
 	if !set {
 		slog.Warn("set_tradition_skill: creature has no spell tradition, effect skipped")
+		// Don't leave behind the empty skills array resolveOrCreate made.
+		if m, ok := rv.Parent.(map[string]any); ok && len(skills) == 0 {
+			delete(m, rv.Key.(string))
+		}
 		return nil
 	}
 	rv.Set(skills)
