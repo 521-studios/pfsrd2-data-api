@@ -1,0 +1,13 @@
+{
+  "source": {
+    "base": "monsters/monster_core/ogre_boss.json",
+    "template": "monster_templates/war_of_immortals/mythic_brute.json",
+    "published": "monsters/war_of_immortals/mythic_ogre_boss.json"
+  },
+  "known": {
+    "abilities: engine [bellowing command, brutish athleticism, darkvision, mythic ferocity, mythic resistance, reactive strike, sweeping hook, titanic] != published [bellowing command, darkvision, mythic ferocity, reactive strike, sweeping hook, titanic might]": "bd_521Studios-e1fw: mythic pool applied wholesale, not a GM pick; bd_521Studios-dvjq: Titanic vs Titanic Might; Mythic Resistance as resistance",
+    "resistances: engine [] != published [mythic resistance]": "bd_521Studios-dvjq: Titanic vs Titanic Might; Mythic Resistance as resistance",
+    "senses: engine [darkvision, mythic weakness (weak-willed)] != published [darkvision]": "bd_521Studios-o8q6: Mythic Weakness misrouted into senses",
+    "traits: engine [giant, humanoid, large] != published [giant, humanoid, large, mythic]": "bd_521Studios-z71y: mythic templates add no Mythic trait"
+  }
+}
