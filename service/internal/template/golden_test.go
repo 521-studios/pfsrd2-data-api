@@ -257,26 +257,28 @@ func TestGoldenTemplatePairs_SelfTest(t *testing.T) {
 		t.Fatalf("self-compare not clean: %v %v", gated, drift)
 	}
 
-	for name, mutate := range map[string]func(sb map[string]any){
+	// Keyed by the diff field each mutation must be caught on.
+	for field, mutate := range map[string]func(sb map[string]any){
 		"level": func(sb map[string]any) { sb["creature_type"].(map[string]any)["level"] = float64(99) },
-		"trait": func(sb map[string]any) {
+		"traits": func(sb map[string]any) {
 			ct := sb["creature_type"].(map[string]any)
 			ct["traits"] = append(gslice(ct["traits"]), map[string]any{"name": "Fiend"})
 		},
-		"immunity": func(sb map[string]any) {
+		"immunities": func(sb map[string]any) {
 			hp := gslice(gmap(sb, "defense", "hitpoints"))[0].(map[string]any)
 			hp["immunities"] = []any{}
 		},
-		"ability": func(sb map[string]any) {
+		"abilities": func(sb map[string]any) {
 			hp := gslice(gmap(sb, "defense", "hitpoints"))[0].(map[string]any)
 			hp["automatic_abilities"] = append(gslice(hp["automatic_abilities"]), map[string]any{"subtype": "ability", "name": "Bogus Aura"})
 		},
-		"ac (gated)": func(sb map[string]any) { sb["defense"].(map[string]any)["ac"].(map[string]any)["value"] = float64(1) },
+		"ac": func(sb map[string]any) { sb["defense"].(map[string]any)["ac"].(map[string]any)["value"] = float64(1) },
 	} {
 		bad := deepCopy(res.Creature).(map[string]any)
 		mutate(bad["stat_block"].(map[string]any))
-		if gated, _ := diffGoldenFacts(engine, extractGoldenFacts(bad), true); len(gated) == 0 {
-			t.Errorf("known-bad %q was not caught", name)
+		gated, _ := diffGoldenFacts(engine, extractGoldenFacts(bad), true)
+		if len(gated) != 1 || !strings.HasPrefix(gated[0], field+":") {
+			t.Errorf("known-bad %q: want exactly one %q diff, got %v", field, field, gated)
 		}
 	}
 }

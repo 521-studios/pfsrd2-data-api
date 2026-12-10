@@ -6,7 +6,7 @@
   },
   "known": {
     "abilities: engine [ambush excellence, carry off prey, constrict, darkvision, hazard immunity, mythic resilience, skittering assault, skittering reposition] != published [carry off prey, constrict, darkvision, hazard immunity, skittering assault, skittering reposition]": "bd_521Studios-e1fw: mythic pool applied wholesale, not a GM pick",
-    "senses: engine [darkvision, mythic weakness] != published [darkvision]": "bd_521Studios-o8q6: Mythic Weakness misrouted into senses",
+    "senses: engine [darkvision, mythic weakness] != published [darkvision]": "bd_521Studios-e1fw: published took no Mythic Weakness (pool should be a pick); bd_521Studios-o8q6: engine also misroutes it into senses",
     "traits: engine [aberration, large] != published [aberration, large, mythic]": "bd_521Studios-z71y: mythic templates add no Mythic trait"
   }
 }
