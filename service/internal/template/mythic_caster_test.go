@@ -9,10 +9,10 @@ import (
 // Devastating Magic is replace + spell-table value_from in a level chain,
 // Mythic Knowledge is set_tradition_skill.
 const devastatingMagic = `{"change_category":"spells","effects":[
- {"operation":"replace","target":"$.offense.offensive_actions[*].spells.saving_throw.dc","value_from":"$.creature_type.level | extreme_spell_dc_for_level","conditional":"$.creature_type.level >= 11"},
- {"operation":"replace","target":"$.offense.offensive_actions[*].spells.saving_throw.dc","value_from":"$.creature_type.level | high_spell_dc_for_level","conditional":"default"},
- {"operation":"replace","target":"$.offense.offensive_actions[*].spells.spell_attack","value_from":"$.creature_type.level | extreme_spell_attack_for_level","conditional":"$.creature_type.level >= 11"},
- {"operation":"replace","target":"$.offense.offensive_actions[*].spells.spell_attack","value_from":"$.creature_type.level | high_spell_attack_for_level","conditional":"default"}]}`
+ {"operation":"raise_to","target":"$.offense.offensive_actions[*].spells.saving_throw.dc","value_from":"$.creature_type.level | extreme_spell_dc_for_level","conditional":"$.creature_type.level >= 11"},
+ {"operation":"raise_to","target":"$.offense.offensive_actions[*].spells.saving_throw.dc","value_from":"$.creature_type.level | high_spell_dc_for_level","conditional":"default"},
+ {"operation":"raise_to","target":"$.offense.offensive_actions[*].spells.spell_attack","value_from":"$.creature_type.level | extreme_spell_attack_for_level","conditional":"$.creature_type.level >= 11"},
+ {"operation":"raise_to","target":"$.offense.offensive_actions[*].spells.spell_attack","value_from":"$.creature_type.level | high_spell_attack_for_level","conditional":"default"}]}`
 
 const mythicKnowledge = `{"change_category":"skills","effects":[{"operation":"set_tradition_skill","target":"$.statistics.skills","value_from":"$.creature_type.level | extreme_for_level"}]}`
 
@@ -108,5 +108,51 @@ func TestSpellTableValueFrom(t *testing.T) {
 		if err != nil || got != tc.want {
 			t.Errorf("%s L%v: got %v (%v), want %v", tc.op, tc.level, got, err, tc.want)
 		}
+	}
+}
+
+// raise_to never lowers: a DC/attack already above the table stays put
+// (Devon 2026-12-10: max(base, table)).
+func TestDevastatingMagicNeverLowers(t *testing.T) {
+	sb := casterBlock(5, "Arcane")
+	sp := sb["offense"].(map[string]any)["offensive_actions"].([]any)[0].(map[string]any)["spells"].(map[string]any)
+	sp["saving_throw"].(map[string]any)["dc"] = float64(30)
+	sp["spell_attack"] = float64(20)
+	applyChangeJSON(t, sb, devastatingMagic)
+	if sp["saving_throw"].(map[string]any)["dc"] != float64(30) || sp["spell_attack"] != float64(20) {
+		t.Errorf("raise_to lowered: %v", sp)
+	}
+}
+
+// An unanswered select applies its "default": true option; a caller answer
+// (even an explicit empty one) wins. Skeleton Necril shape.
+func TestSelectionDefaultOption(t *testing.T) {
+	var tmpl TemplateJSON
+	js := `{"monster_template":{"changes":[{"change_category":"traits","effects":[{"operation":"select","target":"$.creature_type.creature_types",
+	  "selection":{"type":"select","min":1,"max":1,"options":[
+	    {"name":"Mindless","effects":[{"operation":"add_item","target":"$.creature_type.creature_types","name":"Mindless"}]},
+	    {"name":"Not mindless","default":true,"effects":[{"operation":"add_item","target":"$.statistics.languages.languages","item":{"name":"Necril"}}]}]}}]}]}}`
+	if err := json.Unmarshal([]byte(js), &tmpl); err != nil {
+		t.Fatal(err)
+	}
+	langs := func(chosen []SelectionChoice) int {
+		creature := map[string]any{"stat_block": map[string]any{
+			"creature_type": map[string]any{"creature_types": []any{}},
+			"statistics":    map[string]any{"languages": map[string]any{"languages": []any{}}},
+		}}
+		res, err := ApplyWithSelections(creature, tmpl, chosen)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(res.Creature["stat_block"].(map[string]any)["statistics"].(map[string]any)["languages"].(map[string]any)["languages"].([]any))
+	}
+	if n := langs(nil); n != 1 {
+		t.Errorf("unanswered: want Necril added by default, got %d languages", n)
+	}
+	if n := langs([]SelectionChoice{{ID: "c0/e0", OptionIndices: []int{0}}}); n != 0 {
+		t.Errorf("answered Mindless: want no Necril, got %d", n)
+	}
+	if n := langs([]SelectionChoice{{ID: "c0/e0"}}); n != 0 {
+		t.Errorf("explicit empty answer: want no default, got %d", n)
 	}
 }

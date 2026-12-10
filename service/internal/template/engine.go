@@ -116,6 +116,7 @@ func ApplyWithSelectionsResolver(creature map[string]any, tmpl TemplateJSON, cho
 	// template document. Clients storing selections long-term (deep links)
 	// should pin template_version; a data regen that reorders changes
 	// re-points ids.
+	chosen = withDefaultChoices(chosen, selections, byID)
 	applied, appliedIDs, err := applySelections(working, statBlock, chosen, byID, pool, tmpl.Sections, resolver)
 	if err != nil {
 		return nil, err
@@ -597,6 +598,8 @@ func applyOperation(statBlock map[string]any, rv ResolvedValue, eff Effect) erro
 		return applyRemoveAllExcept(rv, eff)
 	case "size_increment":
 		return applySizeIncrement(statBlock, rv, eff)
+	case "raise_to":
+		return applyRaiseTo(statBlock, rv, eff)
 	case "set_tradition_skill":
 		return applySetTraditionSkill(statBlock, rv, eff)
 	case "select":
@@ -606,6 +609,53 @@ func applyOperation(statBlock map[string]any, rv ResolvedValue, eff Effect) erro
 	default:
 		return fmt.Errorf("unsupported operation: %s", eff.Operation)
 	}
+}
+
+// applyRaiseTo replaces a number only when the new value is higher, so a
+// template floor never lowers a creature that already beats it (Devastating
+// Magic: "uses the high spell DC" means at least high).
+func applyRaiseTo(statBlock map[string]any, rv ResolvedValue, eff Effect) error {
+	oldVal, oldOK := toFloat64(rv.Get())
+	newVal, newOK := toFloat64(eff.Value)
+	if !newOK {
+		return fmt.Errorf("raise_to needs a numeric value, got %T", eff.Value)
+	}
+	if oldOK && oldVal >= newVal {
+		return nil
+	}
+	return applyReplace(statBlock, rv, eff)
+}
+
+// withDefaultChoices answers each unanswered selection that marks one
+// option "default": true with that option (skeleton/zombie: an unanswered
+// Mindless/Not mindless pick means Not mindless, which adds Necril).
+// Caller answers always win.
+func withDefaultChoices(chosen []SelectionChoice, selections []any, byID map[string]selectRef) []SelectionChoice {
+	answered := map[string]bool{}
+	for _, c := range chosen {
+		answered[c.ID] = true
+	}
+	for _, sel := range selections {
+		id, _ := sel.(map[string]any)["id"].(string)
+		if answered[id] {
+			continue
+		}
+		if idx, ok := defaultOption(byID[id].eff.Selection); ok {
+			chosen = append(chosen, SelectionChoice{ID: id, OptionIndices: []int{idx}})
+		}
+	}
+	return chosen
+}
+
+// defaultOption returns the index of the option flagged "default": true.
+func defaultOption(sel map[string]any) (int, bool) {
+	opts, _ := sel["options"].([]any)
+	for i, o := range opts {
+		if m, ok := o.(map[string]any); ok && m["default"] == true {
+			return i, true
+		}
+	}
+	return 0, false
 }
 
 // traditionSkills maps a spell tradition to its linked skill (mythic
