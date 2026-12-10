@@ -5,8 +5,8 @@
     "published": "monsters/war_of_immortals/mythic_ogre_boss.json"
   },
   "known": {
-    "abilities: engine [bellowing command, brutish athleticism, darkvision, mythic ferocity, mythic resistance, reactive strike, sweeping hook, titanic] != published [bellowing command, darkvision, mythic ferocity, reactive strike, sweeping hook, titanic might]": "bd_521Studios-e1fw: mythic pool applied wholesale, not a GM pick; allowed (bd_521Studios-dvjq, Devon 2026-12-10: keep template text): template names the ability 'Titanic' where published prints 'Titanic Might', and grants Mythic Resistance as an ability where published lists it under resistances",
-    "resistances: engine [] != published [mythic resistance]": "allowed (bd_521Studios-dvjq, Devon 2026-12-10: keep template text): template names the ability 'Titanic' where published prints 'Titanic Might', and grants Mythic Resistance as an ability where published lists it under resistances",
+    "abilities: engine [bellowing command, brutish athleticism, darkvision, mythic ferocity, mythic resistance, reactive strike, sweeping hook, titanic] != published [bellowing command, darkvision, mythic ferocity, reactive strike, sweeping hook, titanic might]": "bd_521Studios-e1fw: mythic pool applied wholesale, not a GM pick; pending PFSRD2-Parser-83y1: parser splits 'Titanic Might' into 'Titanic' + text 'Might ...'; allowed (bd_521Studios-dvjq, Devon 2026-12-10: keep template text): template grants Mythic Resistance as an ability where published lists it under resistances",
+    "resistances: engine [] != published [mythic resistance]": "allowed (bd_521Studios-dvjq, Devon 2026-12-10: keep template text): template grants Mythic Resistance as an ability where published lists it under resistances",
     "senses: engine [darkvision, mythic weakness (weak-willed)] != published [darkvision]": "bd_521Studios-e1fw: published took no Mythic Weakness (pool should be a pick); bd_521Studios-o8q6: engine also misroutes it into senses",
     "traits: engine [giant, humanoid, large] != published [giant, humanoid, large, mythic]": "bd_521Studios-z71y: mythic templates add no Mythic trait"
   }
