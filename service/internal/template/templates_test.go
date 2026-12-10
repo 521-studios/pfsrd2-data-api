@@ -650,3 +650,19 @@ func TestEvaluateValueFrom_HighForLevel(t *testing.T) {
 		t.Errorf("expected 13 for level 5 high_for_level, got %v", val)
 	}
 }
+
+// Extreme column, anchored on the published War of Immortals mythic pairs
+// (odq2 golden: griffon L4 Acrobatics 15, ogre boss L7 Athletics 20,
+// gogiteth L12 Stealth 28), plus the out-of-table clamps.
+func TestEvaluateValueFrom_ExtremeForLevel(t *testing.T) {
+	for level, want := range map[float64]float64{4: 15, 7: 20, 12: 28, -2: 8, 25: 48} {
+		sb := map[string]any{"creature_type": map[string]any{"level": level}}
+		val, err := evaluateValueFrom(sb, "$.statistics.skills | extreme_for_level", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if val != want {
+			t.Errorf("level %v extreme_for_level: want %v, got %v", level, want, val)
+		}
+	}
+}

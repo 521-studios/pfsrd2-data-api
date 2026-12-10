@@ -5,7 +5,7 @@
     "published": "monsters/war_of_immortals/mythic_griffon.json"
   },
   "known": {
-    "abilities: engine [darkvision, deadly striker, flying strafe, mythic mobility, mythic weakness (infirmity), pounce, regal shriek, scent, unimpeded] != published [darkvision, deadly striker, flying strafe, pounce, regal shriek, scent, unimpeded]": "bd_521Studios-e1fw: mythic pool applied wholesale, not a GM pick",
+    "abilities: engine [darkvision, deadly striker, flying strafe, mythic mobility, mythic weakness (infirmity), pounce, regal shriek, scent, unimpeded] != published [darkvision, deadly striker, flying strafe, pounce, regal shriek, scent, unimpeded]": "pending bd_521Studios-e1fw: mythic role templates need explicit changes (actionable abilities added, stat directives as numbers); Mythic Weakness: allowed (Devon 2026-12-10, rules text lists it; published samples omit it)",
     "traits: engine [animal, large] != published [animal, large, mythic]": "bd_521Studios-z71y: mythic templates add no Mythic trait"
   }
 }

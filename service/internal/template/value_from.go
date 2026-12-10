@@ -115,7 +115,9 @@ func evaluateAggregateOp(statBlock map[string]any, path, op string) (float64, er
 	case "min":
 		return resolveAggregate(statBlock, path, math.Min)
 	case "high_for_level":
-		return resolveHighForLevel(statBlock, path)
+		return skillForLevel(statBlock, op, highSkill, 5, 45)
+	case "extreme_for_level":
+		return skillForLevel(statBlock, op, extremeSkill, 8, 48)
 	default:
 		return 0, fmt.Errorf("unknown value_from operator: %s", op)
 	}
@@ -165,37 +167,41 @@ func resolveSingleNumeric(statBlock map[string]any, path string) (float64, error
 	return v, nil
 }
 
-// resolveHighForLevel looks up the "high" skill value from the PF2e building
-// rules table based on the creature's level. The path parameter is unused —
-// high_for_level always derives from creature level.
-func resolveHighForLevel(statBlock map[string]any, _ string) (float64, error) {
+// PF2e building rules, skills table (GM Core p.116 / AoN Rules 2874), by
+// creature level. Corrupt uses HIGH; the mythic roles' "extreme skill value
+// for a creature of its level" (War of Immortals) use EXTREME. Mixing the two
+// once gave Corrupt on a level-10 creature +25 instead of +22.
+var highSkill = map[int]float64{
+	-1: 5, 0: 6, 1: 7, 2: 8, 3: 10, 4: 12, 5: 13,
+	6: 15, 7: 17, 8: 18, 9: 20, 10: 22, 11: 23, 12: 25,
+	13: 27, 14: 28, 15: 30, 16: 32, 17: 33, 18: 35,
+	19: 37, 20: 38, 21: 40, 22: 42, 23: 43, 24: 45,
+}
+
+var extremeSkill = map[int]float64{
+	-1: 8, 0: 9, 1: 10, 2: 11, 3: 13, 4: 15, 5: 16,
+	6: 18, 7: 20, 8: 21, 9: 23, 10: 25, 11: 26, 12: 28,
+	13: 30, 14: 31, 15: 33, 16: 35, 17: 36, 18: 38,
+	19: 40, 20: 41, 21: 43, 22: 45, 23: 46, 24: 48,
+}
+
+// skillForLevel looks up a skills-table column by the creature's level;
+// levels outside -1..24 clamp to the column's ends. The value_from path is
+// unused: these operators always derive from creature level.
+func skillForLevel(statBlock map[string]any, op string, table map[int]float64, lowest, highest float64) (float64, error) {
 	level, ok := resolveScalar(statBlock, "$.creature_type.level")
 	if !ok {
-		return 0, fmt.Errorf("%w: no creature level for high_for_level", ErrValueFromPath)
+		return 0, fmt.Errorf("%w: no creature level for %s", ErrValueFromPath, op)
 	}
 	lvl, ok := toFloat64(level)
 	if !ok {
 		return 0, fmt.Errorf("%w: creature level is not numeric (%T: %v)", ErrValueFromShape, level, level)
 	}
-
-	// PF2e building rules, skills table (GM Core p.116 / AoN Rules 2874):
-	// this is the HIGH column. The previous values were the EXTREME column
-	// verbatim — Corrupt on a level-10 creature granted +25 instead of +22.
-	highSkill := map[int]float64{
-		-1: 5, 0: 6, 1: 7, 2: 8, 3: 10, 4: 12, 5: 13,
-		6: 15, 7: 17, 8: 18, 9: 20, 10: 22, 11: 23, 12: 25,
-		13: 27, 14: 28, 15: 30, 16: 32, 17: 33, 18: 35,
-		19: 37, 20: 38, 21: 40, 22: 42, 23: 43, 24: 45,
+	if v, ok := table[int(lvl)]; ok {
+		return v, nil
 	}
-
-	v, ok := highSkill[int(lvl)]
-	if !ok {
-		// Extrapolate for out-of-range levels
-		if lvl < -1 {
-			v = 5
-		} else {
-			v = 45
-		}
+	if lvl < -1 {
+		return lowest, nil
 	}
-	return v, nil
+	return highest, nil
 }
