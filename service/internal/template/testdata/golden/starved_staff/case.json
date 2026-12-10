@@ -1,0 +1,14 @@
+{
+  "source": {
+    "base": "monsters/book_of_the_dead/gashadokuro.json",
+    "template": "monster_templates/bestiary/elite.json",
+    "published": "monsters/pathfinder_154_siege_of_the_dinosaurs/starved_staff.json"
+  },
+  "gate_numbers": true,
+  "known": {
+    "ac: engine 35 != published 32": "published deviation: Paizo authored Starved Staff below the base despite the Elite graft",
+    "fort: engine 28 != published 24": "published deviation: Paizo authored Starved Staff below the base despite the Elite graft",
+    "ref: engine 23 != published 16": "published deviation: Paizo authored Starved Staff below the base despite the Elite graft",
+    "will: engine 26 != published 21": "published deviation: Paizo authored Starved Staff below the base despite the Elite graft"
+  }
+}

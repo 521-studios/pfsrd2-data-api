@@ -1,0 +1,11 @@
+{
+  "source": {
+    "base": "monsters/monster_core/griffon.json",
+    "template": "monster_templates/war_of_immortals/mythic_striker.json",
+    "published": "monsters/war_of_immortals/mythic_griffon.json"
+  },
+  "known": {
+    "abilities: engine [darkvision, deadly striker, flying strafe, mythic mobility, mythic weakness (infirmity), pounce, regal shriek, scent, unimpeded] != published [darkvision, deadly striker, flying strafe, pounce, regal shriek, scent, unimpeded]": "bd_521Studios-e1fw: mythic pool applied wholesale, not a GM pick",
+    "traits: engine [animal, large] != published [animal, large, mythic]": "bd_521Studios-z71y: mythic templates add no Mythic trait"
+  }
+}
