@@ -115,9 +115,17 @@ func evaluateAggregateOp(statBlock map[string]any, path, op string) (float64, er
 	case "min":
 		return resolveAggregate(statBlock, path, math.Min)
 	case "high_for_level":
-		return skillForLevel(statBlock, op, highSkill, 5, 45)
+		return tableForLevel(statBlock, op, highSkill, 0)
 	case "extreme_for_level":
-		return skillForLevel(statBlock, op, extremeSkill, 8, 48)
+		return tableForLevel(statBlock, op, extremeSkill, 0)
+	case "high_spell_dc_for_level":
+		return tableForLevel(statBlock, op, highSpellDC, 0)
+	case "extreme_spell_dc_for_level":
+		return tableForLevel(statBlock, op, extremeSpellDC, 0)
+	case "high_spell_attack_for_level":
+		return tableForLevel(statBlock, op, highSpellDC, -spellAttackBelowDC)
+	case "extreme_spell_attack_for_level":
+		return tableForLevel(statBlock, op, extremeSpellDC, -spellAttackBelowDC)
 	default:
 		return 0, fmt.Errorf("unknown value_from operator: %s", op)
 	}
@@ -185,10 +193,29 @@ var extremeSkill = map[int]float64{
 	19: 40, 20: 41, 21: 43, 22: 45, 23: 46, 24: 48,
 }
 
-// skillForLevel looks up a skills-table column by the creature's level;
-// levels outside -1..24 clamp to the column's ends. The value_from path is
-// unused: these operators always derive from creature level.
-func skillForLevel(statBlock map[string]any, op string, table map[int]float64, lowest, highest float64) (float64, error) {
+// PF2e building rules, spell DC and spell attack table (GM Core / AoN Rules
+// 1020), by creature level. Devastating Magic (mythic caster) uses HIGH, or
+// EXTREME from 11th level. Every row's attack bonus is its DC minus 8.
+var highSpellDC = map[int]float64{
+	-1: 16, 0: 16, 1: 17, 2: 18, 3: 20, 4: 21, 5: 22,
+	6: 24, 7: 25, 8: 26, 9: 28, 10: 29, 11: 30, 12: 32,
+	13: 33, 14: 34, 15: 36, 16: 37, 17: 38, 18: 40,
+	19: 41, 20: 42, 21: 44, 22: 45, 23: 46, 24: 48,
+}
+
+var extremeSpellDC = map[int]float64{
+	-1: 19, 0: 19, 1: 20, 2: 22, 3: 23, 4: 25, 5: 26,
+	6: 27, 7: 29, 8: 30, 9: 32, 10: 33, 11: 34, 12: 36,
+	13: 37, 14: 39, 15: 40, 16: 41, 17: 43, 18: 44,
+	19: 46, 20: 47, 21: 48, 22: 50, 23: 51, 24: 52,
+}
+
+const spellAttackBelowDC = 8
+
+// tableForLevel looks up a building-rules column by the creature's level,
+// plus offset; levels outside -1..24 clamp to the column's ends. The
+// value_from path is unused: these operators always derive from level.
+func tableForLevel(statBlock map[string]any, op string, table map[int]float64, offset float64) (float64, error) {
 	level, ok := resolveScalar(statBlock, "$.creature_type.level")
 	if !ok {
 		return 0, fmt.Errorf("%w: no creature level for %s", ErrValueFromPath, op)
@@ -197,11 +224,5 @@ func skillForLevel(statBlock map[string]any, op string, table map[int]float64, l
 	if !ok {
 		return 0, fmt.Errorf("%w: creature level is not numeric (%T: %v)", ErrValueFromShape, level, level)
 	}
-	if v, ok := table[int(lvl)]; ok {
-		return v, nil
-	}
-	if lvl < -1 {
-		return lowest, nil
-	}
-	return highest, nil
+	return table[max(-1, min(24, int(lvl)))] + offset, nil
 }

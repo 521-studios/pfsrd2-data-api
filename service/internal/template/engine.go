@@ -439,8 +439,14 @@ func applyWildcardEffects(statBlock map[string]any, effects []Effect) error {
 	for _, rv := range resolved {
 		for _, eff := range effects {
 			if evaluateConditional(statBlock, eff.Conditional, rv.ArrayIndex) {
-				if err := applyOperation(statBlock, rv, eff); err != nil {
+				eff, skip, err := withComputedValue(statBlock, eff)
+				if err != nil {
 					return err
+				}
+				if !skip {
+					if err := applyOperation(statBlock, rv, eff); err != nil {
+						return err
+					}
 				}
 				if !accumulating {
 					break // first match wins for non-accumulating ops
@@ -482,44 +488,55 @@ func setMovementName(item map[string]any, computed any) {
 	}
 }
 
+// withComputedValue resolves eff.ValueFrom into eff.Value (or the item's
+// "value"), for every apply path: single-target and wildcard alike. skip
+// means the effect has nothing to apply on this creature.
+func withComputedValue(statBlock map[string]any, eff Effect) (Effect, bool, error) {
+	if eff.ValueFrom == "" {
+		return eff, false, nil
+	}
+	computed, err := evaluateValueFrom(statBlock, eff.ValueFrom, eff.Minimum)
+	if errors.Is(err, ErrValueFromPath) {
+		// The creature lacks the source field entirely. A published
+		// "minimum N feet" clause floors the result, so the grant still
+		// lands at the minimum (Amphibious on a fly-only creature adds
+		// swim 15 and land 15). Without a minimum there is nothing to
+		// grant — skip as before.
+		if eff.Minimum == nil {
+			slog.Debug("value_from resolution skipped", "expr", eff.ValueFrom, "err", err)
+			return eff, true, nil
+		}
+		computed, err = *eff.Minimum, nil
+	}
+	if errors.Is(err, ErrValueFromShape) {
+		// Template/schema mismatch: skip the effect but say so loudly —
+		// this hides a template bug, not a creature quirk
+		slog.Warn("value_from shape mismatch, effect skipped", "expr", eff.ValueFrom, "err", err)
+		return eff, true, nil
+	}
+	if err != nil {
+		// Malformed template expression — surface it, don't skip
+		return eff, false, fmt.Errorf("value_from %q: %w", eff.ValueFrom, err)
+	}
+	if m := eff.ItemMap(); m != nil {
+		cp := make(map[string]any)
+		for k, v := range m {
+			cp[k] = v
+		}
+		cp["value"] = computed
+		setMovementName(cp, computed)
+		eff.Item = cp
+	} else {
+		eff.Value = computed
+	}
+	return eff, false, nil
+}
+
 // applySingleEffect resolves the target and applies the operation.
 func applySingleEffect(statBlock map[string]any, eff Effect, arrayIdx int) error {
-	// Resolve computed values before applying
-	if eff.ValueFrom != "" {
-		computed, err := evaluateValueFrom(statBlock, eff.ValueFrom, eff.Minimum)
-		if errors.Is(err, ErrValueFromPath) {
-			// The creature lacks the source field entirely. A published
-			// "minimum N feet" clause floors the result, so the grant still
-			// lands at the minimum (Amphibious on a fly-only creature adds
-			// swim 15 and land 15). Without a minimum there is nothing to
-			// grant — skip as before.
-			if eff.Minimum == nil {
-				slog.Debug("value_from resolution skipped", "expr", eff.ValueFrom, "err", err)
-				return nil
-			}
-			computed, err = *eff.Minimum, nil
-		}
-		if errors.Is(err, ErrValueFromShape) {
-			// Template/schema mismatch: skip the effect but say so loudly —
-			// this hides a template bug, not a creature quirk
-			slog.Warn("value_from shape mismatch, effect skipped", "expr", eff.ValueFrom, "err", err)
-			return nil
-		}
-		if err != nil {
-			// Malformed template expression — surface it, don't skip
-			return fmt.Errorf("value_from %q: %w", eff.ValueFrom, err)
-		}
-		if m := eff.ItemMap(); m != nil {
-			cp := make(map[string]any)
-			for k, v := range m {
-				cp[k] = v
-			}
-			cp["value"] = computed
-			setMovementName(cp, computed)
-			eff.Item = cp
-		} else {
-			eff.Value = computed
-		}
+	eff, skip, err := withComputedValue(statBlock, eff)
+	if err != nil || skip {
+		return err
 	}
 
 	resolved, err := resolvePath(statBlock, eff.Target)
@@ -529,7 +546,7 @@ func applySingleEffect(statBlock map[string]any, eff Effect, arrayIdx int) error
 
 	// For add_item on missing fields, create the target array
 	// (add_items never reaches here — applyChange intercepts those groups)
-	if len(resolved) == 0 && eff.Operation == "add_item" {
+	if len(resolved) == 0 && (eff.Operation == "add_item" || eff.Operation == "set_tradition_skill") {
 		resolved = resolveOrCreate(statBlock, eff.Target)
 	}
 
@@ -567,6 +584,8 @@ func applyOperation(statBlock map[string]any, rv ResolvedValue, eff Effect) erro
 		return applyRemoveAllExcept(rv, eff)
 	case "size_increment":
 		return applySizeIncrement(statBlock, rv, eff)
+	case "set_tradition_skill":
+		return applySetTraditionSkill(statBlock, rv, eff)
 	case "select":
 		return nil
 	case "no_op":
@@ -574,6 +593,52 @@ func applyOperation(statBlock map[string]any, rv ResolvedValue, eff Effect) erro
 	default:
 		return fmt.Errorf("unsupported operation: %s", eff.Operation)
 	}
+}
+
+// traditionSkills maps a spell tradition to its linked skill (mythic
+// caster's Mythic Knowledge: Arcana for arcane, Nature for primal, Occultism
+// for occult, Religion for divine).
+var traditionSkills = map[string]string{
+	"arcane": "Arcana", "primal": "Nature", "occult": "Occultism", "divine": "Religion",
+}
+
+// applySetTraditionSkill sets the skill linked to each of the creature's
+// spell traditions to eff.Value, adding the skill when the creature lacks
+// it. A creature with no recognised tradition is left alone, with a warning:
+// the template asked for something this creature can't take.
+func applySetTraditionSkill(statBlock map[string]any, rv ResolvedValue, eff Effect) error {
+	traditions, err := resolvePath(statBlock, "$.offense.offensive_actions[*].spells.spell_tradition")
+	if err != nil {
+		return fmt.Errorf("resolve spell traditions: %w", err)
+	}
+	skills, _ := rv.Get().([]any)
+	set := false
+	for _, t := range traditions {
+		tradition, _ := t.Get().(string)
+		name, ok := traditionSkills[strings.ToLower(tradition)]
+		if !ok {
+			continue
+		}
+		set = true
+		found := false
+		for _, sk := range skills {
+			if m, ok := sk.(map[string]any); ok && strings.EqualFold(abilityName(m), name) {
+				m["value"] = eff.Value
+				found = true
+			}
+		}
+		if !found {
+			skills = append(skills, map[string]any{
+				"name": name, "value": eff.Value, "subtype": "skill", "type": "stat_block_section",
+			})
+		}
+	}
+	if !set {
+		slog.Warn("set_tradition_skill: creature has no spell tradition, effect skipped")
+		return nil
+	}
+	rv.Set(skills)
+	return nil
 }
 
 // sizeLadder orders the PF2 size categories for size_increment stepping.
