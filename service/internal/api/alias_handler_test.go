@@ -21,6 +21,7 @@ func aliasRouter(t *testing.T) http.Handler {
 		INSERT INTO game_id_aliases VALUES
 			('Monsters:OLD', 'Monsters:100'),
 			('MonsterTemplates:OLD', 'MonsterTemplates:22'),
+			('MonsterTemplates:OLDLEG', 'MonsterTemplates:1'),
 			('oldrap', 'rap'), ('oldpot', 'pot')`); err != nil {
 		t.Fatalf("aliases: %v", err)
 	}
@@ -38,7 +39,10 @@ func aliasRouter(t *testing.T) http.Handler {
 	tmplJSON, _ := json.Marshal(tmpl)
 	objs := applyMock().objects
 	objs["json/monsters/1.3/bestiary/adult_red_dragon.json"] = creatureJSON
-	objs["json/monsters/1.2/bestiary/adult_red_dragon.json"] = []byte(`{"name":"Adult Red Dragon","schema":"1.2"}`)
+	v12 := minimalCreature()
+	v12["name"] = "Dragon v1.2"
+	v12JSON, _ := json.Marshal(v12)
+	objs["json/monsters/1.2/bestiary/adult_red_dragon.json"] = v12JSON
 	objs["json/monster_templates/1.0/monster_core/elite.json"] = tmplJSON
 	return newTestRouterWithS3(&mockS3{objects: objs})
 }
@@ -47,11 +51,18 @@ func TestAliasedIDsResolveOnEveryRoute(t *testing.T) {
 	r := aliasRouter(t)
 	for _, tc := range []struct{ url, want string }{
 		{"/api/pfsrd2/entries/Monsters:OLD", `"game_id":"Monsters:100"`},
-		// version resolution follows the canonical id (lets-roll pins 1.3).
-		{"/api/pfsrd2/entries/Monsters:OLD/full?version=1.2", `"schema":"1.2"`},
+		// Every follow-up lookup (versions, alternates) keys on the canonical
+		// id; each case below fails if it regresses to the request id.
+		{"/api/pfsrd2/entries/Monsters:OLD", `"schema_version":"1.2"`},
+		{"/api/pfsrd2/entries/Monsters:OLD/full?version=1.2", `"name":"Dragon v1.2"`},
 		{"/api/pfsrd2/entries/Monsters%3AOLD/full", `"name":"Test Creature"`},
-		{"/api/pfsrd2/creatures/Monsters:OLD/resolved?template=MonsterTemplates:OLD", `"game_id":"Monsters:100"`},
-		{"/api/pfsrd2/templates/Monsters:OLD/apply/MonsterTemplates:OLD", `"applied_patches"`},
+		{"/api/pfsrd2/creatures/Monsters:OLD/resolved?version=1.2&template=MonsterTemplates:OLD",
+			`"game_id":"Monsters:100","version":"1.2","name":"Dragon v1.2"`},
+		{"/api/pfsrd2/creatures/Monsters:OLD/resolved?template=MonsterTemplates:OLD", `"templates":[{"game_id":"MonsterTemplates:22"`},
+		// Legacy template alias on a remastered creature: the edition
+		// alternate is found under the canonical template id.
+		{"/api/pfsrd2/creatures/Monsters:OLD/resolved?template=MonsterTemplates:OLDLEG", `"templates":[{"game_id":"MonsterTemplates:22"`},
+		{"/api/pfsrd2/templates/Monsters:OLD/apply/MonsterTemplates:OLD?monster_version=1.2", `Dragon v1.2`},
 		{"/api/pfsrd2/entries/oldrap/apply/oldpot?grade=2", `"applied":"Weapon Potency (+1)"`},
 		{"/api/pfsrd2/entries/oldrap/eligible", `"game_id":"rap"`},
 	} {
