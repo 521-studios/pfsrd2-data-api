@@ -107,6 +107,7 @@ func NewRouter(cfg Config) *chi.Mux {
 		// Template application
 		r.Get("/templates/{monsterGameID}/apply/{templateGameID}", h.applyTemplateByID)
 		r.Post("/templates/apply", h.applyTemplateInline)
+		r.Get("/creatures/{gameID}/resolved", h.resolvedCreature)
 
 		// /{type} — paginated list
 		// /{type}/{schema_version}/{book}/{filename} — full JSON from S3
@@ -1066,6 +1067,128 @@ func resolveS3Key(r *http.Request, gameID, defaultKey, queryParam string) string
 		}
 	}
 	return defaultKey
+}
+
+// ---------------------------------------------------------------------------
+// GET /creatures/{gameID}/resolved?template=X&template=Y&version=1.3
+// ---------------------------------------------------------------------------
+
+// resolvedCreatureResponse is the server-authoritative summary of a creature
+// with its templates applied (lets-roll ImportFromEb resolves max HP from it).
+type resolvedCreatureResponse struct {
+	GameID      string             `json:"game_id"`
+	Version     string             `json:"version,omitempty"`
+	Name        string             `json:"name"`
+	DisplayName string             `json:"display_name"`
+	Level       any                `json:"level"`
+	MaxHealth   any                `json:"max_health"`
+	Templates   []resolvedTemplate `json:"templates"`
+}
+
+type resolvedTemplate struct {
+	GameID string `json:"game_id"`
+	Name   string `json:"name"`
+}
+
+// resolvedCreature applies the template query params, in order, to the base
+// creature and returns its name, level and max HP. Templates apply with their
+// default selections: a content_ref's modifications carry none.
+func (h *handler) resolvedCreature(w http.ResponseWriter, r *http.Request) {
+	gameID := chi.URLParam(r, "gameID")
+	entry, err := db.GetByGameID(r.Context(), db.Global(), gameID)
+	if err != nil {
+		jsonError(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	if entry == nil {
+		jsonError(w, "creature not found", http.StatusNotFound)
+		return
+	}
+	var creature map[string]any
+	if status, err := h.fetchJSON(r, resolveS3Key(r, gameID, entry.S3Key, "version"), &creature); err != nil {
+		jsonError(w, "creature: "+err.Error(), status)
+		return
+	}
+	if _, ok := creature["stat_block"].(map[string]any); !ok {
+		jsonError(w, "not a creature", http.StatusUnprocessableEntity)
+		return
+	}
+	creature, applied, status, err := h.applyTemplateChain(r, entry, creature)
+	if err != nil {
+		jsonError(w, err.Error(), status)
+		return
+	}
+	resp := summarizeCreature(creature, entry.Name)
+	resp.GameID, resp.Version, resp.Templates = gameID, r.URL.Query().Get("version"), applied
+	names := make([]string, 0, len(applied)+1)
+	for _, t := range applied {
+		names = append(names, t.Name)
+	}
+	resp.DisplayName = strings.Join(append(names, resp.Name), " ")
+	jsonOK(w, resp)
+}
+
+// applyTemplateChain applies each ?template= in order, each resolved to the
+// creature's edition, returning the result and the templates applied.
+func (h *handler) applyTemplateChain(r *http.Request, entry *db.Entry, creature map[string]any) (map[string]any, []resolvedTemplate, int, error) {
+	applied := []resolvedTemplate{}
+	for _, tid := range r.URL.Query()["template"] {
+		tmplEntry, err := resolveTemplateEntry(r.Context(), db.Global(), tid, entry.Edition)
+		if err != nil {
+			return nil, nil, http.StatusInternalServerError, err
+		}
+		if tmplEntry == nil {
+			return nil, nil, http.StatusNotFound, fmt.Errorf("template not found: %s", tid)
+		}
+		var tmpl template.TemplateJSON
+		if status, err := h.fetchJSON(r, resolveS3Key(r, tmplEntry.GameID, tmplEntry.S3Key, "version"), &tmpl); err != nil {
+			return nil, nil, status, fmt.Errorf("template %s: %w", tid, err)
+		}
+		res, err := template.Apply(creature, tmpl)
+		if err != nil {
+			return nil, nil, http.StatusInternalServerError, err
+		}
+		creature = res.Creature
+		applied = append(applied, resolvedTemplate{GameID: tmplEntry.GameID, Name: tmplEntry.Name})
+	}
+	return creature, applied, 0, nil
+}
+
+// summarizeCreature reads name, level and max HP (the first hitpoints entry)
+// off a creature document; fallbackName covers a document with no name.
+func summarizeCreature(creature map[string]any, fallbackName string) resolvedCreatureResponse {
+	var resp resolvedCreatureResponse
+	resp.Name, _ = creature["name"].(string)
+	if resp.Name == "" {
+		resp.Name = fallbackName
+	}
+	sb, _ := creature["stat_block"].(map[string]any)
+	if ct, ok := sb["creature_type"].(map[string]any); ok {
+		resp.Level = ct["level"]
+	}
+	def, _ := sb["defense"].(map[string]any)
+	if hps, ok := def["hitpoints"].([]any); ok && len(hps) > 0 {
+		if hp, ok := hps[0].(map[string]any); ok {
+			resp.MaxHealth = hp["hp"]
+		}
+	}
+	return resp
+}
+
+// fetchJSON reads an S3 object and decodes it into v, returning the HTTP
+// status to report on failure.
+func (h *handler) fetchJSON(r *http.Request, key string, v any) (int, error) {
+	body, err := h.cfg.S3Client.GetObjectBytes(r.Context(), key)
+	if err != nil {
+		if isNotFound(err) {
+			return http.StatusNotFound, errors.New("JSON not found in S3")
+		}
+		return http.StatusInternalServerError, err
+	}
+	if err := json.Unmarshal(body, v); err != nil {
+		return http.StatusInternalServerError, errors.New("invalid JSON")
+	}
+	return 0, nil
 }
 
 // ---------------------------------------------------------------------------
