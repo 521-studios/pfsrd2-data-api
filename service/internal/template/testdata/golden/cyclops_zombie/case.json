@@ -5,11 +5,21 @@
     "published": "monsters/kingmaker_adventure_path/cyclops_zombie.json"
   },
   "known": {
-    "abilities: engine [ferocity, flash of insight, low-light vision, slow, swipe] != published [darkvision, negative healing, slow]": "bd_521Studios-kdmm: undead templates keep base creature-type traits/abilities; published drops them; bd_521Studios-rm60: zombie Darkvision/Negative Healing grants unstructured",
+    "abilities: engine [slow] != published [darkvision, negative healing, slow]": "bd_521Studios-rm60: zombie Darkvision/Negative Healing grants unstructured",
     "level: engine [5] != published [7]": "oracle mismatch: published Cyclops Zombie uses Bestiary 1 zombie hulk stats, not the Book of the Dead zombie template",
     "resistances: engine [] != published [all damage]": "oracle mismatch: published Cyclops Zombie uses Bestiary 1 zombie hulk stats, not the Book of the Dead zombie template",
-    "senses: engine [low-light vision] != published [darkvision]": "bd_521Studios-rm60: zombie Darkvision/Negative Healing grants unstructured; bd_521Studios-kdmm: undead templates keep base creature-type traits/abilities; published drops them",
-    "traits: engine [giant, humanoid, large, mindless, undead, zombie] != published [large, mindless, undead, zombie]": "bd_521Studios-kdmm: undead templates keep base creature-type traits/abilities; published drops them",
+    "senses: engine [] != published [darkvision]": "bd_521Studios-rm60: zombie Darkvision/Negative Healing grants unstructured",
     "weaknesses: engine [positive, slashing] != published [critical hits, positive]": "oracle mismatch: published Cyclops Zombie uses Bestiary 1 zombie hulk stats, not the Book of the Dead zombie template"
+  },
+  "trimmed": {
+    "abilities": [
+      "ferocity",
+      "flash of insight",
+      "low-light vision",
+      "swipe"
+    ],
+    "senses": [
+      "low-light vision"
+    ]
   }
 }

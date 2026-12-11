@@ -13,9 +13,24 @@
     }
   ],
   "known": {
-    "abilities: engine [closing volley, negative healing, no escape, vengeful rage] != published [attack of opportunity, fast healing, negative healing, rejuvenation]": "bd_521Studios-kdmm: undead templates keep base creature-type traits/abilities; published drops them (plus variant-authored AoO/Fast Healing/Rejuvenation)",
     "immunities: engine [death effects, disease, paralyzed, poison, unconscious] != published [death effects, disease, mental, paralyzed, poison, unconscious]": "bd_521Studios-guwr: Mindless choice never adds mental immunity",
-    "senses: engine [darkvision] != published []": "published inconsistency: no darkvision listed (skeleton grants it)",
-    "traits: engine [human, humanoid, medium, skeleton, undead] != published [medium, skeleton, undead]": "bd_521Studios-kdmm: undead templates keep base creature-type traits/abilities; published drops them"
+    "senses: engine [darkvision] != published []": "published inconsistency: no darkvision listed (skeleton grants it)"
+  },
+  "trimmed": {
+    "traits": [
+      "human"
+    ],
+    "abilities": [
+      "closing volley",
+      "no escape",
+      "vengeful rage"
+    ]
+  },
+  "variant_authored": {
+    "abilities": [
+      "attack of opportunity",
+      "fast healing",
+      "rejuvenation"
+    ]
   }
 }
