@@ -56,12 +56,23 @@ func TestResolvedCreature(t *testing.T) {
 		t.Errorf("templated: %d %+v", code, resp)
 	}
 
-	for _, url := range []string{
-		"/api/pfsrd2/creatures/Monsters:999/resolved",
-		"/api/pfsrd2/creatures/Monsters:100/resolved?template=MonsterTemplates:999",
+	// version reports the schema actually served, asked for or not.
+	if _, resp = getResolved(t, r, "/api/pfsrd2/creatures/Monsters:100/resolved?version=9.9"); resp.Version != "1.3" {
+		t.Errorf("fallback version: want 1.3 reported, got %q", resp.Version)
+	}
+
+	many := "/api/pfsrd2/creatures/Monsters:100/resolved?"
+	for range maxResolvedTemplates + 1 {
+		many += "template=MonsterTemplates:22&"
+	}
+	for url, want := range map[string]int{
+		"/api/pfsrd2/creatures/Monsters:999/resolved":                               http.StatusNotFound,
+		"/api/pfsrd2/creatures/Monsters:100/resolved?template=MonsterTemplates:999": http.StatusNotFound,
+		"/api/pfsrd2/creatures/Monsters:100/resolved?template=Monsters:100":         http.StatusUnprocessableEntity,
+		many: http.StatusBadRequest,
 	} {
-		if code, _ := getResolved(t, r, url); code != http.StatusNotFound {
-			t.Errorf("%s: want 404, got %d", url, code)
+		if code, _ := getResolved(t, r, url); code != want {
+			t.Errorf("%s: want %d, got %d", url, want, code)
 		}
 	}
 }

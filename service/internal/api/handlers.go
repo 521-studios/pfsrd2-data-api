@@ -1095,18 +1095,23 @@ type resolvedTemplate struct {
 // default selections: a content_ref's modifications carry none.
 func (h *handler) resolvedCreature(w http.ResponseWriter, r *http.Request) {
 	gameID := chi.URLParam(r, "gameID")
+	if n := len(r.URL.Query()["template"]); n > maxResolvedTemplates {
+		jsonError(w, fmt.Sprintf("at most %d templates", maxResolvedTemplates), http.StatusBadRequest)
+		return
+	}
 	entry, err := db.GetByGameID(r.Context(), db.Global(), gameID)
 	if err != nil {
-		jsonError(w, err.Error(), http.StatusInternalServerError)
+		internalError(w, r, "resolved: creature lookup", err)
 		return
 	}
 	if entry == nil {
 		jsonError(w, "creature not found", http.StatusNotFound)
 		return
 	}
+	key := resolveS3Key(r, gameID, entry.S3Key, "version")
 	var creature map[string]any
-	if status, err := h.fetchJSON(r, resolveS3Key(r, gameID, entry.S3Key, "version"), &creature); err != nil {
-		jsonError(w, "creature: "+err.Error(), status)
+	if status, err := h.fetchJSON(r, key, &creature); err != nil {
+		jsonError(w, "creature JSON unavailable", status)
 		return
 	}
 	if _, ok := creature["stat_block"].(map[string]any); !ok {
@@ -1119,7 +1124,7 @@ func (h *handler) resolvedCreature(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	resp := summarizeCreature(creature, entry.Name)
-	resp.GameID, resp.Version, resp.Templates = gameID, r.URL.Query().Get("version"), applied
+	resp.GameID, resp.Version, resp.Templates = gameID, schemaVersionOfKey(key), applied
 	names := make([]string, 0, len(applied)+1)
 	for _, t := range applied {
 		names = append(names, t.Name)
@@ -1128,30 +1133,67 @@ func (h *handler) resolvedCreature(w http.ResponseWriter, r *http.Request) {
 	jsonOK(w, resp)
 }
 
+// maxResolvedTemplates bounds per-request work on a public route; real
+// stacks are one or two templates deep.
+const maxResolvedTemplates = 8
+
+// schemaVersionOfKey reads the schema version a JSON key was served from
+// (json/{type}/{schema_version}/...), so the response reports the version
+// actually used, not the one asked for.
+func schemaVersionOfKey(key string) string {
+	if parts := strings.Split(key, "/"); len(parts) > 2 {
+		return parts[2]
+	}
+	return ""
+}
+
+// internalError logs err and returns a generic 500: raw DB/S3 errors name
+// buckets and keys, and this route is public.
+func internalError(w http.ResponseWriter, r *http.Request, what string, err error) {
+	slog.ErrorContext(r.Context(), what, "err", err)
+	jsonError(w, "internal error", http.StatusInternalServerError)
+}
+
 // applyTemplateChain applies each ?template= in order, each resolved to the
-// creature's edition, returning the result and the templates applied.
+// creature's edition, returning the result and the templates applied. Errors
+// carry client-safe messages; internal causes are logged.
 func (h *handler) applyTemplateChain(r *http.Request, entry *db.Entry, creature map[string]any) (map[string]any, []resolvedTemplate, int, error) {
 	applied := []resolvedTemplate{}
 	for _, tid := range r.URL.Query()["template"] {
-		tmplEntry, err := resolveTemplateEntry(r.Context(), db.Global(), tid, entry.Edition)
+		tmplEntry, tmpl, status, err := h.loadTemplate(r, tid, entry.Edition)
 		if err != nil {
-			return nil, nil, http.StatusInternalServerError, err
-		}
-		if tmplEntry == nil {
-			return nil, nil, http.StatusNotFound, fmt.Errorf("template not found: %s", tid)
-		}
-		var tmpl template.TemplateJSON
-		if status, err := h.fetchJSON(r, resolveS3Key(r, tmplEntry.GameID, tmplEntry.S3Key, "version"), &tmpl); err != nil {
-			return nil, nil, status, fmt.Errorf("template %s: %w", tid, err)
+			return nil, nil, status, err
 		}
 		res, err := template.Apply(creature, tmpl)
 		if err != nil {
-			return nil, nil, http.StatusInternalServerError, err
+			slog.WarnContext(r.Context(), "resolved: apply failed", "template", tid, "err", err)
+			return nil, nil, http.StatusUnprocessableEntity, fmt.Errorf("template %s could not be applied", tid)
 		}
 		creature = res.Creature
 		applied = append(applied, resolvedTemplate{GameID: tmplEntry.GameID, Name: tmplEntry.Name})
 	}
 	return creature, applied, 0, nil
+}
+
+// loadTemplate resolves a template id to the creature's edition and loads
+// its JSON, refusing ids that aren't monster templates.
+func (h *handler) loadTemplate(r *http.Request, tid string, edition *string) (*db.Entry, template.TemplateJSON, int, error) {
+	var tmpl template.TemplateJSON
+	tmplEntry, err := resolveTemplateEntry(r.Context(), db.Global(), tid, edition)
+	if err != nil {
+		slog.ErrorContext(r.Context(), "resolved: template lookup", "template", tid, "err", err)
+		return nil, tmpl, http.StatusInternalServerError, errors.New("internal error")
+	}
+	if tmplEntry == nil {
+		return nil, tmpl, http.StatusNotFound, fmt.Errorf("template not found: %s", tid)
+	}
+	if tmplEntry.Type != "monster_templates" {
+		return nil, tmpl, http.StatusUnprocessableEntity, fmt.Errorf("not a template: %s", tid)
+	}
+	if status, err := h.fetchJSON(r, resolveS3Key(r, tmplEntry.GameID, tmplEntry.S3Key, "version"), &tmpl); err != nil {
+		return nil, tmpl, status, fmt.Errorf("template JSON unavailable: %s", tid)
+	}
+	return tmplEntry, tmpl, 0, nil
 }
 
 // summarizeCreature reads name, level and max HP (the first hitpoints entry)
@@ -1181,9 +1223,10 @@ func (h *handler) fetchJSON(r *http.Request, key string, v any) (int, error) {
 	body, err := h.cfg.S3Client.GetObjectBytes(r.Context(), key)
 	if err != nil {
 		if isNotFound(err) {
-			return http.StatusNotFound, errors.New("JSON not found in S3")
+			return http.StatusNotFound, errors.New("not found")
 		}
-		return http.StatusInternalServerError, err
+		slog.ErrorContext(r.Context(), "fetchJSON", "key", key, "err", err)
+		return http.StatusInternalServerError, errors.New("internal error")
 	}
 	if err := json.Unmarshal(body, v); err != nil {
 		return http.StatusInternalServerError, errors.New("invalid JSON")
