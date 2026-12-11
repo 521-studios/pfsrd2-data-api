@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/521studios/pfsrd2-data-api/internal/template"
@@ -73,6 +74,25 @@ func TestResolvedCreature(t *testing.T) {
 	} {
 		if code, _ := getResolved(t, r, url); code != want {
 			t.Errorf("%s: want %d, got %d", url, want, code)
+		}
+	}
+}
+
+// Escaped ids (lets-roll sends Monsters%3A232) decode before lookup, and a
+// 404 names what was missing.
+func TestResolvedCreatureEscapedAndNotFound(t *testing.T) {
+	r := resolvedRouter(t)
+	if code, resp := getResolved(t, r, "/api/pfsrd2/creatures/Monsters%3A100/resolved?template=MonsterTemplates%3A22"); code != http.StatusOK || resp.GameID != "Monsters:100" || len(resp.Templates) != 1 {
+		t.Errorf("escaped: %d %+v", code, resp)
+	}
+	for url, want := range map[string]string{
+		"/api/pfsrd2/creatures/Monsters%3A999/resolved":                             "Monsters:999",
+		"/api/pfsrd2/creatures/Monsters:100/resolved?template=MonsterTemplates:999": "MonsterTemplates:999",
+	} {
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest("GET", url, nil))
+		if w.Code != http.StatusNotFound || !strings.Contains(w.Body.String(), want) {
+			t.Errorf("%s: want 404 naming %s, got %d %s", url, want, w.Code, w.Body.String())
 		}
 	}
 }

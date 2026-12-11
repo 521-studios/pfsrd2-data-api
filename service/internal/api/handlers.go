@@ -13,6 +13,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/textproto"
+	"net/url"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -322,7 +323,7 @@ func (h *handler) sources(w http.ResponseWriter, r *http.Request) {
 
 func (h *handler) listType(w http.ResponseWriter, r *http.Request) {
 	p := db.ListParams{
-		Type:         chi.URLParam(r, "type"),
+		Type:         urlParam(r, "type"),
 		Source:       r.URL.Query().Get("source"),
 		Edition:      r.URL.Query().Get("edition"),
 		Level:        r.URL.Query().Get("level"),
@@ -348,14 +349,14 @@ func (h *handler) listType(w http.ResponseWriter, r *http.Request) {
 var unservedTypes = map[string]bool{"blog_images": true}
 
 func (h *handler) getFullJSON(w http.ResponseWriter, r *http.Request) {
-	typeName := chi.URLParam(r, "type")
+	typeName := urlParam(r, "type")
 	if unservedTypes[typeName] {
 		jsonError(w, "not found", http.StatusNotFound)
 		return
 	}
-	schemaVersion := chi.URLParam(r, "schemaVersion")
-	book := chi.URLParam(r, "book")
-	filename := chi.URLParam(r, "filename")
+	schemaVersion := urlParam(r, "schemaVersion")
+	book := urlParam(r, "book")
+	filename := urlParam(r, "filename")
 	key := strings.Join([]string{"json", typeName, schemaVersion, book, filename}, "/")
 
 	body, err := h.cfg.S3Client.GetObjectBytes(r.Context(), key)
@@ -378,7 +379,7 @@ func (h *handler) getFullJSON(w http.ResponseWriter, r *http.Request) {
 // ---------------------------------------------------------------------------
 
 func (h *handler) getEntry(w http.ResponseWriter, r *http.Request) {
-	gameID := chi.URLParam(r, "gameID")
+	gameID := urlParam(r, "gameID")
 	entry, err := db.GetByGameID(r.Context(), db.Global(), gameID)
 	if err != nil {
 		jsonError(w, err.Error(), http.StatusInternalServerError)
@@ -404,7 +405,7 @@ func (h *handler) getEntry(w http.ResponseWriter, r *http.Request) {
 // ---------------------------------------------------------------------------
 
 func (h *handler) getEntryEligible(w http.ResponseWriter, r *http.Request) {
-	gameID := chi.URLParam(r, "gameID")
+	gameID := urlParam(r, "gameID")
 	entry, err := db.GetByGameID(r.Context(), db.Global(), gameID)
 	if err != nil {
 		jsonError(w, err.Error(), http.StatusInternalServerError)
@@ -499,12 +500,12 @@ func (h *handler) applyToItemPost(w http.ResponseWriter, r *http.Request) {
 // forms; it writes the 404/500 response and returns ok=false on failure.
 func (h *handler) loadApplyEntries(w http.ResponseWriter, r *http.Request) (item, effect *db.Entry, ok bool) {
 	d := db.Global()
-	itemEntry, err := db.GetByGameID(r.Context(), d, chi.URLParam(r, "itemGameID"))
+	itemEntry, err := db.GetByGameID(r.Context(), d, urlParam(r, "itemGameID"))
 	if err != nil {
 		jsonError(w, err.Error(), http.StatusInternalServerError)
 		return nil, nil, false
 	}
-	effectEntry, err := db.GetByGameID(r.Context(), d, chi.URLParam(r, "effectGameID"))
+	effectEntry, err := db.GetByGameID(r.Context(), d, urlParam(r, "effectGameID"))
 	if err != nil {
 		jsonError(w, err.Error(), http.StatusInternalServerError)
 		return nil, nil, false
@@ -668,7 +669,7 @@ func toCandidates(entries []db.Entry) []eligibility.Candidate {
 // ---------------------------------------------------------------------------
 
 func (h *handler) getEntryFull(w http.ResponseWriter, r *http.Request) {
-	gameID := chi.URLParam(r, "gameID")
+	gameID := urlParam(r, "gameID")
 	entry, err := db.GetByGameID(r.Context(), db.Global(), gameID)
 	if err != nil {
 		jsonError(w, err.Error(), http.StatusInternalServerError)
@@ -715,8 +716,8 @@ func (h *handler) getEntryFull(w http.ResponseWriter, r *http.Request) {
 // ---------------------------------------------------------------------------
 
 func (h *handler) serveImage(w http.ResponseWriter, r *http.Request) {
-	category := chi.URLParam(r, "category")
-	filename := chi.URLParam(r, "filename")
+	category := urlParam(r, "category")
+	filename := urlParam(r, "filename")
 
 	if strings.Contains(category, "..") || strings.Contains(filename, "..") ||
 		strings.Contains(category, "/") || strings.Contains(filename, "/") {
@@ -774,8 +775,8 @@ func (h *handler) dbRefresh(w http.ResponseWriter, r *http.Request) {
 // ---------------------------------------------------------------------------
 
 func (h *handler) applyTemplateByID(w http.ResponseWriter, r *http.Request) {
-	monsterGameID := chi.URLParam(r, "monsterGameID")
-	templateGameID := chi.URLParam(r, "templateGameID")
+	monsterGameID := urlParam(r, "monsterGameID")
+	templateGameID := urlParam(r, "templateGameID")
 
 	d := db.Global()
 
@@ -1094,7 +1095,7 @@ type resolvedTemplate struct {
 // creature and returns its name, level and max HP. Templates apply with their
 // default selections: a content_ref's modifications carry none.
 func (h *handler) resolvedCreature(w http.ResponseWriter, r *http.Request) {
-	gameID := chi.URLParam(r, "gameID")
+	gameID := urlParam(r, "gameID")
 	if n := len(r.URL.Query()["template"]); n > maxResolvedTemplates {
 		jsonError(w, fmt.Sprintf("at most %d templates", maxResolvedTemplates), http.StatusBadRequest)
 		return
@@ -1105,7 +1106,7 @@ func (h *handler) resolvedCreature(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if entry == nil {
-		jsonError(w, "creature not found", http.StatusNotFound)
+		jsonError(w, "creature not found: "+gameID, http.StatusNotFound)
 		return
 	}
 	key := resolveS3Key(r, gameID, entry.S3Key, "version")
@@ -1333,3 +1334,13 @@ func isNotFound(err error) bool {
 
 // contextKey is used for request-scoped values (future use: auth, trace IDs).
 type contextKey string
+
+// urlParam returns a decoded route param. chi matches on RawPath when the
+// request has escapes (e.g. Monsters%3A232), leaving params escaped.
+func urlParam(r *http.Request, name string) string {
+	v := chi.URLParam(r, name)
+	if u, err := url.PathUnescape(v); err == nil {
+		return u
+	}
+	return v
+}
