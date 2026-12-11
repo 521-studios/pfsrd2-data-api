@@ -11,11 +11,21 @@ package template
 //	{"source": {...},            // pfsrd2-data paths the snapshots came from
 //	 "selections": [...],        // GM choices, read off the published block
 //	 "gate_numbers": true,       // Elite/Weak: every number must match
-//	 "known": {"<diff>": "<bead or reason>"}}
+//	 "known": {"<diff>": "<bead or reason>"},
+//	 "trimmed": {"<field>": ["name", ...]},          // standing rule, below
+//	 "variant_authored": {"<field>": ["name", ...]}}  // standing rule, below
 //
 // The test fails on any diff not in "known", and on a "known" entry that no
 // longer occurs (fixed: remove it). Numeric drift on other templates is
 // logged, not gated.
+//
+// Standing allowed differences (Devon, kdmm): each case lists, per field, the
+// names it applies to, so the rule stays scoped and evidenced per pair.
+//   - trimmed: published cut it for space; the engine keeps it (our goal is
+//     to be complete). The engine must have it and published must not.
+//   - variant_authored: Paizo added it to this published creature; the
+//     template doesn't print it. Published must have it and the engine not.
+// A listed name that no longer fits its rule fails, like a stale "known".
 
 import (
 	"encoding/json"
@@ -31,6 +41,50 @@ type goldenCase struct {
 	Selections  []SelectionChoice `json:"selections"`
 	GateNumbers bool              `json:"gate_numbers"`
 	Known       map[string]string `json:"known"`
+	// Standing allowed differences, field → names (see the header).
+	Trimmed         map[string][]string `json:"trimmed"`
+	VariantAuthored map[string][]string `json:"variant_authored"`
+}
+
+// applyStandingRules removes each case's standing-rule names from the side
+// that has them, returning a problem line for any name that doesn't fit its
+// rule (stale or wrong).
+func applyStandingRules(got, want goldenFacts, c goldenCase) (problems []string) {
+	drop := func(f goldenFacts, field, name string) bool {
+		items := strings.Split(f.sets[field], ", ")
+		for i, it := range items {
+			if it == name {
+				f.sets[field] = strings.Join(append(items[:i:i], items[i+1:]...), ", ")
+				return true
+			}
+		}
+		return false
+	}
+	has := func(f goldenFacts, field, name string) bool {
+		for _, it := range strings.Split(f.sets[field], ", ") {
+			if it == name {
+				return true
+			}
+		}
+		return false
+	}
+	for rule, m := range map[string]struct {
+		names       map[string][]string
+		from, other goldenFacts
+	}{
+		"trimmed":          {c.Trimmed, got, want},
+		"variant_authored": {c.VariantAuthored, want, got},
+	} {
+		for field, names := range m.names {
+			for _, n := range names {
+				if has(m.other, field, n) || !drop(m.from, field, n) {
+					problems = append(problems, fmt.Sprintf("%s %s %q no longer fits its rule (remove it from case.json)", rule, field, n))
+				}
+			}
+		}
+	}
+	sort.Strings(problems)
+	return problems
 }
 
 // Allowed deltas: rarity and alignment/sanctification are GM or author
@@ -69,8 +123,6 @@ func gmap(v any, keys ...string) any {
 	}
 	return v
 }
-
-func gslice(v any) []any { s, _ := v.([]any); return s }
 
 func lowerNames(items []any, skip map[string]bool) []string {
 	var out []string
@@ -205,8 +257,10 @@ func runGoldenCase(t *testing.T, dir string) (gated, drift []string, c goldenCas
 	if err != nil {
 		t.Fatalf("apply: %v", err)
 	}
-	gated, drift = diffGoldenFacts(extractGoldenFacts(res.Creature), extractGoldenFacts(published), c.GateNumbers)
-	return gated, drift, c
+	got, want := extractGoldenFacts(res.Creature), extractGoldenFacts(published)
+	problems := applyStandingRules(got, want, c)
+	gated, drift = diffGoldenFacts(got, want, c.GateNumbers)
+	return append(gated, problems...), drift, c
 }
 
 func TestGoldenTemplatePairs(t *testing.T) {

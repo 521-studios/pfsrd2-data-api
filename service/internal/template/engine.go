@@ -117,7 +117,7 @@ func ApplyWithSelectionsResolver(creature map[string]any, tmpl TemplateJSON, cho
 	// should pin template_version; a data regen that reorders changes
 	// re-points ids.
 	chosen = withDefaultChoices(chosen, selections, byID)
-	applied, appliedIDs, err := applySelections(working, statBlock, chosen, byID, pool, tmpl.Sections, resolver)
+	applied, appliedIDs, err := applySelectionsThenStrip(creature, working, statBlock, chosen, byID, pool, tmpl.Sections, resolver)
 	if err != nil {
 		return nil, err
 	}
