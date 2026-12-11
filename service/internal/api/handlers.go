@@ -1083,6 +1083,7 @@ type resolvedCreatureResponse struct {
 	DisplayName string             `json:"display_name"`
 	Level       any                `json:"level"`
 	MaxHealth   any                `json:"max_health"`
+	Size        string             `json:"size,omitempty"`
 	Templates   []resolvedTemplate `json:"templates"`
 }
 
@@ -1197,7 +1198,7 @@ func (h *handler) loadTemplate(r *http.Request, tid string, edition *string) (*d
 	return tmplEntry, tmpl, 0, nil
 }
 
-// summarizeCreature reads name, level and max HP (the first hitpoints entry)
+// summarizeCreature reads name, level, size and max HP (the first hitpoints entry)
 // off a creature document; fallbackName covers a document with no name.
 func summarizeCreature(creature map[string]any, fallbackName string) resolvedCreatureResponse {
 	var resp resolvedCreatureResponse
@@ -1208,6 +1209,7 @@ func summarizeCreature(creature map[string]any, fallbackName string) resolvedCre
 	sb, _ := creature["stat_block"].(map[string]any)
 	if ct, ok := sb["creature_type"].(map[string]any); ok {
 		resp.Level = ct["level"]
+		resp.Size, _ = ct["size"].(string)
 	}
 	def, _ := sb["defense"].(map[string]any)
 	if hps, ok := def["hitpoints"].([]any); ok && len(hps) > 0 {

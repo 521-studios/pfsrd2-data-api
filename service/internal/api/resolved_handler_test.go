@@ -13,7 +13,9 @@ import (
 func resolvedRouter(t *testing.T) http.Handler {
 	t.Helper()
 	setupTestDB(t)
-	creatureJSON, _ := json.Marshal(minimalCreature())
+	creature := minimalCreature()
+	creature["stat_block"].(map[string]any)["creature_type"].(map[string]any)["size"] = "Large"
+	creatureJSON, _ := json.Marshal(creature)
 	tmpl := minimalEliteTemplate()
 	tmpl.MonsterTemplate.Changes = append(tmpl.MonsterTemplate.Changes, template.Change{
 		ChangeCategory: "hit_points", Text: "Increase HP by 10",
@@ -45,7 +47,7 @@ func TestResolvedCreature(t *testing.T) {
 	// Pristine ref: no templates.
 	code, resp := getResolved(t, r, "/api/pfsrd2/creatures/Monsters:100/resolved?version=1.3")
 	if code != http.StatusOK || resp.Name != "Test Creature" || resp.DisplayName != "Test Creature" ||
-		resp.Level != float64(5) || resp.MaxHealth != float64(50) || len(resp.Templates) != 0 || resp.Version != "1.3" {
+		resp.Level != float64(5) || resp.MaxHealth != float64(50) || len(resp.Templates) != 0 || resp.Version != "1.3" || resp.Size != "Large" {
 		t.Errorf("pristine: %d %+v", code, resp)
 	}
 
