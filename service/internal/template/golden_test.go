@@ -158,7 +158,7 @@ func collectAbilityNames(v any, out *[]string) {
 			}
 		}
 		for k, c := range x {
-			if k == "universal_monster_ability" || k == "links" || k == "link" {
+			if k == "universal_monster_ability" || k == "links" || k == "link" || k == "family" {
 				continue
 			}
 			collectAbilityNames(c, out)

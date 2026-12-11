@@ -1,0 +1,34 @@
+{
+  "source": {
+    "base": "monsters/bestiary_2/quoppopak.json",
+    "template": "monster_templates/book_of_the_dead/mummy.json",
+    "published": "monsters/pathfinder_191_the_destiny_war/quoppopak_mummy.json"
+  },
+  "known": {
+    "level: engine [11] != published [13]": "published level is author-adjusted; the template does not change level"
+  },
+  "trimmed": {
+    "abilities": [
+      "flooding thrust",
+      "lesser despair",
+      "low-light vision"
+    ],
+    "senses": [
+      "low-light vision"
+    ],
+    "traits": [
+      "aquatic"
+    ]
+  },
+  "variant_authored": {
+    "abilities": [
+      "despair",
+      "ignite oil",
+      "oil rot"
+    ]
+  },
+  "notes": {
+    "trimmed": "kdmm (Devon): keep what the rules keep; base abilities, senses and ancestry traits the published creature drops are space cuts",
+    "variant_authored": "published adds creature-family or author abilities the Book of the Dead template does not grant"
+  }
+}

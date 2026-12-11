@@ -1,0 +1,29 @@
+{
+  "source": {
+    "base": "npcs/gamemastery_guide/antipaladin.json",
+    "template": "monster_templates/book_of_the_dead/ghoul.json",
+    "published": "monsters/pathfinder_184_the_ghouls_hunger/ghoul_antipaladin.json"
+  },
+  "known": {
+    "level: engine [5] != published [9]": "published level is author-adjusted; the template does not change level"
+  },
+  "trimmed": {
+    "abilities": [
+      "intimidating strike"
+    ],
+    "traits": [
+      "human"
+    ]
+  },
+  "variant_authored": {
+    "abilities": [
+      "consume flesh",
+      "ghoul fever",
+      "shield block"
+    ]
+  },
+  "notes": {
+    "trimmed": "kdmm (Devon): keep what the rules keep; base abilities, senses and ancestry traits the published creature drops are space cuts",
+    "variant_authored": "published adds creature-family or author abilities the Book of the Dead template does not grant"
+  }
+}

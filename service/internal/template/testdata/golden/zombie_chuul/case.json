@@ -1,0 +1,16 @@
+{
+  "source": {
+    "base": "monsters/bestiary/chuul.json",
+    "template": "monster_templates/book_of_the_dead/zombie.json",
+    "published": "monsters/pathfinder_182_graveclaw/zombie_chuul.json"
+  },
+  "trimmed": {
+    "abilities": [
+      "attack of opportunity"
+    ]
+  },
+  "notes": {
+    "trimmed": "kdmm (Devon): keep what the rules keep; base abilities, senses and ancestry traits the published creature drops are space cuts",
+    "variant_authored": "published adds creature-family or author abilities the Book of the Dead template does not grant"
+  }
+}

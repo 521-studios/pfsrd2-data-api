@@ -1,0 +1,37 @@
+{
+  "source": {
+    "base": "npcs/npc_core/commoner.json",
+    "template": "monster_templates/book_of_the_dead/ghost.json",
+    "published": "monsters/monster_core/ghost_commoner.json"
+  },
+  "known": {
+    "abilities: engine [darkvision, negative healing] != published [darkvision, void healing]": "bd_521Studios-2ad1: BotD templates use legacy terms (Negative Healing, positive weakness, no bleed immunity); remaster published uses Void Healing/vitality/bleed",
+    "immunities: engine [death effects, disease, paralyzed, poison, precision, unconscious] != published [bleed, death effects, disease, paralyzed, poison, precision, unconscious]": "bd_521Studios-2ad1: BotD templates use legacy terms (Negative Healing, positive weakness, no bleed immunity); remaster published uses Void Healing/vitality/bleed",
+    "level: engine [-1] != published [4]": "published level is author-adjusted; the template does not change level",
+    "resistances: engine [] != published [all damage]": "bd_521Studios-qf2k: ghost template adds no incorporeal trait or all-damage resistance",
+    "weaknesses: engine [force, ghost touch, positive] != published []": "bd_521Studios-2ad1: BotD templates use legacy terms (Negative Healing, positive weakness, no bleed immunity); remaster published uses Void Healing/vitality/bleed; ghost force/ghost touch weaknesses are legacy-template rules"
+  },
+  "trimmed": {
+    "abilities": [
+      "ghostly passage",
+      "power of the mob"
+    ],
+    "traits": [
+      "human"
+    ]
+  },
+  "variant_authored": {
+    "abilities": [
+      "frightful moan",
+      "rejuvenation",
+      "site bound"
+    ],
+    "traits": [
+      "incorporeal"
+    ]
+  },
+  "notes": {
+    "trimmed": "kdmm (Devon): keep what the rules keep; base abilities, senses and ancestry traits the published creature drops are space cuts",
+    "variant_authored": "published adds creature-family or author abilities the Book of the Dead template does not grant"
+  }
+}

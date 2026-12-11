@@ -1,0 +1,31 @@
+{
+  "source": {
+    "base": "monsters/monster_core/ofalth.json",
+    "template": "monster_templates/book_of_the_dead/zombie.json",
+    "published": "monsters/pathfinder_158_sixty_feet_under/ofalth_zombie.json"
+  },
+  "known": {
+    "level: engine [10] != published [7]": "published level is author-adjusted; the template does not change level"
+  },
+  "trimmed": {
+    "abilities": [
+      "filth wallow",
+      "refuse pile"
+    ]
+  },
+  "variant_authored": {
+    "abilities": [
+      "bury in offal",
+      "corpse wallow",
+      "rotting aura",
+      "wretched weeps"
+    ],
+    "traits": [
+      "aberration"
+    ]
+  },
+  "notes": {
+    "trimmed": "kdmm (Devon): keep what the rules keep; base abilities, senses and ancestry traits the published creature drops are space cuts",
+    "variant_authored": "published adds creature-family or author abilities the Book of the Dead template does not grant"
+  }
+}

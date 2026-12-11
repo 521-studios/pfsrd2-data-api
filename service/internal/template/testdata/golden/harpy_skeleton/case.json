@@ -1,0 +1,36 @@
+{
+  "source": {
+    "base": "monsters/monster_core/harpy.json",
+    "template": "monster_templates/book_of_the_dead/skeleton.json",
+    "published": "monsters/bestiary_3/harpy_skeleton.json"
+  },
+  "selections": [
+    {
+      "id": "c0/e4",
+      "option_indices": [
+        0
+      ]
+    }
+  ],
+  "known": {
+    "traits: engine [medium, skeleton, undead] != published [medium, mindless, skeleton, undead]": "bd_521Studios-guwr: skeleton Mindless choice adds no Mindless trait"
+  },
+  "trimmed": {
+    "abilities": [
+      "hungry winds",
+      "wind's whispers"
+    ],
+    "traits": [
+      "air"
+    ]
+  },
+  "variant_authored": {
+    "abilities": [
+      "shriek"
+    ]
+  },
+  "notes": {
+    "trimmed": "kdmm (Devon): keep what the rules keep; base abilities, senses and ancestry traits the published creature drops are space cuts",
+    "variant_authored": "published adds creature-family or author abilities the Book of the Dead template does not grant"
+  }
+}

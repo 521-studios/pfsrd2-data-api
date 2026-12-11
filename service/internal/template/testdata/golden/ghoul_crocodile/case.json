@@ -1,0 +1,36 @@
+{
+  "source": {
+    "base": "monsters/monster_core/crocodile.json",
+    "template": "monster_templates/book_of_the_dead/ghoul.json",
+    "published": "monsters/pathfinder_182_graveclaw/ghoul_crocodile.json"
+  },
+  "known": {
+    "level: engine [2] != published [4]": "published level is author-adjusted; the template does not change level"
+  },
+  "trimmed": {
+    "abilities": [
+      "low-light vision",
+      "swift leap"
+    ],
+    "senses": [
+      "low-light vision"
+    ]
+  },
+  "variant_authored": {
+    "abilities": [
+      "consume flesh",
+      "corpse scent",
+      "ghoul fever"
+    ],
+    "senses": [
+      "corpse scent"
+    ],
+    "traits": [
+      "amphibious"
+    ]
+  },
+  "notes": {
+    "trimmed": "kdmm (Devon): keep what the rules keep; base abilities, senses and ancestry traits the published creature drops are space cuts",
+    "variant_authored": "published adds creature-family or author abilities the Book of the Dead template does not grant"
+  }
+}
