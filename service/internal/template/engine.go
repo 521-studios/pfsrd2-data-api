@@ -122,6 +122,7 @@ func ApplyWithSelectionsResolver(creature map[string]any, tmpl TemplateJSON, cho
 		return nil, err
 	}
 	patches = append(patches, applied...)
+	normalizeSenseShapes(working, patches)
 
 	return &ApplyResult{
 		PatchDoc: PatchDocument{

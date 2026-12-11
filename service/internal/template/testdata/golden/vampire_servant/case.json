@@ -1,0 +1,46 @@
+{
+  "source": {
+    "base": "npcs/npc_core/servant.json",
+    "template": "monster_templates/book_of_the_dead/vampire.json",
+    "published": "monsters/pathfinder_213_thirst_for_blood/vampire_servant.json"
+  },
+  "selections": [
+    {
+      "id": "c4/e5",
+      "option_indices": [
+        1
+      ]
+    }
+  ],
+  "known": {
+    "abilities: engine [darkvision, negative healing] != published [darkvision, void healing]": "bd_521Studios-2ad1: BotD templates use legacy terms (Negative Healing, positive weakness, no bleed immunity); remaster published uses Void Healing/vitality/bleed",
+    "level: engine [-1] != published [2]": "published level is author-adjusted; the template does not change level",
+    "resistances: engine [] != published [physical]": "published resistances author-adjusted (template physical resistance scales by level; swarm/base resistances differ)"
+  },
+  "trimmed": {
+    "abilities": [
+      "feed",
+      "protective platter",
+      "quick catch"
+    ],
+    "traits": [
+      "human"
+    ]
+  },
+  "variant_authored": {
+    "abilities": [
+      "coffin restoration",
+      "drink blood",
+      "fast healing",
+      "sneak attack",
+      "vampire vulnerabilities"
+    ],
+    "speed types": [
+      "climb"
+    ]
+  },
+  "notes": {
+    "trimmed": "kdmm (Devon): keep what the rules keep; base abilities, senses and ancestry traits the published creature drops are space cuts",
+    "variant_authored": "published adds creature-family or author abilities the Book of the Dead template does not grant"
+  }
+}

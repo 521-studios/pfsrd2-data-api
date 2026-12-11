@@ -12,10 +12,6 @@
       ]
     }
   ],
-  "known": {
-    "immunities: engine [death effects, disease, paralyzed, poison, unconscious] != published [death effects, disease, mental, paralyzed, poison, unconscious]": "bd_521Studios-guwr: Mindless choice never adds mental immunity",
-    "senses: engine [darkvision] != published []": "published inconsistency: no darkvision listed (skeleton grants it)"
-  },
   "trimmed": {
     "traits": [
       "human"
@@ -23,7 +19,11 @@
     "abilities": [
       "closing volley",
       "no escape",
-      "vengeful rage"
+      "vengeful rage",
+      "darkvision"
+    ],
+    "senses": [
+      "darkvision"
     ]
   },
   "variant_authored": {
@@ -32,5 +32,8 @@
       "fast healing",
       "rejuvenation"
     ]
+  },
+  "notes": {
+    "trimmed": "kdmm (Devon): keep what the rules keep; human, the tactical abilities and darkvision are published space cuts"
   }
 }

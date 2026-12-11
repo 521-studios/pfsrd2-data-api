@@ -1,0 +1,56 @@
+{
+  "source": {
+    "base": "npcs/npc_core/mastermind.json",
+    "template": "monster_templates/book_of_the_dead/vampire.json",
+    "published": "monsters/monster_core/vampire_mastermind.json"
+  },
+  "selections": [
+    {
+      "id": "c4/e5",
+      "option_indices": [
+        1
+      ]
+    }
+  ],
+  "known": {
+    "abilities: engine [darkvision, negative healing] != published [darkvision, void healing]": "bd_521Studios-2ad1: BotD templates use legacy terms (Negative Healing, positive weakness, no bleed immunity); remaster published uses Void Healing/vitality/bleed",
+    "level: engine [4] != published [9]": "published level is author-adjusted; the template does not change level"
+  },
+  "trimmed": {
+    "abilities": [
+      "feed",
+      "manipulation specialist",
+      "scoundrel's feint",
+      "sneak attack",
+      "two additional languages",
+      "versatile performance"
+    ],
+    "traits": [
+      "human"
+    ]
+  },
+  "variant_authored": {
+    "abilities": [
+      "change shape",
+      "children of the night",
+      "coffin restoration",
+      "create servitor",
+      "dominate",
+      "drain bonded item",
+      "drink blood",
+      "fast healing",
+      "mist escape",
+      "plus one regional language",
+      "steady spellcasting",
+      "turn to mist",
+      "vampire vulnerabilities"
+    ],
+    "speed types": [
+      "climb"
+    ]
+  },
+  "notes": {
+    "trimmed": "kdmm (Devon): keep what the rules keep; base abilities, senses and ancestry traits the published creature drops are space cuts",
+    "variant_authored": "published adds creature-family or author abilities the Book of the Dead template does not grant"
+  }
+}

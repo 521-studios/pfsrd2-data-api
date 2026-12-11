@@ -1,0 +1,45 @@
+{
+  "source": {
+    "base": "monsters/monster_core/tyrannosaurus.json",
+    "template": "monster_templates/book_of_the_dead/skeleton.json",
+    "published": "monsters/monster_core_2/tyrannosaurus_skeleton.json"
+  },
+  "selections": [
+    {
+      "id": "c0/e4",
+      "option_indices": [
+        0
+      ]
+    }
+  ],
+  "known": {
+    "abilities: engine [darkvision, negative healing, trample] != published [darkvision, trample, void healing]": "bd_521Studios-2ad1: BotD templates use legacy terms (Negative Healing, positive weakness, no bleed immunity); remaster published uses Void Healing/vitality/bleed",
+    "immunities: engine [death effects, disease, mental, paralyzed, poison, unconscious] != published [bleed, death effects, disease, mental, paralyzed, poison, unconscious]": "bd_521Studios-2ad1: BotD templates use legacy terms (Negative Healing, positive weakness, no bleed immunity); remaster published uses Void Healing/vitality/bleed",
+    "level: engine [10] != published [9]": "published level is author-adjusted; the template does not change level",
+    "traits: engine [gargantuan, skeleton, undead] != published [gargantuan, mindless, skeleton, undead]": "bd_521Studios-guwr: skeleton Mindless choice adds no Mindless trait"
+  },
+  "trimmed": {
+    "abilities": [
+      "fling",
+      "low-light vision",
+      "pin prey",
+      "scent"
+    ],
+    "senses": [
+      "low-light vision",
+      "scent"
+    ],
+    "traits": [
+      "dinosaur"
+    ]
+  },
+  "variant_authored": {
+    "abilities": [
+      "rib skewer"
+    ]
+  },
+  "notes": {
+    "trimmed": "kdmm (Devon): keep what the rules keep; base abilities, senses and ancestry traits the published creature drops are space cuts",
+    "variant_authored": "published adds creature-family or author abilities the Book of the Dead template does not grant"
+  }
+}

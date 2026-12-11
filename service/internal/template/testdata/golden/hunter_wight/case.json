@@ -1,0 +1,27 @@
+{
+  "source": {
+    "base": "npcs/npc_core/hunter.json",
+    "template": "monster_templates/book_of_the_dead/wight.json",
+    "published": "monsters/book_of_the_dead/hunter_wight.json"
+  },
+  "trimmed": {
+    "abilities": [
+      "expert subsistence",
+      "forest walker",
+      "on the hunt"
+    ],
+    "traits": [
+      "human"
+    ]
+  },
+  "variant_authored": {
+    "abilities": [
+      "final snare",
+      "spawn hunter wight"
+    ]
+  },
+  "notes": {
+    "trimmed": "kdmm (Devon): keep what the rules keep; base abilities, senses and ancestry traits the published creature drops are space cuts",
+    "variant_authored": "published adds creature-family or author abilities the Book of the Dead template does not grant"
+  }
+}

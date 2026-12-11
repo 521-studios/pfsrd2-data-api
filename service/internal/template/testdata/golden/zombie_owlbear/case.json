@@ -1,0 +1,33 @@
+{
+  "source": {
+    "base": "monsters/bestiary/owlbear.json",
+    "template": "monster_templates/book_of_the_dead/zombie.json",
+    "published": "monsters/book_of_the_dead/zombie_owlbear.json"
+  },
+  "known": {
+    "level: engine [4] != published [3]": "published level is author-adjusted; the template does not change level"
+  },
+  "trimmed": {
+    "abilities": [
+      "bloodcurdling screech",
+      "gnaw",
+      "low-light vision",
+      "scent",
+      "screeching advance"
+    ],
+    "senses": [
+      "low-light vision",
+      "scent"
+    ]
+  },
+  "variant_authored": {
+    "abilities": [
+      "ground slam",
+      "horrifying screech"
+    ]
+  },
+  "notes": {
+    "trimmed": "kdmm (Devon): keep what the rules keep; base abilities, senses and ancestry traits the published creature drops are space cuts",
+    "variant_authored": "published adds creature-family or author abilities the Book of the Dead template does not grant"
+  }
+}

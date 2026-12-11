@@ -1,0 +1,42 @@
+{
+  "source": {
+    "base": "npcs/npc_core/knight.json",
+    "template": "monster_templates/book_of_the_dead/skeleton.json",
+    "published": "monsters/pathfinder_183_field_of_maidens/skeletal_knight.json"
+  },
+  "selections": [
+    {
+      "id": "c0/e4",
+      "option_indices": [
+        0
+      ]
+    }
+  ],
+  "known": {
+    "immunities: engine [death effects, disease, mental, paralyzed, poison, unconscious] != published [bleed, death effects, disease, mental, paralyzed, poison, unconscious]": "bd_521Studios-2ad1: BotD templates use legacy terms (Negative Healing, positive weakness, no bleed immunity); remaster published uses Void Healing/vitality/bleed",
+    "level: engine [7] != published [8]": "published level is author-adjusted; the template does not change level",
+    "traits: engine [medium, skeleton, undead] != published [medium, mindless, skeleton, undead]": "bd_521Studios-guwr: skeleton Mindless choice adds no Mindless trait"
+  },
+  "trimmed": {
+    "abilities": [
+      "intimidating strike",
+      "knight's courage",
+      "reactive strike",
+      "rearming advance",
+      "warding shift"
+    ],
+    "traits": [
+      "human"
+    ]
+  },
+  "variant_authored": {
+    "abilities": [
+      "attack of opportunity",
+      "lancer"
+    ]
+  },
+  "notes": {
+    "trimmed": "kdmm (Devon): keep what the rules keep; base abilities, senses and ancestry traits the published creature drops are space cuts",
+    "variant_authored": "published adds creature-family or author abilities the Book of the Dead template does not grant"
+  }
+}

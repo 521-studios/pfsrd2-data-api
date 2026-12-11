@@ -1,0 +1,33 @@
+{
+  "source": {
+    "base": "monsters/monster_core/woolly_rhinoceros.json",
+    "template": "monster_templates/book_of_the_dead/skeleton.json",
+    "published": "monsters/pathfinder_176_lost_mammoth_valley/skeletal_woolly_rhinoceros.json"
+  },
+  "selections": [
+    {
+      "id": "c0/e4",
+      "option_indices": [
+        0
+      ]
+    }
+  ],
+  "known": {
+    "level: engine [6] != published [5]": "published level is author-adjusted; the template does not change level",
+    "traits: engine [large, skeleton, undead] != published [large, mindless, skeleton, undead]": "bd_521Studios-guwr: skeleton Mindless choice adds no Mindless trait"
+  },
+  "trimmed": {
+    "abilities": [
+      "cold adaptation",
+      "ferocity",
+      "scent"
+    ],
+    "senses": [
+      "scent"
+    ]
+  },
+  "notes": {
+    "trimmed": "kdmm (Devon): keep what the rules keep; base abilities, senses and ancestry traits the published creature drops are space cuts",
+    "variant_authored": "published adds creature-family or author abilities the Book of the Dead template does not grant"
+  }
+}
