@@ -390,9 +390,9 @@ func (h *handler) getEntry(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Include available versions (log but don't fail if lookup errors)
-	versions, err := db.GetVersions(r.Context(), db.Global(), gameID)
+	versions, err := db.GetVersions(r.Context(), db.Global(), entry.GameID)
 	if err != nil {
-		slog.WarnContext(r.Context(), "failed to fetch entry versions", "game_id", gameID, "err", err)
+		slog.WarnContext(r.Context(), "failed to fetch entry versions", "game_id", entry.GameID, "err", err)
 	}
 	jsonOK(w, map[string]any{
 		"entry":    entry,
@@ -684,9 +684,9 @@ func (h *handler) getEntryFull(w http.ResponseWriter, r *http.Request) {
 	wantVersion := r.URL.Query().Get("version")
 	s3Key := entry.S3Key
 	if wantVersion != "" {
-		versions, verErr := db.GetVersions(r.Context(), db.Global(), gameID)
+		versions, verErr := db.GetVersions(r.Context(), db.Global(), entry.GameID)
 		if verErr != nil {
-			slog.WarnContext(r.Context(), "failed to fetch entry versions", "game_id", gameID, "err", verErr)
+			slog.WarnContext(r.Context(), "failed to fetch entry versions", "game_id", entry.GameID, "err", verErr)
 		}
 		for _, v := range versions {
 			if v.SchemaVersion == wantVersion {
@@ -803,7 +803,7 @@ func (h *handler) applyTemplateByID(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Resolve S3 keys, honouring optional version query params
-	monsterS3Key := resolveS3Key(r, monsterGameID, monsterEntry.S3Key, "monster_version")
+	monsterS3Key := resolveS3Key(r, monsterEntry.GameID, monsterEntry.S3Key, "monster_version")
 	tmplS3Key := resolveS3Key(r, tmplEntry.GameID, tmplEntry.S3Key, "template_version")
 
 	// Fetch JSON from S3
@@ -962,7 +962,7 @@ func resolveTemplateEntry(ctx context.Context, d *sql.DB, templateGameID string,
 	// try to find the alternate template for the creature's edition.
 	if creatureEdition != nil && tmplEntry.Edition != nil &&
 		*creatureEdition != *tmplEntry.Edition {
-		altGameID, err := db.GetAlternateGameID(ctx, d, templateGameID, *creatureEdition)
+		altGameID, err := db.GetAlternateGameID(ctx, d, tmplEntry.GameID, *creatureEdition)
 		if err != nil {
 			return nil, err
 		}
@@ -978,7 +978,7 @@ func resolveTemplateEntry(ctx context.Context, d *sql.DB, templateGameID string,
 		// No same-type alternate: the rules carrier may have changed TYPE
 		// across editions (BotD vampire template <-> Monster Core vampire
 		// family) — try the curated equivalents.
-		equivGameID, err := db.GetEquivalentGameID(ctx, d, templateGameID, *creatureEdition)
+		equivGameID, err := db.GetEquivalentGameID(ctx, d, tmplEntry.GameID, *creatureEdition)
 		if err != nil {
 			return nil, err
 		}
@@ -1109,7 +1109,7 @@ func (h *handler) resolvedCreature(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, "creature not found: "+gameID, http.StatusNotFound)
 		return
 	}
-	key := resolveS3Key(r, gameID, entry.S3Key, "version")
+	key := resolveS3Key(r, entry.GameID, entry.S3Key, "version")
 	var creature map[string]any
 	if status, err := h.fetchJSON(r, key, &creature); err != nil {
 		jsonError(w, "creature JSON unavailable", status)
@@ -1125,7 +1125,7 @@ func (h *handler) resolvedCreature(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	resp := summarizeCreature(creature, entry.Name)
-	resp.GameID, resp.Version, resp.Templates = gameID, schemaVersionOfKey(key), applied
+	resp.GameID, resp.Version, resp.Templates = entry.GameID, schemaVersionOfKey(key), applied
 	names := make([]string, 0, len(applied)+1)
 	for _, t := range applied {
 		names = append(names, t.Name)

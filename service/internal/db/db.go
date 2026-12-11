@@ -351,6 +351,36 @@ func List(ctx context.Context, db *sql.DB, p ListParams) (*SearchResult, error) 
 
 // GetByGameID fetches a single entry by game_id.
 func GetByGameID(ctx context.Context, db *sql.DB, gameID string) (*Entry, error) {
+	e, err := getEntryExact(ctx, db, gameID)
+	if e != nil || err != nil {
+		return e, err
+	}
+	canonical, err := aliasTarget(ctx, db, gameID)
+	if canonical == "" || err != nil {
+		return nil, err
+	}
+	return getEntryExact(ctx, db, canonical)
+}
+
+// aliasTarget maps a retired id (a pre-md5 fallback like "Monsters:232") to
+// its canonical game_id, or "" when it isn't an alias. Stored refs in
+// lets-roll and EB keep the old ids forever, so aliases must resolve
+// directly. A DB built before the aliases table existed has no aliases.
+func aliasTarget(ctx context.Context, db *sql.DB, alias string) (string, error) {
+	var canonical string
+	err := db.QueryRowContext(ctx, `SELECT game_id FROM game_id_aliases WHERE alias = ?`, alias).Scan(&canonical)
+	switch {
+	case err == sql.ErrNoRows:
+		return "", nil
+	case err != nil && strings.Contains(err.Error(), "no such table"):
+		return "", nil
+	case err != nil:
+		return "", fmt.Errorf("get alias: %w", err)
+	}
+	return canonical, nil
+}
+
+func getEntryExact(ctx context.Context, db *sql.DB, gameID string) (*Entry, error) {
 	row := db.QueryRowContext(ctx, `
 		SELECT id, game_id, aonid, type, name,
 		       current_schema_version, base_path, s3_key,
