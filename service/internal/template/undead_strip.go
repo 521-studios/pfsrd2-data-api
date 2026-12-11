@@ -1,6 +1,8 @@
 package template
 
 import (
+	"encoding/json"
+	"fmt"
 	"strings"
 )
 
@@ -94,51 +96,97 @@ func livingBiologyAbility(a any, skeleton bool) bool {
 // eachAbilityList calls fn on every ability array, writing back its result.
 func eachAbilityList(sb map[string]any, fn func([]any) []any) {
 	for _, p := range abilityListPaths {
-		parent := sb
-		for _, k := range p[:len(p)-1] {
-			parent, _ = parent[k].(map[string]any)
-		}
-		if arr, ok := parent[p[len(p)-1]].([]any); ok && parent != nil {
-			parent[p[len(p)-1]] = fn(arr)
-		}
+		parent := mapAt(sb, p[:len(p)-1])
+		rewriteList(parent, p[len(p)-1], fn)
 	}
-	if def, ok := sb["defense"].(map[string]any); ok {
-		for _, hp := range gslice(def["hitpoints"]) {
-			if h, ok := hp.(map[string]any); ok {
-				if arr, ok := h["automatic_abilities"].([]any); ok {
-					h["automatic_abilities"] = fn(arr)
-				}
-			}
-		}
+	for _, hp := range gslice(mapAt(sb, []string{"defense"})["hitpoints"]) {
+		h, _ := hp.(map[string]any)
+		rewriteList(h, "automatic_abilities", fn)
+	}
+}
+
+func mapAt(m map[string]any, keys []string) map[string]any {
+	for _, k := range keys {
+		m, _ = m[k].(map[string]any)
+	}
+	return m
+}
+
+func rewriteList(parent map[string]any, key string, fn func([]any) []any) {
+	if arr, ok := parent[key].([]any); ok {
+		parent[key] = fn(arr)
 	}
 }
 
 func gslice(v any) []any { s, _ := v.([]any); return s }
 
+// applySelectionsThenStrip applies the chosen selections, then the undead
+// strip: last, so a chosen Mindless is already on the creature.
+func applySelectionsThenStrip(creature, working, statBlock map[string]any, chosen []SelectionChoice, byID map[string]selectRef, pool, sections []any, resolver SpellResolver) ([]PatchGroup, []string, error) {
+	applied, ids, err := applySelections(working, statBlock, chosen, byID, pool, sections, resolver)
+	if err != nil {
+		return nil, nil, err
+	}
+	strip, err := undeadStripPatch(creature, working, statBlock)
+	if err != nil {
+		return nil, nil, err
+	}
+	return append(applied, strip...), ids, nil
+}
+
+// undeadStripPatch runs stripUndead when the template made a living base
+// undead, returning its patch group (none otherwise).
+func undeadStripPatch(creature, working, statBlock map[string]any) ([]PatchGroup, error) {
+	baseSB, ok := creature["stat_block"].(map[string]any)
+	if !ok || !isUndeadTransform(baseSB, statBlock) {
+		return nil, nil
+	}
+	before, err := json.Marshal(working)
+	if err != nil {
+		return nil, fmt.Errorf("undead strip: marshal before: %w", err)
+	}
+	stripUndead(baseSB, statBlock)
+	after, err := json.Marshal(working)
+	if err != nil {
+		return nil, fmt.Errorf("undead strip: marshal after: %w", err)
+	}
+	return DiffPatch(before, after, undeadStripCategory,
+		"- Remove the base creature's creature-type traits and abilities that need a living body.")
+}
+
 // stripUndead removes, from result, the base's creature-type traits and
 // living-biology abilities. base and result are stat blocks.
 func stripUndead(base, result map[string]any) {
+	stripCreatureTypes(base, result)
+	stripLivingAbilities(base, result)
+}
+
+func creatureTypeTraitNames(sb map[string]any) map[string]bool {
+	out := map[string]bool{}
+	for _, t := range creatureTraits(sb) {
+		m, _ := t.(map[string]any)
+		for _, c := range gslice(m["classes"]) {
+			if c == "creature_type" {
+				out[strings.ToLower(traitName(t))] = true
+			}
+		}
+	}
+	delete(out, "undead")
+	return out
+}
+
+func stripCreatureTypes(base, result map[string]any) {
+	strip := creatureTypeTraitNames(base)
+	ct := mapAt(result, []string{"creature_type"})
+	for _, key := range []string{"traits", "creature_types"} {
+		rewriteList(ct, key, func(arr []any) []any {
+			return filterAny(arr, func(t any) bool { return !strip[strings.ToLower(traitName(t))] })
+		})
+	}
+}
+
+func stripLivingAbilities(base, result map[string]any) {
 	skeleton := hasTraitNamed(creatureTraits(result), "skeleton")
-
-	strip := map[string]bool{} // lowercased creature-type trait names
-	for _, t := range creatureTraits(base) {
-		if m, ok := t.(map[string]any); ok {
-			for _, c := range gslice(m["classes"]) {
-				if c == "creature_type" {
-					strip[strings.ToLower(traitName(t))] = true
-				}
-			}
-		}
-	}
-	delete(strip, "undead")
-	if ct, ok := result["creature_type"].(map[string]any); ok {
-		for _, key := range []string{"traits", "creature_types"} {
-			if arr, ok := ct[key].([]any); ok {
-				ct[key] = filterAny(arr, func(t any) bool { return !strip[strings.ToLower(traitName(t))] })
-			}
-		}
-	}
-
 	gone := map[string]bool{} // base ability names to drop
 	eachAbilityList(base, func(arr []any) []any {
 		for _, a := range arr {

@@ -117,29 +117,11 @@ func ApplyWithSelectionsResolver(creature map[string]any, tmpl TemplateJSON, cho
 	// should pin template_version; a data regen that reorders changes
 	// re-points ids.
 	chosen = withDefaultChoices(chosen, selections, byID)
-	applied, appliedIDs, err := applySelections(working, statBlock, chosen, byID, pool, tmpl.Sections, resolver)
+	applied, appliedIDs, err := applySelectionsThenStrip(creature, working, statBlock, chosen, byID, pool, tmpl.Sections, resolver)
 	if err != nil {
 		return nil, err
 	}
 	patches = append(patches, applied...)
-
-	if baseSB, ok := creature["stat_block"].(map[string]any); ok && isUndeadTransform(baseSB, statBlock) {
-		before, err := json.Marshal(working)
-		if err != nil {
-			return nil, fmt.Errorf("undead strip: marshal before: %w", err)
-		}
-		stripUndead(baseSB, statBlock)
-		after, err := json.Marshal(working)
-		if err != nil {
-			return nil, fmt.Errorf("undead strip: marshal after: %w", err)
-		}
-		group, err := DiffPatch(before, after, undeadStripCategory,
-			"- Remove the base creature's creature-type traits and abilities that need a living body.")
-		if err != nil {
-			return nil, fmt.Errorf("undead strip: diff: %w", err)
-		}
-		patches = append(patches, group...)
-	}
 
 	return &ApplyResult{
 		PatchDoc: PatchDocument{
