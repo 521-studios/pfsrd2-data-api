@@ -863,8 +863,8 @@ func TestSearch_SourceFilter(t *testing.T) {
 
 func TestSearch_SourceFilterListsReprints(t *testing.T) {
 	db := testDB(t)
-	names := func() []string {
-		result, err := Search(context.Background(), db, SearchParams{Source: "Bestiary 2"})
+	names := func(source string) []string {
+		result, err := Search(context.Background(), db, SearchParams{Source: source})
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -875,15 +875,20 @@ func TestSearch_SourceFilterListsReprints(t *testing.T) {
 		return out
 	}
 	// An index built before entry_sources: only sources[0] matches.
-	if got := names(); len(got) != 0 {
+	firstBook := names("Bestiary")
+	if got := names("Bestiary 2"); len(got) != 0 {
 		t.Fatalf("without entry_sources, got %v", got)
 	}
 	if _, err := db.Exec(`CREATE TABLE entry_sources (game_id TEXT NOT NULL, source TEXT NOT NULL, page INTEGER, PRIMARY KEY (game_id, source));
 		INSERT INTO entry_sources VALUES ('Monsters:100', 'Bestiary', 10), ('Monsters:100', 'Bestiary 2', 99);`); err != nil {
 		t.Fatalf("entry_sources: %v", err)
 	}
-	if got := names(); !slices.Equal(got, []string{"Adult Red Dragon"}) {
+	if got := names("Bestiary 2"); !slices.Equal(got, []string{"Adult Red Dragon"}) {
 		t.Errorf("reprint not listed under its second book: %v", got)
+	}
+	// Records with no entry_sources rows still match on sources[0].
+	if got := names("Bestiary"); !slices.Equal(got, firstBook) {
+		t.Errorf("first-book listing changed with entry_sources: %v, want %v", got, firstBook)
 	}
 }
 
