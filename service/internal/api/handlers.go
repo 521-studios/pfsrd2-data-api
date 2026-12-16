@@ -34,6 +34,10 @@ import (
 type Config struct {
 	S3Client    s3.ObjectFetcher
 	ImageDomain string // app domain for image redirects, e.g. "lets-roll.org"
+	// LocalRoutes registers POST /db/refresh and POST /defects. Only cmd/local
+	// sets it: the deployed Lambda is reachable anonymously, and neither route
+	// has auth yet (v28e). The hourly ETag watcher covers refresh there.
+	LocalRoutes bool
 }
 
 // ---------------------------------------------------------------------------
@@ -103,7 +107,10 @@ func NewRouter(cfg Config) *chi.Mux {
 		r.Post("/entries/{itemGameID}/apply/{effectGameID}", h.applyToItemPost)
 		r.Get("/images/{category}/{filename}", h.serveImage)
 		r.Get("/db/status", h.dbStatus)
-		r.Post("/db/refresh", h.dbRefresh)
+		if cfg.LocalRoutes {
+			r.Post("/db/refresh", h.dbRefresh)
+			r.Post("/defects", h.reportDefect)
+		}
 
 		// Template application
 		r.Get("/templates/{monsterGameID}/apply/{templateGameID}", h.applyTemplateByID)
@@ -112,7 +119,6 @@ func NewRouter(cfg Config) *chi.Mux {
 
 		// /{type} — paginated list
 		// /{type}/{schema_version}/{book}/{filename} — full JSON from S3
-		r.Post("/defects", h.reportDefect)
 		r.Get("/{type}", h.listType)
 		r.Get("/{type}/{schemaVersion}/{book}/{filename}", h.getFullJSON)
 	})

@@ -1934,3 +1934,27 @@ func TestSearchHandler_PriceParams(t *testing.T) {
 		}
 	}
 }
+
+// v28e: the deployed Lambda is reachable anonymously, so the mutating admin
+// routes exist only when cmd/local asks for them.
+func TestMutatingRoutesAreLocalOnly(t *testing.T) {
+	setupTestDB(t)
+	for _, path := range []string{"/api/pfsrd2/db/refresh", "/api/pfsrd2/defects"} {
+		w := httptest.NewRecorder()
+		newTestRouter().ServeHTTP(w, httptest.NewRequest("POST", path, bytes.NewReader([]byte("{}"))))
+		if w.Code != http.StatusNotFound && w.Code != http.StatusMethodNotAllowed {
+			t.Errorf("deployed router: POST %s = %d, want 404/405", path, w.Code)
+		}
+
+		// Cancelled context: ForceRefresh otherwise waits for a watcher that
+		// isn't running in tests. Any non-404/405 proves the route exists.
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		w = httptest.NewRecorder()
+		req := httptest.NewRequest("POST", path, bytes.NewReader([]byte("{}"))).WithContext(ctx)
+		NewRouter(Config{LocalRoutes: true}).ServeHTTP(w, req)
+		if w.Code == http.StatusNotFound || w.Code == http.StatusMethodNotAllowed {
+			t.Errorf("local router: POST %s = %d, want the route registered", path, w.Code)
+		}
+	}
+}
