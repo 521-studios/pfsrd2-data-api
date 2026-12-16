@@ -136,6 +136,17 @@ func hasTable(ctx context.Context, db *sql.DB, name string) bool {
 	return err == nil && n > 0
 }
 
+// sourceCond matches a record printed in the book: its sources[0]
+// (e.source) or, where the index has entry_sources, any of its sources[] so
+// reprints list too (0igm). Older DBs only have sources[0].
+func sourceCond(ctx context.Context, db *sql.DB, source string) (string, []any) {
+	if !hasTable(ctx, db, "entry_sources") {
+		return "e.source = ?", []any{source}
+	}
+	return "(e.source = ? OR e.game_id IN (SELECT game_id FROM entry_sources WHERE source = ?))",
+		[]any{source, source}
+}
+
 // SearchResult is returned by Search.
 type SearchResult struct {
 	Results []Entry `json:"results"`
@@ -237,15 +248,9 @@ func Search(ctx context.Context, db *sql.DB, p SearchParams) (*SearchResult, err
 		args = append(args, p.Type)
 	}
 	if p.Source != "" {
-		// entry_sources lists every book a record is printed in, so reprints
-		// match too (0igm); older DBs only have sources[0] in e.source.
-		if hasTable(ctx, db, "entry_sources") {
-			conds = append(conds, "(e.source = ? OR e.game_id IN (SELECT game_id FROM entry_sources WHERE source = ?))")
-			args = append(args, p.Source, p.Source)
-		} else {
-			conds = append(conds, "e.source = ?")
-			args = append(args, p.Source)
-		}
+		cond, condArgs := sourceCond(ctx, db, p.Source)
+		conds = append(conds, cond)
+		args = append(args, condArgs...)
 	}
 	if p.Edition != "" {
 		conds = append(conds, "e.edition = ?")
