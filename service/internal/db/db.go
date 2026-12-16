@@ -226,9 +226,12 @@ func Search(ctx context.Context, db *sql.DB, p SearchParams) (*SearchResult, err
 	conds := []string{}
 
 	// FTS5 match — uses the entries_fts virtual table with BM25 ranking
-	if p.Q != "" {
+	if words := strings.Fields(p.Q); len(words) > 0 {
+		for i, w := range words {
+			words[i] = ftsString(w)
+		}
 		conds = append(conds, "e.id IN (SELECT rowid FROM entries_fts WHERE entries_fts MATCH ?)")
-		args = append(args, p.Q+"*")
+		args = append(args, strings.Join(words, " ")+"*")
 	}
 
 	// Structured filters
@@ -804,6 +807,13 @@ func suggestShortQuery(ctx context.Context, db *sql.DB, p SuggestParams, query s
 	return results, rows.Err()
 }
 
+// ftsString quotes s as an FTS5 string, so user punctuation (half-elf,
+// charau-ka, quotes, parentheses) is matched literally, not parsed as query
+// syntax: unquoted, "half-elf" is "half NOT column elf" and errors.
+func ftsString(s string) string {
+	return `"` + strings.ReplaceAll(s, `"`, `""`) + `"`
+}
+
 // buildWordMatchConds builds SQL conditions for word-based matching.
 // Words with 3+ chars use trigram index; completed words (followed by space)
 // use word-boundary LIKE; short partial words use LIKE substring.
@@ -814,7 +824,7 @@ func buildWordMatchConds(words []string, hasTrailingSpace bool) (conds []string,
 		if len(word) >= 3 {
 			conds = append(conds,
 				"e.id IN (SELECT rowid FROM entries_trigram WHERE name MATCH ?)")
-			args = append(args, word)
+			args = append(args, ftsString(word))
 		}
 
 		if isComplete {
