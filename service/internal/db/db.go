@@ -237,8 +237,15 @@ func Search(ctx context.Context, db *sql.DB, p SearchParams) (*SearchResult, err
 		args = append(args, p.Type)
 	}
 	if p.Source != "" {
-		conds = append(conds, "e.source = ?")
-		args = append(args, p.Source)
+		// entry_sources lists every book a record is printed in, so reprints
+		// match too (0igm); older DBs only have sources[0] in e.source.
+		if hasTable(ctx, db, "entry_sources") {
+			conds = append(conds, "(e.source = ? OR e.game_id IN (SELECT game_id FROM entry_sources WHERE source = ?))")
+			args = append(args, p.Source, p.Source)
+		} else {
+			conds = append(conds, "e.source = ?")
+			args = append(args, p.Source)
+		}
 	}
 	if p.Edition != "" {
 		conds = append(conds, "e.edition = ?")

@@ -861,6 +861,32 @@ func TestSearch_SourceFilter(t *testing.T) {
 	}
 }
 
+func TestSearch_SourceFilterListsReprints(t *testing.T) {
+	db := testDB(t)
+	names := func() []string {
+		result, err := Search(context.Background(), db, SearchParams{Source: "Bestiary 2"})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		var out []string
+		for _, e := range result.Results {
+			out = append(out, e.Name)
+		}
+		return out
+	}
+	// An index built before entry_sources: only sources[0] matches.
+	if got := names(); len(got) != 0 {
+		t.Fatalf("without entry_sources, got %v", got)
+	}
+	if _, err := db.Exec(`CREATE TABLE entry_sources (game_id TEXT NOT NULL, source TEXT NOT NULL, page INTEGER, PRIMARY KEY (game_id, source));
+		INSERT INTO entry_sources VALUES ('Monsters:100', 'Bestiary', 10), ('Monsters:100', 'Bestiary 2', 99);`); err != nil {
+		t.Fatalf("entry_sources: %v", err)
+	}
+	if got := names(); !slices.Equal(got, []string{"Adult Red Dragon"}) {
+		t.Errorf("reprint not listed under its second book: %v", got)
+	}
+}
+
 func TestSearch_EditionFilter(t *testing.T) {
 	db := testDB(t)
 	result, err := Search(context.Background(), db, SearchParams{Edition: "legacy"})
