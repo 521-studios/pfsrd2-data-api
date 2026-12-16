@@ -226,12 +226,9 @@ func Search(ctx context.Context, db *sql.DB, p SearchParams) (*SearchResult, err
 	conds := []string{}
 
 	// FTS5 match — uses the entries_fts virtual table with BM25 ranking
-	if words := strings.Fields(p.Q); len(words) > 0 {
-		for i, w := range words {
-			words[i] = ftsString(w)
-		}
+	if q := ftsPrefixQuery(p.Q); q != "" {
 		conds = append(conds, "e.id IN (SELECT rowid FROM entries_fts WHERE entries_fts MATCH ?)")
-		args = append(args, strings.Join(words, " ")+"*")
+		args = append(args, q)
 	}
 
 	// Structured filters
@@ -812,6 +809,19 @@ func suggestShortQuery(ctx context.Context, db *sql.DB, p SuggestParams, query s
 // syntax: unquoted, "half-elf" is "half NOT column elf" and errors.
 func ftsString(s string) string {
 	return `"` + strings.ReplaceAll(s, `"`, `""`) + `"`
+}
+
+// ftsPrefixQuery turns user text into an FTS5 query: every word must match,
+// the last as a prefix. "" when q has no words.
+func ftsPrefixQuery(q string) string {
+	words := strings.Fields(q)
+	if len(words) == 0 {
+		return ""
+	}
+	for i, w := range words {
+		words[i] = ftsString(w)
+	}
+	return strings.Join(words, " ") + "*"
 }
 
 // buildWordMatchConds builds SQL conditions for word-based matching.
