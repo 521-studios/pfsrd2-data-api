@@ -57,6 +57,7 @@ func main() {
 	router := api.NewRouter(api.Config{
 		S3Client:    s3Client,
 		ImageDomain: imageDomain,
+		LocalRoutes: true,
 	})
 
 	srv := &http.Server{Addr: ":" + port, Handler: router}
