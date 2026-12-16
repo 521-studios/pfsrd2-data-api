@@ -169,7 +169,7 @@ func (h *handler) search(w http.ResponseWriter, r *http.Request) {
 	}
 	result, err := db.Search(r.Context(), db.Global(), p)
 	if err != nil {
-		jsonError(w, err.Error(), http.StatusInternalServerError)
+		internalError(w, r, "handler", err)
 		return
 	}
 	jsonOK(w, result)
@@ -199,7 +199,7 @@ func (h *handler) suggest(w http.ResponseWriter, r *http.Request) {
 	}
 	results, err := db.Suggest(r.Context(), db.Global(), p)
 	if err != nil {
-		jsonError(w, err.Error(), http.StatusInternalServerError)
+		internalError(w, r, "handler", err)
 		return
 	}
 	jsonOK(w, results)
@@ -238,7 +238,7 @@ func (h *handler) suggestUnified(w http.ResponseWriter, r *http.Request) {
 	}
 	results, err := db.SuggestUnified(r.Context(), db.Global(), p)
 	if err != nil {
-		jsonError(w, err.Error(), http.StatusInternalServerError)
+		internalError(w, r, "handler", err)
 		return
 	}
 	jsonOK(w, results)
@@ -252,7 +252,7 @@ func (h *handler) suggestUnified(w http.ResponseWriter, r *http.Request) {
 func (h *handler) facets(w http.ResponseWriter, r *http.Request) {
 	categories, err := db.Facets(r.Context(), db.Global(), r.URL.Query()["type"])
 	if err != nil {
-		jsonError(w, err.Error(), http.StatusInternalServerError)
+		internalError(w, r, "handler", err)
 		return
 	}
 	jsonOK(w, map[string]any{"categories": categories})
@@ -274,7 +274,7 @@ func (h *handler) suggestTraits(w http.ResponseWriter, r *http.Request) {
 		Limit:       queryInt(r, "limit", 50),
 	})
 	if err != nil {
-		jsonError(w, err.Error(), http.StatusInternalServerError)
+		internalError(w, r, "handler", err)
 		return
 	}
 	jsonOK(w, traits)
@@ -287,7 +287,7 @@ func (h *handler) suggestTraits(w http.ResponseWriter, r *http.Request) {
 func (h *handler) types(w http.ResponseWriter, r *http.Request) {
 	types, err := db.Types(r.Context(), db.Global())
 	if err != nil {
-		jsonError(w, err.Error(), http.StatusInternalServerError)
+		internalError(w, r, "handler", err)
 		return
 	}
 	jsonOK(w, types)
@@ -298,7 +298,7 @@ func (h *handler) types(w http.ResponseWriter, r *http.Request) {
 func (h *handler) skills(w http.ResponseWriter, r *http.Request) {
 	skills, err := db.Skills(r.Context(), db.Global())
 	if err != nil {
-		jsonError(w, err.Error(), http.StatusInternalServerError)
+		internalError(w, r, "handler", err)
 		return
 	}
 	jsonOK(w, skills)
@@ -311,7 +311,7 @@ func (h *handler) skills(w http.ResponseWriter, r *http.Request) {
 func (h *handler) sources(w http.ResponseWriter, r *http.Request) {
 	sources, err := db.Sources(r.Context(), db.Global())
 	if err != nil {
-		jsonError(w, err.Error(), http.StatusInternalServerError)
+		internalError(w, r, "handler", err)
 		return
 	}
 	jsonOK(w, sources)
@@ -333,7 +333,7 @@ func (h *handler) listType(w http.ResponseWriter, r *http.Request) {
 	}
 	result, err := db.List(r.Context(), db.Global(), p)
 	if err != nil {
-		jsonError(w, err.Error(), http.StatusInternalServerError)
+		internalError(w, r, "handler", err)
 		return
 	}
 	jsonOK(w, result)
@@ -365,7 +365,7 @@ func (h *handler) getFullJSON(w http.ResponseWriter, r *http.Request) {
 			jsonError(w, "not found", http.StatusNotFound)
 			return
 		}
-		jsonError(w, err.Error(), http.StatusInternalServerError)
+		internalError(w, r, "handler", err)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -382,7 +382,7 @@ func (h *handler) getEntry(w http.ResponseWriter, r *http.Request) {
 	gameID := urlParam(r, "gameID")
 	entry, err := db.GetByGameID(r.Context(), db.Global(), gameID)
 	if err != nil {
-		jsonError(w, err.Error(), http.StatusInternalServerError)
+		internalError(w, r, "handler", err)
 		return
 	}
 	if entry == nil {
@@ -408,7 +408,7 @@ func (h *handler) getEntryEligible(w http.ResponseWriter, r *http.Request) {
 	gameID := urlParam(r, "gameID")
 	entry, err := db.GetByGameID(r.Context(), db.Global(), gameID)
 	if err != nil {
-		jsonError(w, err.Error(), http.StatusInternalServerError)
+		internalError(w, r, "handler", err)
 		return
 	}
 	if entry == nil {
@@ -417,7 +417,7 @@ func (h *handler) getEntryEligible(w http.ResponseWriter, r *http.Request) {
 	}
 	facts, err := eligibility.FactsFor(entry.Type, entry.Name, entry.Attrs)
 	if err != nil {
-		jsonError(w, err.Error(), http.StatusInternalServerError)
+		internalError(w, r, "handler", err)
 		return
 	}
 	edition := ""
@@ -437,14 +437,14 @@ func (h *handler) getEntryEligible(w http.ResponseWriter, r *http.Request) {
 	if facts.Host != "" {
 		runes, err := db.EquipmentByAttr(r.Context(), db.Global(), "$.rune_host", facts.Host, edition)
 		if err != nil {
-			jsonError(w, err.Error(), http.StatusInternalServerError)
+			internalError(w, r, "handler", err)
 			return
 		}
 		resp.Runes = eligibility.BuildRunes(toCandidates(runes), facts)
 
 		mats, err := db.EquipmentByAttr(r.Context(), db.Global(), "$.material_use_host", facts.Host, edition)
 		if err != nil {
-			jsonError(w, err.Error(), http.StatusInternalServerError)
+			internalError(w, r, "handler", err)
 			return
 		}
 		resp.Materials = eligibility.BuildMaterials(toCandidates(mats))
@@ -502,12 +502,12 @@ func (h *handler) loadApplyEntries(w http.ResponseWriter, r *http.Request) (item
 	d := db.Global()
 	itemEntry, err := db.GetByGameID(r.Context(), d, urlParam(r, "itemGameID"))
 	if err != nil {
-		jsonError(w, err.Error(), http.StatusInternalServerError)
+		internalError(w, r, "handler", err)
 		return nil, nil, false
 	}
 	effectEntry, err := db.GetByGameID(r.Context(), d, urlParam(r, "effectGameID"))
 	if err != nil {
-		jsonError(w, err.Error(), http.StatusInternalServerError)
+		internalError(w, r, "handler", err)
 		return nil, nil, false
 	}
 	if itemEntry == nil || effectEntry == nil {
@@ -522,7 +522,7 @@ func (h *handler) loadApplyEntries(w http.ResponseWriter, r *http.Request) (item
 func (h *handler) dispatchApply(w http.ResponseWriter, r *http.Request, itemDoc map[string]any, itemEntry, effectEntry *db.Entry) {
 	facts, err := eligibility.FactsFor(itemEntry.Type, itemEntry.Name, itemEntry.Attrs)
 	if err != nil {
-		jsonError(w, err.Error(), http.StatusInternalServerError)
+		internalError(w, r, "handler", err)
 		return
 	}
 
@@ -536,7 +536,7 @@ func (h *handler) dispatchApply(w http.ResponseWriter, r *http.Request, itemDoc 
 	case itemapply.KindSpell:
 		rank, isCantrip, err := spellRankAndCantrip(effectEntry)
 		if err != nil {
-			jsonError(w, err.Error(), http.StatusInternalServerError)
+			internalError(w, r, "handler", err)
 			return
 		}
 		h.applyMutation(w, itemDoc, "spell", effectEntry.Name, func() error {
@@ -570,7 +570,7 @@ func (h *handler) applyRune(w http.ResponseWriter, r *http.Request, itemDoc map[
 	itemapply.EnsureModifierTargets(itemDoc, effects)
 	resp, err := template.Apply(itemDoc, itemapply.AsTemplate(effects, label))
 	if err != nil {
-		jsonError(w, err.Error(), http.StatusInternalServerError)
+		internalError(w, r, "handler", err)
 		return
 	}
 	writeApplyResult(w, resp.Creature, label, resp.PatchDoc.AppliedPatches)
@@ -587,7 +587,8 @@ func (h *handler) applyMutation(w http.ResponseWriter, itemDoc map[string]any, c
 	after, _ := json.Marshal(itemDoc)
 	patches, err := template.DiffPatch(before, after, category, label)
 	if err != nil {
-		jsonError(w, err.Error(), http.StatusInternalServerError)
+		slog.Error("applyMutation: diff", "err", err)
+		jsonError(w, "internal error", http.StatusInternalServerError)
 		return
 	}
 	writeApplyResult(w, itemDoc, label, patches)
@@ -672,7 +673,7 @@ func (h *handler) getEntryFull(w http.ResponseWriter, r *http.Request) {
 	gameID := urlParam(r, "gameID")
 	entry, err := db.GetByGameID(r.Context(), db.Global(), gameID)
 	if err != nil {
-		jsonError(w, err.Error(), http.StatusInternalServerError)
+		internalError(w, r, "handler", err)
 		return
 	}
 	if entry == nil {
@@ -702,7 +703,7 @@ func (h *handler) getEntryFull(w http.ResponseWriter, r *http.Request) {
 			jsonError(w, "not found in S3", http.StatusNotFound)
 			return
 		}
-		jsonError(w, err.Error(), http.StatusInternalServerError)
+		internalError(w, r, "handler", err)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -764,7 +765,7 @@ func (h *handler) dbStatus(w http.ResponseWriter, r *http.Request) {
 
 func (h *handler) dbRefresh(w http.ResponseWriter, r *http.Request) {
 	if err := startup.ForceRefresh(r.Context()); err != nil {
-		jsonError(w, err.Error(), http.StatusInternalServerError)
+		internalError(w, r, "handler", err)
 		return
 	}
 	jsonOK(w, map[string]string{"status": "refreshed"})
@@ -783,7 +784,7 @@ func (h *handler) applyTemplateByID(w http.ResponseWriter, r *http.Request) {
 	// Look up monster entry
 	monsterEntry, err := db.GetByGameID(r.Context(), d, monsterGameID)
 	if err != nil {
-		jsonError(w, err.Error(), http.StatusInternalServerError)
+		internalError(w, r, "handler", err)
 		return
 	}
 	if monsterEntry == nil {
@@ -794,7 +795,7 @@ func (h *handler) applyTemplateByID(w http.ResponseWriter, r *http.Request) {
 	// Look up template entry, preferring the creature's edition
 	tmplEntry, err := resolveTemplateEntry(r.Context(), d, templateGameID, monsterEntry.Edition)
 	if err != nil {
-		jsonError(w, err.Error(), http.StatusInternalServerError)
+		internalError(w, r, "handler", err)
 		return
 	}
 	if tmplEntry == nil {
@@ -813,7 +814,7 @@ func (h *handler) applyTemplateByID(w http.ResponseWriter, r *http.Request) {
 			jsonError(w, "monster JSON not found in S3", http.StatusNotFound)
 			return
 		}
-		jsonError(w, err.Error(), http.StatusInternalServerError)
+		internalError(w, r, "handler", err)
 		return
 	}
 	tmplBytes, err := h.cfg.S3Client.GetObjectBytes(r.Context(), tmplS3Key)
@@ -822,7 +823,7 @@ func (h *handler) applyTemplateByID(w http.ResponseWriter, r *http.Request) {
 			jsonError(w, "template JSON not found in S3", http.StatusNotFound)
 			return
 		}
-		jsonError(w, err.Error(), http.StatusInternalServerError)
+		internalError(w, r, "handler", err)
 		return
 	}
 
@@ -839,7 +840,7 @@ func (h *handler) applyTemplateByID(w http.ResponseWriter, r *http.Request) {
 
 	resp, err := template.Apply(creature, tmpl)
 	if err != nil {
-		jsonError(w, err.Error(), http.StatusInternalServerError)
+		internalError(w, r, "handler", err)
 		return
 	}
 	writeTemplateResult(w, resp)
@@ -908,7 +909,7 @@ func (h *handler) applyTemplateInline(w http.ResponseWriter, r *http.Request) {
 			jsonError(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		jsonError(w, err.Error(), http.StatusInternalServerError)
+		internalError(w, r, "handler", err)
 		return
 	}
 	writeTemplateResult(w, resp)
@@ -1005,7 +1006,7 @@ func (h *handler) fetchTemplateFromS3(w http.ResponseWriter, r *http.Request, ga
 
 	tmplEntry, err := resolveTemplateEntry(r.Context(), d, gameID, creatureEdition)
 	if err != nil {
-		jsonError(w, err.Error(), http.StatusInternalServerError)
+		internalError(w, r, "handler", err)
 		return tmpl, err
 	}
 	if tmplEntry == nil {
@@ -1033,7 +1034,7 @@ func (h *handler) fetchTemplateFromS3(w http.ResponseWriter, r *http.Request, ga
 		if isNotFound(err) {
 			jsonError(w, "template JSON not found in S3", http.StatusNotFound)
 		} else {
-			jsonError(w, err.Error(), http.StatusInternalServerError)
+			internalError(w, r, "handler", err)
 		}
 		return tmpl, err
 	}

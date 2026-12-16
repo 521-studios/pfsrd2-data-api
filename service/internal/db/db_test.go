@@ -1652,3 +1652,45 @@ func TestSuggestUnified_NoVariantTableStillWorks(t *testing.T) {
 		t.Errorf("no entry_variants → no variant match, got %+v", res)
 	}
 }
+
+// Punctuation in a query is text, not FTS5 syntax: "charau-ka" used to 500
+// with "no such column: ka" from every search route.
+func TestSearchAndSuggest_PunctuationIsLiteral(t *testing.T) {
+	db := testDB(t)
+	if _, err := db.Exec(`INSERT INTO entries(game_id, type, name, current_schema_version, base_path, s3_key, source, edition, search_text)
+		VALUES('NPCs:900','npcs','Charau-ka Butcher','1.4','npcs/x/charau-ka_butcher.json','json/npcs/1.4/x/charau-ka_butcher.json','Pathfinder #146','legacy','Charau-ka Butcher')`); err != nil {
+		t.Fatalf("insert: %v", err)
+	}
+	for _, tbl := range []string{"entries_fts", "entries_trigram"} {
+		if _, err := db.Exec("INSERT INTO " + tbl + "(" + tbl + ") VALUES('rebuild')"); err != nil {
+			t.Fatalf("rebuild %s: %v", tbl, err)
+		}
+	}
+	ctx := context.Background()
+	for _, q := range []string{"charau-ka", "charau-ka butch", "Charau-ka Butcher"} {
+		sr, err := Search(ctx, db, SearchParams{Q: q})
+		if err != nil || sr.Total != 1 || sr.Results[0].GameID != "NPCs:900" {
+			t.Errorf("Search %q: err=%v result=%+v", q, err, sr)
+		}
+		sg, err := Suggest(ctx, db, SuggestParams{Q: q})
+		if err != nil || len(sg) != 1 || sg[0].GameID != "NPCs:900" {
+			t.Errorf("Suggest %q: err=%v got=%+v", q, err, sg)
+		}
+		us, err := SuggestUnified(ctx, db, UnifiedSuggestParams{Q: q})
+		if err != nil || len(us) != 1 {
+			t.Errorf("SuggestUnified %q: err=%v got=%+v", q, err, us)
+		}
+	}
+	// Quotes, parentheses and stray operators must not error either.
+	for _, q := range []string{`a"b`, `(fiendish`, `vessel)`, `x OR`, `NOT`, `-`, `"`, `*`} {
+		if _, err := Search(ctx, db, SearchParams{Q: q}); err != nil {
+			t.Errorf("Search %q: %v", q, err)
+		}
+		if _, err := Suggest(ctx, db, SuggestParams{Q: q}); err != nil {
+			t.Errorf("Suggest %q: %v", q, err)
+		}
+		if _, err := SuggestUnified(ctx, db, UnifiedSuggestParams{Q: q}); err != nil {
+			t.Errorf("SuggestUnified %q: %v", q, err)
+		}
+	}
+}
