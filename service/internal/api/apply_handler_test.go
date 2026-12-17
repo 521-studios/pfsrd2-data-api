@@ -309,9 +309,9 @@ func TestApplyPropertyRune_RecordsInsteadOf422(t *testing.T) {
 		t.Fatalf("stat_block.runes = %v", runes)
 	}
 	// The record is a patch group, so the card can highlight it.
-	// The record is its own patch on the new entry only (not the whole array), so
-	// a later rune isn't credited to the first in the card's highlight tooltip.
-	if len(got.Patches) != 1 || !strings.Contains(w.Body.String(), `"path":"/stat_block/runes/-"`) {
+	// The record is its own patch group, valid against the input item: the first
+	// rune adds the whole list (the base weapon has no runes key).
+	if len(got.Patches) != 1 || !strings.Contains(w.Body.String(), `"path":"/stat_block/runes"`) {
 		t.Fatalf("patches = %v", got.Patches)
 	}
 }
@@ -331,5 +331,35 @@ func TestApplyEffectRune_AlsoRecorded(t *testing.T) {
 	body := w.Body.String()
 	if !strings.Contains(body, `"runes":[{"level":2,"name":"Weapon Potency (+1)"}]`) {
 		t.Fatalf("potency not recorded in stat_block.runes: %s", body)
+	}
+}
+
+func TestApplyRune_StacksAndRejectsBadItem(t *testing.T) {
+	setupTestDB(t)
+	r := newTestRouterWithS3(applyMock())
+	insertEntry(t, "rap", "weapons", "Rapier", "json/weapons/1.3/b/rapier.json", "remastered",
+		`{"weapon_types":["Melee"],"damage_types":["piercing"],"weapon_category":"Martial"}`)
+	insertEntry(t, "fla", "equipment", "Flaming", "json/equipment/1.3/b/flaming.json", "remastered",
+		`{"rune_form":"property","rune_slot":"property","rune_host":"weapon"}`)
+	post := func(body string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest("POST", "/api/pfsrd2/entries/rap/apply/fla?grade=8", strings.NewReader(body)))
+		return w
+	}
+	// Stacking onto an item that already has runes appends (a second entry).
+	w := post(`{"name":"Rapier","stat_block":{"runes":[{"name":"Weapon Potency (+1)"}]}}`)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"path":"/stat_block/runes/-"`) ||
+		!strings.Contains(w.Body.String(), `"runes":[{"name":"Weapon Potency (+1)"},{`) {
+		t.Fatalf("stack: %d %s", w.Code, w.Body)
+	}
+	// A null runes counts as empty.
+	if w := post(`{"stat_block":{"runes":null}}`); w.Code != http.StatusOK {
+		t.Fatalf("null runes: %d %s", w.Code, w.Body)
+	}
+	// Malformed bodies are client errors, not 500s or silent overwrites.
+	for _, body := range []string{`{"name":"x"}`, `{"stat_block":{"runes":"Flaming"}}`, `{"stat_block":{"runes":{}}}`} {
+		if w := post(body); w.Code != http.StatusBadRequest {
+			t.Errorf("%s: code %d, want 400", body, w.Code)
+		}
 	}
 }

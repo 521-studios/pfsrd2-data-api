@@ -560,6 +560,12 @@ func (h *handler) applyRune(w http.ResponseWriter, r *http.Request, itemDoc map[
 		jsonError(w, err.Error(), applyStatus(err))
 		return
 	}
+	// The item must take a rune record; refuse a malformed (POST) body up front,
+	// before the engine runs.
+	if err := itemapply.CheckRunesTarget(itemDoc); err != nil {
+		jsonError(w, err.Error(), http.StatusBadRequest)
+		return
+	}
 	runeDoc, err := h.fetchDoc(r, rune.S3Key)
 	if err != nil {
 		jsonError(w, err.Error(), http.StatusBadGateway)
@@ -588,7 +594,8 @@ func (h *handler) applyRune(w http.ResponseWriter, r *http.Request, itemDoc map[
 		}
 		item, patches = resp.Creature, resp.PatchDoc.AppliedPatches
 	}
-	itemapply.EnsureRunes(item)
+	// Diffed against the item as it was, so the patch applies to it: the first
+	// rune adds the whole stat_block.runes list, later ones append.
 	before, _ := json.Marshal(item)
 	if err := itemapply.AppendRune(item, runeDoc, grade); err != nil {
 		internalError(w, r, "handler", err)

@@ -11,6 +11,7 @@ package itemapply
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -127,15 +128,24 @@ func variantAtLevel(variants []any, level int) map[string]any {
 	return nil
 }
 
-// EnsureRunes creates an empty stat_block.runes on the item, so a before/after
-// diff of AppendRune patches only the new entry (/stat_block/runes/-) rather than
-// adding the whole array, which would credit later runes to the first one.
-func EnsureRunes(itemDoc map[string]any) {
-	if sb, ok := itemDoc["stat_block"].(map[string]any); ok {
-		if _, has := sb["runes"]; !has {
-			sb["runes"] = []any{}
+// ErrBadItem marks an item document a rune can't be recorded on (no stat_block,
+// or a stat_block.runes that isn't a list): a client error (400), checked before
+// anything is applied.
+var ErrBadItem = errors.New("bad item")
+
+// CheckRunesTarget reports whether AppendRune can record onto itemDoc. A null
+// runes counts as empty.
+func CheckRunesTarget(itemDoc map[string]any) error {
+	sb, ok := itemDoc["stat_block"].(map[string]any)
+	if !ok {
+		return fmt.Errorf("%w: item has no stat_block", ErrBadItem)
+	}
+	if v, has := sb["runes"]; has && v != nil {
+		if _, ok := v.([]any); !ok {
+			return fmt.Errorf("%w: stat_block.runes must be a list", ErrBadItem)
 		}
 	}
+	return nil
 }
 
 // AppendRune records an applied rune on the item, in stat_block.runes (created if
