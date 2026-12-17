@@ -159,7 +159,7 @@ func (h *handler) search(w http.ResponseWriter, r *http.Request) {
 	}
 	p := db.SearchParams{
 		Q:            r.URL.Query().Get("q"),
-		Type:         r.URL.Query().Get("type"),
+		Types:        r.URL.Query()["type"],
 		Level:        r.URL.Query().Get("level"),
 		Source:       r.URL.Query().Get("source"),
 		Edition:      r.URL.Query().Get("edition"),

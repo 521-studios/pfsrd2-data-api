@@ -23,9 +23,13 @@ paths:
             type: string
         - name: type
           in: query
-          description: Filter by content type (e.g. monsters, spells)
+          description: "Content type filter. Repeat for multiple types (OR), e.g. type=equipment&type=weapons&type=armor&type=shields for one item search; each row's attrs carry price, price_cp, bulk and traits."
+          explode: true
           schema:
-            type: string
+            type: array
+            items:
+              type: string
+          example: ["equipment", "weapons", "armor", "shields"]
         - name: level
           in: query
           description: "Filter by level — single value (\"3\") or range (\"1-5\")"
