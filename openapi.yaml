@@ -1046,7 +1046,11 @@ components:
             required: [item, applied, patches]
             properties:
               item:
-                description: The full modified item document
+                description: |
+                  The full modified item document. Every applied rune, property
+                  runes included (their mechanics are prose, so they change no
+                  other field), is appended to `stat_block.runes` as
+                  `{name, level, price, form}`.
                 type: object
               applied:
                 description: Label of the applied effect (variant name for runes)
