@@ -357,26 +357,28 @@ func EnsureModifierTargets(itemDoc map[string]any, effects []template.Effect) {
 		bonusType, _ := e.Modifier["bonus_type"].(string)
 		walkLeaf(sb, splitTarget(e.Target), func(m map[string]any, key string) {
 			mods, ok := m[key].([]any)
-			if !ok {
+			switch {
+			case !ok:
 				m[key] = []any{}
-				return
+			case bonusType == "item":
+				m[key] = dropItemBonus(mods, subtype)
 			}
-			// Item bonuses don't stack: the rune's item bonus replaces an earlier one of
-			// the same kind (a +2 potency upgrade drops the +1), so the card shows one.
-			if bonusType != "item" {
-				return
-			}
-			kept := mods[:0:0]
-			for _, mod := range mods {
-				mm, _ := mod.(map[string]any)
-				if mm != nil && mm["bonus_type"] == "item" && mm["subtype"] == subtype {
-					continue
-				}
-				kept = append(kept, mod)
-			}
-			m[key] = kept
 		})
 	}
+}
+
+// dropItemBonus removes item bonuses of the given subtype. Item bonuses don't
+// stack: the rune's replaces an earlier one (a +2 potency upgrade drops the +1), so
+// the card shows one.
+func dropItemBonus(mods []any, subtype string) []any {
+	kept := mods[:0:0]
+	for _, mod := range mods {
+		if mm, _ := mod.(map[string]any); mm != nil && mm["bonus_type"] == "item" && mm["subtype"] == subtype {
+			continue
+		}
+		kept = append(kept, mod)
+	}
+	return kept
 }
 
 // splitTarget strips the "$." root and splits a stat_block-relative path into

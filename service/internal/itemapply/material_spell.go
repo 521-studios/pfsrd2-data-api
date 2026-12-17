@@ -47,13 +47,6 @@ func ApplyMaterial(itemDoc map[string]any, materialAttrs json.RawMessage, facts 
 	if !ok {
 		return fmt.Errorf("item has no stat_block")
 	}
-	if pick.Grade != "" {
-		row, err := gradeRow(m.GradePrices, pick)
-		if err != nil {
-			return err
-		}
-		priceMaterial(sb, row, pick.Replace)
-	}
 	traits, _ := sb["traits"].([]any)
 
 	// Separate the item's current rarity (if any) from its other traits.
@@ -99,7 +92,7 @@ func ApplyMaterial(itemDoc map[string]any, materialAttrs json.RawMessage, facts 
 		kept = append(kept, map[string]any{"name": capitalize(winner)})
 	}
 	sb["traits"] = kept
-	return nil
+	return applyGrade(sb, m.GradePrices, pick)
 }
 
 // MaterialPick is the grade (low/standard/high), shield form and price mode chosen
@@ -107,6 +100,19 @@ func ApplyMaterial(itemDoc map[string]any, materialAttrs json.RawMessage, facts 
 type MaterialPick struct {
 	Grade, Form string
 	Replace     bool // the grade's price replaces the item's instead of adding to it
+}
+
+// applyGrade prices the item for the picked grade; no grade is a no-op.
+func applyGrade(sb map[string]any, rows []eligibility.MaterialGradePrice, pick MaterialPick) error {
+	if pick.Grade == "" {
+		return nil
+	}
+	row, err := gradeRow(rows, pick)
+	if err != nil {
+		return err
+	}
+	priceMaterial(sb, row, pick.Replace)
+	return nil
 }
 
 // gradeRow finds the use page's price row for the pick; an unknown grade, or a
@@ -138,21 +144,9 @@ func priceMaterial(sb map[string]any, row eligibility.MaterialGradePrice, replac
 	if row.Level != nil {
 		raiseLevel(sb, float64(*row.Level))
 	}
-	if row.PriceCp == nil || (row.CpPerBulk == nil && row.PerBulkText != "") {
-		return // unpriced, or a per-Bulk price the indexer couldn't read
-	}
-	cp := float64(*row.PriceCp)
-	stats, _ := sb["statistics"].(map[string]any)
-	if row.CpPerBulk != nil && row.Form == "" && stats["category"] != "Ammunition" {
-		worn, ok := numericBulk(sb["bulk"])
-		if !ok {
-			return
-		}
-		bulk := math.Max(worn, 1)
-		if sb["item_category"] == "Armor" && worn >= 1 {
-			bulk = worn + 1
-		}
-		cp += float64(*row.CpPerBulk) * bulk
+	cp, ok := materialCp(sb, row)
+	if !ok {
+		return
 	}
 	if replace {
 		setPriceCp(sb, cp)
@@ -161,8 +155,30 @@ func priceMaterial(sb map[string]any, row eligibility.MaterialGradePrice, replac
 	}
 }
 
+// materialCp is the grade's price for this item in copper; ok=false when it is
+// unpriced, its per-Bulk price couldn't be read, or the item's Bulk is unreadable.
+func materialCp(sb map[string]any, row eligibility.MaterialGradePrice) (float64, bool) {
+	if row.PriceCp == nil || (row.CpPerBulk == nil && row.PerBulkText != "") {
+		return 0, false
+	}
+	cp := float64(*row.PriceCp)
+	stats, _ := sb["statistics"].(map[string]any)
+	if row.CpPerBulk == nil || row.Form != "" || stats["category"] == "Ammunition" {
+		return cp, true // flat: no per-Bulk add, a shield form, or ammunition
+	}
+	worn, ok := numericBulk(sb["bulk"])
+	if !ok {
+		return 0, false
+	}
+	bulk := math.Max(worn, 1)
+	if sb["item_category"] == "Armor" && worn >= 1 {
+		bulk = worn + 1
+	}
+	return cp + float64(*row.CpPerBulk)*bulk, true
+}
+
 // numericBulk reads a bulk section as a number: its value when numeric, else its
-// text (L, –, - or empty → 0; "2" → 2). ok=false when unreadable.
+// text (L, –, —, - or empty → 0; "2" → 2). ok=false when unreadable.
 func numericBulk(b any) (float64, bool) {
 	bm, _ := b.(map[string]any)
 	if v, ok := bm["value"].(float64); ok {
@@ -170,7 +186,7 @@ func numericBulk(b any) (float64, bool) {
 	}
 	text, _ := bm["text"].(string)
 	switch t := strings.TrimSpace(text); t {
-	case "L", "–", "-", "":
+	case "L", "–", "—", "-", "":
 		return 0, bm != nil
 	default:
 		v, err := strconv.ParseFloat(t, 64)

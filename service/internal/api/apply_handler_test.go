@@ -363,3 +363,41 @@ func TestApplyRune_StacksAndRejectsBadItem(t *testing.T) {
 		}
 	}
 }
+
+// 7r9w review: a rune that supersedes an item bonus drops the old one, and that
+// removal is in the patches (before the engine's add), so the patch sequence
+// replays from the body item to the returned one.
+func TestApplyToItemPost_SupersededItemBonusIsPatched(t *testing.T) {
+	setupTestDB(t)
+	r := newTestRouterWithS3(applyMock())
+	insertEntry(t, "rap", "weapons", "Rapier", "json/weapons/1.3/b/rapier.json", "remastered",
+		`{"weapon_types":["Melee"],"damage_types":["piercing"],"weapon_category":"Martial"}`)
+	insertEntry(t, "pot", "equipment", "Weapon Potency", "json/equipment/1.3/b/potency.json", "remastered",
+		`{"rune_form":"fundamental","rune_slot":"weapon_potency","rune_host":"weapon"}`)
+	body := `{"name":"Rapier","stat_block":{"offense":{"weapon_modes":[{"weapon_type":"Melee",
+		"modifiers":[{"type":"bonus","subtype":"attack","bonus_type":"item","bonus_value":1}]}]}}}`
+	req := httptest.NewRequest("POST", "/api/pfsrd2/entries/rap/apply/pot?grade=2", strings.NewReader(body))
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("code %d: %s", w.Code, w.Body)
+	}
+	var res struct {
+		Item    map[string]any `json:"item"`
+		Patches []struct {
+			Operations []struct{ Op, Path string } `json:"operations"`
+		} `json:"patches"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &res); err != nil {
+		t.Fatal(err)
+	}
+	mods := res.Item["stat_block"].(map[string]any)["offense"].(map[string]any)["weapon_modes"].([]any)[0].(map[string]any)["modifiers"].([]any)
+	if len(mods) != 1 {
+		t.Fatalf("modifiers = %v, want the one new item bonus", mods)
+	}
+	if len(res.Patches) == 0 || len(res.Patches[0].Operations) == 0 ||
+		res.Patches[0].Operations[0].Op != "remove" ||
+		res.Patches[0].Operations[0].Path != "/stat_block/offense/weapon_modes/0/modifiers/0" {
+		t.Fatalf("first patch must remove the superseded bonus: %s", w.Body)
+	}
+}
