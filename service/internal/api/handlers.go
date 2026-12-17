@@ -560,6 +560,12 @@ func (h *handler) applyRune(w http.ResponseWriter, r *http.Request, itemDoc map[
 		jsonError(w, err.Error(), applyStatus(err))
 		return
 	}
+	// The item must take a rune record; refuse a malformed (POST) body up front,
+	// before the engine runs.
+	if err := itemapply.CheckRunesTarget(itemDoc); err != nil {
+		jsonError(w, err.Error(), http.StatusBadRequest)
+		return
+	}
 	runeDoc, err := h.fetchDoc(r, rune.S3Key)
 	if err != nil {
 		jsonError(w, err.Error(), http.StatusBadGateway)
@@ -571,15 +577,37 @@ func (h *handler) applyRune(w http.ResponseWriter, r *http.Request, itemDoc map[
 		jsonError(w, err.Error(), http.StatusUnprocessableEntity)
 		return
 	}
-	// Seed the modifier arrays the rune targets so the engine appends rather than
-	// no-op'ing on a base item that carries no modifier list.
-	itemapply.EnsureModifierTargets(itemDoc, effects)
-	resp, err := template.Apply(itemDoc, itemapply.AsTemplate(effects, label))
+	if label == "" {
+		label = rune.Name
+	}
+	item, patches := itemDoc, []template.PatchGroup(nil)
+	// A property rune has no structured effects (its mechanics are prose): skip the
+	// engine; it is only recorded below.
+	if len(effects) > 0 {
+		// Seed the modifier arrays the rune targets so the engine appends rather than
+		// no-op'ing on a base item that carries no modifier list.
+		itemapply.EnsureModifierTargets(itemDoc, effects)
+		resp, err := template.Apply(itemDoc, itemapply.AsTemplate(effects, label))
+		if err != nil {
+			internalError(w, r, "handler", err)
+			return
+		}
+		item, patches = resp.Creature, resp.PatchDoc.AppliedPatches
+	}
+	// Diffed against the item as it was, so the patch applies to it: the first
+	// rune adds the whole stat_block.runes list, later ones append.
+	before, _ := json.Marshal(item)
+	if err := itemapply.AppendRune(item, runeDoc, grade); err != nil {
+		internalError(w, r, "handler", err)
+		return
+	}
+	after, _ := json.Marshal(item)
+	recorded, err := template.DiffPatch(before, after, "rune", label)
 	if err != nil {
 		internalError(w, r, "handler", err)
 		return
 	}
-	writeApplyResult(w, resp.Creature, label, resp.PatchDoc.AppliedPatches)
+	writeApplyResult(w, item, label, append(patches, recorded...))
 }
 
 // applyMutation runs a non-engine apply (material/spell), diffs the item before/after

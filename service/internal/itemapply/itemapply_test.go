@@ -57,12 +57,14 @@ func TestRuneVariantEffects_SelectsGradeAndNormalizesTarget(t *testing.T) {
 
 func TestRuneVariantEffects_PropertyRuneNoEffects(t *testing.T) {
 	// A property rune carries its mechanics as prose — the selected variant has no
-	// executable effects. That's a 422 (handled), not a panic or empty apply.
+	// executable effects. That's nil effects + its label, not an error (6cpk): the
+	// apply records the rune instead of refusing it.
 	doc := map[string]any{"stat_block": map[string]any{"variants": []any{
 		map[string]any{"level": float64(4), "name": "Flaming"}, // no "effects" key
 	}}}
-	if _, _, err := RuneVariantEffects(doc, 4); err == nil {
-		t.Error("an effect-less property rune must error, not apply nothing")
+	effs, label, err := RuneVariantEffects(doc, 4)
+	if err != nil || effs != nil || label != "Flaming" {
+		t.Errorf("effs=%v label=%q err=%v, want nil, Flaming, nil", effs, label, err)
 	}
 	// A rune doc with no stat_block at all also errors rather than panicking.
 	if _, _, err := RuneVariantEffects(map[string]any{}, 0); err == nil {
@@ -240,4 +242,50 @@ func traitNames(doc map[string]any) map[string]bool {
 		}
 	}
 	return out
+}
+
+func TestAppendRune_RecordsGradeLevelPriceForm(t *testing.T) {
+	flaming := map[string]any{"name": "Flaming", "stat_block": map[string]any{
+		"rune": map[string]any{"form": "property"},
+		"variants": []any{
+			map[string]any{"level": float64(8), "name": "Flaming", "price": map[string]any{"text": "500 gp", "value": float64(500)}},
+			map[string]any{"level": float64(15), "name": "Flaming (Greater)", "price": map[string]any{"text": "6,500 gp", "value": float64(6500)}},
+		}}}
+	item := map[string]any{"stat_block": map[string]any{}}
+	if err := AppendRune(item, flaming, 15); err != nil {
+		t.Fatal(err)
+	}
+	if err := AppendRune(item, flaming, 0); err != nil { // unspecified → lowest grade
+		t.Fatal(err)
+	}
+	runes := item["stat_block"].(map[string]any)["runes"].([]any)
+	if len(runes) != 2 {
+		t.Fatalf("runes = %v", runes)
+	}
+	r0, r1 := runes[0].(map[string]any), runes[1].(map[string]any)
+	if r0["name"] != "Flaming (Greater)" || r0["level"] != float64(15) || r0["form"] != "property" {
+		t.Errorf("greater record = %v", r0)
+	}
+	if r0["price"].(map[string]any)["text"] != "6,500 gp" {
+		t.Errorf("greater price = %v", r0["price"])
+	}
+	if r1["name"] != "Flaming" || r1["level"] != float64(8) {
+		t.Errorf("lowest record = %v", r1)
+	}
+	// Ungraded rune: name falls back to the doc, level/price from its stat_block.
+	plain := map[string]any{"name": "Ghost Touch", "stat_block": map[string]any{"level": float64(4)}}
+	item2 := map[string]any{"stat_block": map[string]any{}}
+	if err := AppendRune(item2, plain, 0); err != nil {
+		t.Fatal(err)
+	}
+	g := item2["stat_block"].(map[string]any)["runes"].([]any)[0].(map[string]any)
+	if g["name"] != "Ghost Touch" || g["level"] != float64(4) {
+		t.Errorf("ungraded record = %v", g)
+	}
+	if err := AppendRune(map[string]any{}, flaming, 8); err == nil {
+		t.Error("an item with no stat_block must error")
+	}
+	if err := AppendRune(item, flaming, 9); err == nil {
+		t.Error("a grade that matches no variant must error")
+	}
 }
