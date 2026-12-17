@@ -1725,3 +1725,24 @@ func TestSearchAndSuggest_PunctuationIsLiteral(t *testing.T) {
 		}
 	}
 }
+
+// gql1.9: the book prints "Frost Rune"; the index (following AoN) names it
+// "Frost". "rune" also matches any Runes-category item, in both suggest paths.
+func TestSuggest_PrintedRuneName(t *testing.T) {
+	db := testDB(t)
+	ctx := context.Background()
+	for _, q := range []string{"frost rune", "Frost Rune", "frost runes", "frost rune "} {
+		s, err := Suggest(ctx, db, SuggestParams{Q: q})
+		if err != nil || len(s) != 1 || s[0].Name != "Frost" {
+			t.Errorf("Suggest(%q) = %+v, %v; want only Frost", q, s, err)
+		}
+		u, err := SuggestUnified(ctx, db, UnifiedSuggestParams{Q: q})
+		if err != nil || len(u) != 1 || u[0].Name != "Frost" {
+			t.Errorf("SuggestUnified(%q) = %+v, %v; want only Frost", q, u, err)
+		}
+	}
+	// "rune" never widens to a non-rune: the other words still have to match.
+	if s, _ := Suggest(ctx, db, SuggestParams{Q: "healing rune"}); len(s) != 0 {
+		t.Errorf(`Suggest("healing rune") = %+v; want none`, s)
+	}
+}
