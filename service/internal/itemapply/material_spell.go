@@ -23,7 +23,10 @@ func isRarity(name string) bool {
 // (eligibility.MaterialEligible): the material must have a use page for this host — a
 // mismatch is ErrIneligible (→ 409); a malformed material blob is a data-integrity
 // error (→ 500). Mutates itemDoc in place.
-func ApplyMaterial(itemDoc map[string]any, materialAttrs json.RawMessage, facts eligibility.ItemFacts) error {
+// With a grade picked, the item also takes the grade's level (if higher) and price:
+// added to its own by default (low-grade cold iron longsword: 1 + 40 + 4/Bulk = 45 gp),
+// or in place of it when pick.Replace (7r9w).
+func ApplyMaterial(itemDoc map[string]any, materialAttrs json.RawMessage, facts eligibility.ItemFacts, pick MaterialPick) error {
 	ok, err := eligibility.MaterialEligible(materialAttrs, facts)
 	if err != nil {
 		return fmt.Errorf("material attrs: %w", err) // corrupt data, not a client refusal
@@ -32,7 +35,8 @@ func ApplyMaterial(itemDoc map[string]any, materialAttrs json.RawMessage, facts 
 		return fmt.Errorf("%w: this material cannot be made into this item", ErrIneligible)
 	}
 	var m struct {
-		GrantsTraits []string `json:"material_grants_traits"`
+		GrantsTraits []string                         `json:"material_grants_traits"`
+		GradePrices  []eligibility.MaterialGradePrice `json:"material_use_grades"`
 	}
 	if err := json.Unmarshal(materialAttrs, &m); err != nil {
 		return err
@@ -40,6 +44,13 @@ func ApplyMaterial(itemDoc map[string]any, materialAttrs json.RawMessage, facts 
 	sb, ok := itemDoc["stat_block"].(map[string]any)
 	if !ok {
 		return fmt.Errorf("item has no stat_block")
+	}
+	if pick.Grade != "" {
+		row, err := gradeRow(m.GradePrices, pick)
+		if err != nil {
+			return err
+		}
+		priceMaterial(sb, row, pick.Replace)
 	}
 	traits, _ := sb["traits"].([]any)
 
@@ -87,6 +98,61 @@ func ApplyMaterial(itemDoc map[string]any, materialAttrs json.RawMessage, facts 
 	}
 	sb["traits"] = kept
 	return nil
+}
+
+// MaterialPick is the grade (low/standard/high), shield form and price mode chosen
+// for a material apply. An empty Grade applies only the traits.
+type MaterialPick struct {
+	Grade, Form string
+	Replace     bool // the grade's price replaces the item's instead of adding to it
+}
+
+// gradeRow finds the use page's price row for the pick; an unknown grade, or a
+// shield grade with several forms and none named, is ErrIneligible.
+func gradeRow(rows []eligibility.MaterialGradePrice, pick MaterialPick) (eligibility.MaterialGradePrice, error) {
+	var hits []eligibility.MaterialGradePrice
+	for _, r := range rows {
+		if strings.EqualFold(r.Grade, pick.Grade) && (pick.Form == "" || strings.EqualFold(r.Form, pick.Form)) {
+			hits = append(hits, r)
+		}
+	}
+	switch len(hits) {
+	case 1:
+		return hits[0], nil
+	case 0:
+		return eligibility.MaterialGradePrice{}, fmt.Errorf("%w: no %q grade for this item", ErrIneligible, pick.Grade)
+	default:
+		return hits[0], fmt.Errorf("%w: grade %q has several forms; pass form", ErrIneligible, pick.Grade)
+	}
+}
+
+// priceMaterial raises the item to the grade's level and adds (or, with replace,
+// sets) the grade's price: its flat price plus its per-Bulk price times the item's
+// Bulk.
+// ponytail: an item whose Bulk isn't a number (light, negligible) keeps its price
+// when the grade charges per Bulk: the per-Bulk rule for light items isn't in the
+// data. Price it here once that rule is settled.
+func priceMaterial(sb map[string]any, row eligibility.MaterialGradePrice, replace bool) {
+	if row.Level != nil {
+		raiseLevel(sb, float64(*row.Level))
+	}
+	if row.PriceCp == nil || (row.CpPerBulk == nil && row.PerBulkText != "") {
+		return // unpriced, or a per-Bulk price the indexer couldn't read
+	}
+	cp := float64(*row.PriceCp)
+	if row.CpPerBulk != nil {
+		bulk, _ := sb["bulk"].(map[string]any)
+		b, ok := bulk["value"].(float64)
+		if !ok {
+			return
+		}
+		cp += float64(*row.CpPerBulk) * b
+	}
+	if replace {
+		setPriceCp(sb, cp)
+	} else {
+		addCp(sb, cp)
+	}
 }
 
 func capitalize(s string) string {

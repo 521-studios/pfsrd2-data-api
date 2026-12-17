@@ -94,7 +94,7 @@ func TestApplyMaterial_TraitsAndRarity(t *testing.T) {
 	}}}
 	// Dawnsilver-like: grants Silver + Rare + precious (precious classifies the material).
 	attrs := json.RawMessage(`{"material_use_host":"weapon","material_grants_traits":["Silver","Rare","precious"]}`)
-	if err := ApplyMaterial(item, attrs, eligibility.ItemFacts{Host: "weapon"}); err != nil {
+	if err := ApplyMaterial(item, attrs, eligibility.ItemFacts{Host: "weapon"}, MaterialPick{}); err != nil {
 		t.Fatal(err)
 	}
 	names := traitNames(item)
@@ -112,7 +112,7 @@ func TestApplyMaterial_TraitsAndRarity(t *testing.T) {
 
 	// Boundary: a material whose use-host doesn't match the item is refused.
 	if err := ApplyMaterial(item, json.RawMessage(`{"material_use_host":"armor"}`),
-		eligibility.ItemFacts{Host: "weapon"}); err == nil {
+		eligibility.ItemFacts{Host: "weapon"}, MaterialPick{}); err == nil {
 		t.Error("armor material on a weapon should be refused")
 	}
 }
@@ -122,7 +122,7 @@ func TestApplyMaterial_NoFabricatedCommonRarity(t *testing.T) {
 	// A common item (no explicit rarity trait) + a material granting no rarity must
 	// NOT gain a fabricated "Common" trait.
 	item := map[string]any{"stat_block": map[string]any{"traits": []any{map[string]any{"name": "Versatile"}}}}
-	if err := ApplyMaterial(item, json.RawMessage(`{"material_use_host":"weapon","material_grants_traits":["Silver"]}`), facts); err != nil {
+	if err := ApplyMaterial(item, json.RawMessage(`{"material_use_host":"weapon","material_grants_traits":["Silver"]}`), facts, MaterialPick{}); err != nil {
 		t.Fatal(err)
 	}
 	n := traitNames(item)
@@ -135,7 +135,7 @@ func TestApplyMaterial_NoFabricatedCommonRarity(t *testing.T) {
 
 	// A common item + a material granting Rare DOES gain the Rare rarity.
 	item2 := map[string]any{"stat_block": map[string]any{"traits": []any{}}}
-	if err := ApplyMaterial(item2, json.RawMessage(`{"material_use_host":"weapon","material_grants_traits":["Rare"]}`), facts); err != nil {
+	if err := ApplyMaterial(item2, json.RawMessage(`{"material_use_host":"weapon","material_grants_traits":["Rare"]}`), facts, MaterialPick{}); err != nil {
 		t.Fatal(err)
 	}
 	if !traitNames(item2)["Rare"] {
@@ -148,7 +148,7 @@ func TestApply_MalformedAttrsIsNotIneligible(t *testing.T) {
 	// a boundary refusal (→ 409) — the two must stay distinguishable.
 	facts := eligibility.ItemFacts{Host: "weapon"}
 	item := map[string]any{"stat_block": map[string]any{"traits": []any{}}}
-	if err := ApplyMaterial(item, json.RawMessage(`{ not json`), facts); err == nil {
+	if err := ApplyMaterial(item, json.RawMessage(`{ not json`), facts, MaterialPick{}); err == nil {
 		t.Fatal("malformed material attrs should error")
 	} else if errors.Is(err, ErrIneligible) {
 		t.Error("malformed material attrs must NOT be classified as ineligible (409)")
@@ -322,21 +322,16 @@ func TestAppendRune_RaisesLevelAndAddsPrice(t *testing.T) {
 	}
 }
 
-func TestAddPrice_CurrenciesAndFormat(t *testing.T) {
+func TestAddCp_CurrenciesAndFormat(t *testing.T) {
 	sb := map[string]any{"price": map[string]any{"currency": "sp", "value": float64(5)}} // 5 sp
-	addPrice(sb, map[string]any{"currency": "gp", "value": float64(1500)})
+	addCp(sb, 150000)
 	if p := sb["price"].(map[string]any); p["value"] != 1500.5 || p["text"] != "1,500.5 gp" {
 		t.Errorf("5 sp + 1500 gp = %v", p)
 	}
 	none := map[string]any{} // unpriced item takes the rune's price
-	addPrice(none, map[string]any{"currency": "gp", "value": float64(65)})
+	addCp(none, 6500)
 	if none["price"].(map[string]any)["text"] != "65 gp" {
 		t.Errorf("unpriced item: %v", none["price"])
-	}
-	keep := map[string]any{"price": map[string]any{"currency": "gp", "value": float64(1)}}
-	addPrice(keep, nil) // unpriced rune changes nothing
-	if keep["price"].(map[string]any)["value"] != float64(1) {
-		t.Errorf("unpriced rune changed price: %v", keep["price"])
 	}
 	// An item price that can't be summed is left alone, not overwritten.
 	for _, p := range []map[string]any{
@@ -344,7 +339,7 @@ func TestAddPrice_CurrenciesAndFormat(t *testing.T) {
 		{"currency": "gp", "value": float64(1), "per": float64(10)}, // per a quantity
 	} {
 		sb := map[string]any{"price": p}
-		addPrice(sb, map[string]any{"currency": "gp", "value": float64(500)})
+		addCp(sb, 50000)
 		if sb["price"].(map[string]any)["value"] != p["value"] {
 			t.Errorf("unsummable price %v was changed to %v", p, sb["price"])
 		}
@@ -354,5 +349,93 @@ func TestAddPrice_CurrenciesAndFormat(t *testing.T) {
 		if got := formatGp(gp); got != want {
 			t.Errorf("formatGp(%v) = %q, want %q", gp, got, want)
 		}
+	}
+}
+
+// 7r9w: +1 → +2 potency upgrades the slot: one record, charged the difference,
+// and the +2 item bonus replaces the +1.
+func TestAppendRune_UpgradeChargesDifference(t *testing.T) {
+	gp := func(v float64) map[string]any { return map[string]any{"currency": "gp", "value": v} }
+	rune := map[string]any{"form": "fundamental", "slot": "weapon_potency"}
+	potency := map[string]any{"name": "Weapon Potency", "stat_block": map[string]any{"rune": rune, "variants": []any{
+		map[string]any{"level": float64(2), "name": "Weapon Potency (+1)", "price": gp(35)},
+		map[string]any{"level": float64(10), "name": "Weapon Potency (+2)", "price": gp(935)}}}}
+	flaming := map[string]any{"name": "Flaming", "stat_block": map[string]any{
+		"rune":  map[string]any{"form": "property", "slot": "property"},
+		"level": float64(8), "price": gp(500)}}
+	item := map[string]any{"stat_block": map[string]any{"level": float64(0), "price": gp(1)}}
+	for _, step := range []struct {
+		doc   map[string]any
+		grade int
+	}{{potency, 2}, {flaming, 0}, {potency, 10}} {
+		if err := AppendRune(item, step.doc, step.grade); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sb := item["stat_block"].(map[string]any)
+	runes := sb["runes"].([]any)
+	if len(runes) != 2 || runes[0].(map[string]any)["name"] != "Weapon Potency (+2)" {
+		t.Errorf("runes = %v, want +2 in the +1's place, then Flaming", runes)
+	}
+	if p := sb["price"].(map[string]any); p["value"] != float64(1436) {
+		t.Errorf("price = %v, want 1 + 935 + 500 = 1,436 gp", p["value"])
+	}
+	if sb["level"] != float64(10) {
+		t.Errorf("level = %v", sb["level"])
+	}
+}
+
+func TestEnsureModifierTargets_ItemBonusReplaces(t *testing.T) {
+	mods := []any{
+		map[string]any{"subtype": "attack", "bonus_type": "item", "bonus_value": float64(1)},
+		map[string]any{"subtype": "attack", "bonus_type": "status", "bonus_value": float64(1)},
+	}
+	item := map[string]any{"stat_block": map[string]any{"offense": map[string]any{"weapon_modes": []any{
+		map[string]any{"modifiers": mods}}}}}
+	EnsureModifierTargets(item, []template.Effect{{Operation: "add_modifier",
+		Target:   "$.offense.weapon_modes[*].modifiers",
+		Modifier: map[string]any{"subtype": "attack", "bonus_type": "item", "bonus_value": float64(2)}}})
+	got := item["stat_block"].(map[string]any)["offense"].(map[string]any)["weapon_modes"].([]any)[0].(map[string]any)["modifiers"].([]any)
+	if len(got) != 1 || got[0].(map[string]any)["bonus_type"] != "status" {
+		t.Errorf("modifiers = %v, want only the status bonus left for the engine to add +2 beside", got)
+	}
+}
+
+// 7r9w: a material grade adds its price (flat + per Bulk × the item's Bulk) by
+// default, or replaces the item's with Replace, and raises the level.
+func TestApplyMaterial_GradePriceAndLevel(t *testing.T) {
+	attrs := json.RawMessage(`{"material_use_host":"weapon","material_grants_traits":["Cold Iron"],
+		"material_use_grades":[
+			{"grade":"low","name":"Cold Iron Weapon (Low-Grade)","level":2,"price_cp":4000,"cp_per_bulk":400},
+			{"grade":"standard","name":"Cold Iron Weapon (Standard-Grade)","level":7,"price_cp":88000,"cp_per_bulk":8800}]}`)
+	facts := eligibility.ItemFacts{Host: "weapon"}
+	longsword := func(bulk any) map[string]any {
+		return map[string]any{"stat_block": map[string]any{"level": float64(0),
+			"price": map[string]any{"currency": "gp", "value": float64(1)},
+			"bulk":  map[string]any{"value": bulk}}}
+	}
+	for _, c := range []struct {
+		pick      MaterialPick
+		bulk      any
+		wantGp    float64
+		wantLevel float64
+	}{
+		{MaterialPick{Grade: "low"}, float64(1), 45, 2},                // 1 + 40 + 4
+		{MaterialPick{Grade: "Low", Replace: true}, float64(1), 44, 2}, // 40 + 4
+		{MaterialPick{Grade: "standard"}, float64(2), 1057, 7},         // 1 + 880 + 2×88
+		{MaterialPick{Grade: "low"}, nil, 1, 2},                        // light: price left alone
+		{MaterialPick{}, float64(1), 1, 0},                             // no grade: traits only
+	} {
+		item := longsword(c.bulk)
+		if err := ApplyMaterial(item, attrs, facts, c.pick); err != nil {
+			t.Fatal(err)
+		}
+		sb := item["stat_block"].(map[string]any)
+		if p := sb["price"].(map[string]any)["value"]; p != c.wantGp || sb["level"] != c.wantLevel {
+			t.Errorf("%+v bulk %v: price %v level %v, want %v / %v", c.pick, c.bulk, p, sb["level"], c.wantGp, c.wantLevel)
+		}
+	}
+	if err := ApplyMaterial(longsword(float64(1)), attrs, facts, MaterialPick{Grade: "high"}); !errors.Is(err, ErrIneligible) {
+		t.Errorf("an unknown grade must be ErrIneligible, got %v", err)
 	}
 }

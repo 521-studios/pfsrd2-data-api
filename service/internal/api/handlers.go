@@ -536,8 +536,18 @@ func (h *handler) dispatchApply(w http.ResponseWriter, r *http.Request, itemDoc 
 	case itemapply.KindRune:
 		h.applyRune(w, r, itemDoc, effectEntry, facts)
 	case itemapply.KindMaterial:
+		q := r.URL.Query()
+		pick := itemapply.MaterialPick{Grade: q.Get("grade"), Form: q.Get("form")}
+		switch q.Get("price") {
+		case "", "add":
+		case "replace":
+			pick.Replace = true
+		default:
+			jsonError(w, "price must be add or replace", http.StatusBadRequest)
+			return
+		}
 		h.applyMutation(w, itemDoc, "material", effectEntry.Name, func() error {
-			return itemapply.ApplyMaterial(itemDoc, effectEntry.Attrs, facts)
+			return itemapply.ApplyMaterial(itemDoc, effectEntry.Attrs, facts, pick)
 		})
 	case itemapply.KindSpell:
 		rank, isCantrip, err := spellRankAndCantrip(effectEntry)

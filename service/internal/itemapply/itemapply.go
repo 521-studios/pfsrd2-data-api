@@ -151,7 +151,7 @@ func CheckRunesTarget(itemDoc map[string]any) error {
 }
 
 // AppendRune records an applied rune on the item, in stat_block.runes (created if
-// absent): {name, level, price, form}. Every rune is recorded, so the card can list
+// absent): {name, level, price, form, slot}. Every rune is recorded, so the card can list
 // what was etched even when the rune changes no numbers (property runes).
 func AppendRune(itemDoc, runeDoc map[string]any, grade int) error {
 	sb, ok := itemDoc["stat_block"].(map[string]any)
@@ -168,10 +168,37 @@ func AppendRune(itemDoc, runeDoc map[string]any, grade int) error {
 	}
 	rec := runeRecord(runeDoc, rsb, v)
 	runes, _ := sb["runes"].([]any)
-	sb["runes"] = append(runes, rec)
+	newCp, priced := priceCp(rec["price"])
+	// A fundamental rune fills its slot once: +1 → +2 potency replaces the +1
+	// record and charges only the difference (7r9w).
+	if i := slotIndex(runes, rec); i >= 0 {
+		if oldCp, ok := priceCp(runes[i].(map[string]any)["price"]); ok {
+			newCp -= oldCp
+		}
+		runes[i] = rec
+	} else {
+		sb["runes"] = append(runes, rec)
+	}
 	raiseLevel(sb, rec["level"])
-	addPrice(sb, rec["price"])
+	if priced {
+		addCp(sb, newCp)
+	}
 	return nil
+}
+
+// slotIndex is the index of the recorded rune a fundamental rune rec upgrades (the
+// same slot), or -1.
+func slotIndex(runes []any, rec map[string]any) int {
+	slot, _ := rec["slot"].(string)
+	if rec["form"] != "fundamental" || slot == "" {
+		return -1
+	}
+	for i, r := range runes {
+		if rm, ok := r.(map[string]any); ok && rm["form"] == "fundamental" && rm["slot"] == slot {
+			return i
+		}
+	}
+	return -1
 }
 
 // raiseLevel sets the item's level to the rune's when higher: an item is the
@@ -202,18 +229,11 @@ func priceCp(p any) (float64, bool) {
 	return val * per, true
 }
 
-// addPrice adds the rune's price to the item's (7r9w). The result is stated in gp,
-// with text like the display's formatGp ("1,501 gp"). An unpriced rune changes
-// nothing; an unpriced item takes the rune's price. An item price this can't sum
-// (unknown currency, text only, or per a quantity like ammunition's "per 10") is
-// left as is rather than overwritten.
-// ponytail: plain sum. Upgrading a fundamental rune (+1 → +2 potency) should cost
-// the difference, not the full +2 price; handle when upgrades replace runes.
-func addPrice(sb map[string]any, runePrice any) {
-	add, ok := priceCp(runePrice)
-	if !ok {
-		return
-	}
+// addCp adds cp copper to the item's price (7r9w). The result is stated in gp, with
+// text like the display's formatGp ("1,501 gp"); an unpriced item starts from 0.
+// An item price this can't sum (unknown currency, text only, or per a quantity
+// like ammunition's "per 10") is left as is rather than overwritten.
+func addCp(sb map[string]any, cp float64) {
 	var base float64
 	price, _ := sb["price"].(map[string]any)
 	if sb["price"] != nil {
@@ -222,11 +242,18 @@ func addPrice(sb map[string]any, runePrice any) {
 			return
 		}
 	}
-	gp := (base + add) / 100
+	setPriceCp(sb, base+cp)
+}
+
+// setPriceCp states the item's price as cp copper, in gp, keeping any other fields
+// the price section carries.
+func setPriceCp(sb map[string]any, cp float64) {
+	price, _ := sb["price"].(map[string]any)
 	out := map[string]any{"type": "stat_block_section", "subtype": "price"}
-	for k, v := range price { // keep any other fields the section carries
+	for k, v := range price {
 		out[k] = v
 	}
+	gp := cp / 100
 	out["currency"], out["value"], out["text"] = "gp", gp, formatGp(gp)
 	sb["price"] = out
 }
@@ -255,7 +282,7 @@ func formatGp(gp float64) string {
 	return sign + b.String() + frac + " gp"
 }
 
-// runeRecord is the {name, level, price, form} entry for the chosen variant v; a
+// runeRecord is the {name, level, price, form, slot} entry for the chosen variant v; a
 // field the variant lacks falls back to the rune's own stat_block (or doc name).
 func runeRecord(runeDoc, rsb, v map[string]any) map[string]any {
 	name, _ := v["name"].(string)
@@ -271,8 +298,10 @@ func runeRecord(runeDoc, rsb, v map[string]any) map[string]any {
 		}
 	}
 	rn, _ := rsb["rune"].(map[string]any)
-	if form, ok := rn["form"].(string); ok {
-		rec["form"] = form
+	for _, k := range []string{"form", "slot"} {
+		if val, ok := rn[k].(string); ok {
+			rec[k] = val
+		}
 	}
 	return rec
 }
@@ -313,7 +342,8 @@ func AsTemplate(effects []template.Effect, label string) template.TemplateJSON {
 // no modifier list (weapon_modes[*].modifiers is absent). The engine deliberately
 // won't fabricate a missing target for monster templates (it shouldn't invent stats),
 // so item-apply seeds the target here instead. Only add_modifier targets are touched;
-// intermediate objects are never created (only the leaf array).
+// intermediate objects are never created (only the leaf array). An item bonus the
+// rune supersedes is removed first.
 func EnsureModifierTargets(itemDoc map[string]any, effects []template.Effect) {
 	sb, ok := itemDoc["stat_block"].(map[string]any)
 	if !ok {
@@ -323,7 +353,29 @@ func EnsureModifierTargets(itemDoc map[string]any, effects []template.Effect) {
 		if e.Operation != "add_modifier" {
 			continue
 		}
-		ensureLeafArray(sb, splitTarget(e.Target))
+		subtype, _ := e.Modifier["subtype"].(string)
+		bonusType, _ := e.Modifier["bonus_type"].(string)
+		walkLeaf(sb, splitTarget(e.Target), func(m map[string]any, key string) {
+			mods, ok := m[key].([]any)
+			if !ok {
+				m[key] = []any{}
+				return
+			}
+			// Item bonuses don't stack: the rune's item bonus replaces an earlier one of
+			// the same kind (a +2 potency upgrade drops the +1), so the card shows one.
+			if bonusType != "item" {
+				return
+			}
+			kept := mods[:0:0]
+			for _, mod := range mods {
+				mm, _ := mod.(map[string]any)
+				if mm != nil && mm["bonus_type"] == "item" && mm["subtype"] == subtype {
+					continue
+				}
+				kept = append(kept, mod)
+			}
+			m[key] = kept
+		})
 	}
 }
 
@@ -337,37 +389,30 @@ func splitTarget(target string) []string {
 	return strings.Split(t, ".")
 }
 
-func ensureLeafArray(node any, segs []string) {
+// walkLeaf calls fn(parent, key) for every leaf the segments reach, expanding "[*]"
+// wildcards; it never fabricates intermediate objects.
+func walkLeaf(node any, segs []string, fn func(m map[string]any, key string)) {
 	if len(segs) == 0 {
-		return
-	}
-	seg, rest := segs[0], segs[1:]
-	if key, wild := strings.CutSuffix(seg, "[*]"); wild {
-		m, ok := node.(map[string]any)
-		if !ok {
-			return
-		}
-		arr, ok := m[key].([]any)
-		if !ok {
-			return
-		}
-		for _, el := range arr {
-			ensureLeafArray(el, rest)
-		}
 		return
 	}
 	m, ok := node.(map[string]any)
 	if !ok {
 		return
 	}
-	if len(rest) == 0 { // leaf: create the array if absent
-		if _, exists := m[seg]; !exists {
-			m[seg] = []any{}
+	seg, rest := segs[0], segs[1:]
+	if key, wild := strings.CutSuffix(seg, "[*]"); wild {
+		arr, _ := m[key].([]any)
+		for _, el := range arr {
+			walkLeaf(el, rest, fn)
 		}
 		return
 	}
-	if child, exists := m[seg]; exists { // never fabricate intermediate objects
-		ensureLeafArray(child, rest)
+	if len(rest) == 0 {
+		fn(m, seg)
+		return
+	}
+	if child, exists := m[seg]; exists {
+		walkLeaf(child, rest, fn)
 	}
 }
 
