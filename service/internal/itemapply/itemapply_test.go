@@ -338,7 +338,19 @@ func TestAddPrice_CurrenciesAndFormat(t *testing.T) {
 	if keep["price"].(map[string]any)["value"] != float64(1) {
 		t.Errorf("unpriced rune changed price: %v", keep["price"])
 	}
-	for gp, want := range map[float64]string{0.07: "0.07 gp", 1234567: "1,234,567 gp", 100: "100 gp"} {
+	// An item price that can't be summed is left alone, not overwritten.
+	for _, p := range []map[string]any{
+		{"text": "varies"}, // text only
+		{"currency": "gp", "value": float64(1), "per": float64(10)}, // per a quantity
+	} {
+		sb := map[string]any{"price": p}
+		addPrice(sb, map[string]any{"currency": "gp", "value": float64(500)})
+		if sb["price"].(map[string]any)["value"] != p["value"] {
+			t.Errorf("unsummable price %v was changed to %v", p, sb["price"])
+		}
+	}
+	for gp, want := range map[float64]string{0.07: "0.07 gp", 1234567: "1,234,567 gp", 100: "100 gp",
+		1.999: "2 gp", -1.5: "-1.5 gp", 0.1: "0.1 gp"} {
 		if got := formatGp(gp); got != want {
 			t.Errorf("formatGp(%v) = %q, want %q", gp, got, want)
 		}

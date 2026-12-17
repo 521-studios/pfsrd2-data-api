@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 
@@ -203,7 +204,9 @@ func priceCp(p any) (float64, bool) {
 
 // addPrice adds the rune's price to the item's (7r9w). The result is stated in gp,
 // with text like the display's formatGp ("1,501 gp"). An unpriced rune changes
-// nothing; an unpriced item takes the rune's price.
+// nothing; an unpriced item takes the rune's price. An item price this can't sum
+// (unknown currency, text only, or per a quantity like ammunition's "per 10") is
+// left as is rather than overwritten.
 // ponytail: plain sum. Upgrading a fundamental rune (+1 → +2 potency) should cost
 // the difference, not the full +2 price; handle when upgrades replace runes.
 func addPrice(sb map[string]any, runePrice any) {
@@ -211,9 +214,15 @@ func addPrice(sb map[string]any, runePrice any) {
 	if !ok {
 		return
 	}
-	base, _ := priceCp(sb["price"])
-	gp := (base + add) / 100
+	var base float64
 	price, _ := sb["price"].(map[string]any)
+	if sb["price"] != nil {
+		var ok bool
+		if base, ok = priceCp(sb["price"]); !ok || price["per"] != nil {
+			return
+		}
+	}
+	gp := (base + add) / 100
 	out := map[string]any{"type": "stat_block_section", "subtype": "price"}
 	for k, v := range price { // keep any other fields the section carries
 		out[k] = v
@@ -223,14 +232,19 @@ func addPrice(sb map[string]any, runePrice any) {
 }
 
 // formatGp renders gp with thousands separators and up to 2 decimals: 1501 →
-// "1,501 gp", 1.5 → "1.5 gp".
+// "1,501 gp", 1.5 → "1.5 gp". Works from whole copper, so rounding never yields a
+// malformed fraction.
 func formatGp(gp float64) string {
-	whole := int64(gp)
-	frac := strings.TrimRight(strings.TrimPrefix(strconv.FormatFloat(gp-float64(whole), 'f', 2, 64), "0"), "0")
+	cp := int64(math.Round(gp * 100))
+	sign := ""
+	if cp < 0 {
+		sign, cp = "-", -cp
+	}
+	frac := strings.TrimRight(fmt.Sprintf(".%02d", cp%100), "0")
 	if frac == "." {
 		frac = ""
 	}
-	digits := strconv.FormatInt(whole, 10)
+	digits := strconv.FormatInt(cp/100, 10)
 	var b strings.Builder
 	for i, c := range digits {
 		if i > 0 && (len(digits)-i)%3 == 0 {
@@ -238,7 +252,7 @@ func formatGp(gp float64) string {
 		}
 		b.WriteRune(c)
 	}
-	return b.String() + frac + " gp"
+	return sign + b.String() + frac + " gp"
 }
 
 // runeRecord is the {name, level, price, form} entry for the chosen variant v; a
