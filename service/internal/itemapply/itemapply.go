@@ -69,20 +69,23 @@ func normalizeTarget(t string) string {
 // RuneVariantEffects returns the effects for the requested grade level of a rune,
 // with targets normalized for the engine. grade<=0 selects the single/first grade.
 // The rune doc is the full item JSON (map with stat_block.variants[].effects, or
-// stat_block.effects for an ungraded rune).
+// stat_block.effects for an ungraded rune). A property rune carries its mechanics
+// as prose, so its grade has no effects: that returns nil effects, not an error,
+// and the apply only records the rune (AppendRune).
 func RuneVariantEffects(runeDoc map[string]any, grade int) ([]template.Effect, string, error) {
 	sb, _ := runeDoc["stat_block"].(map[string]any)
 	if sb == nil {
 		return nil, "", fmt.Errorf("rune has no stat_block")
 	}
-	rawEffects, label, err := selectVariantEffects(sb, grade)
+	v, err := selectVariant(sb, grade)
 	if err != nil {
 		return nil, "", err
 	}
-	if rawEffects == nil {
-		return nil, "", fmt.Errorf("this rune grade carries no effects (property runes carry their mechanics as prose)")
+	label, _ := v["name"].(string)
+	if v["effects"] == nil {
+		return nil, label, nil
 	}
-	effs, err := decodeEffects(rawEffects)
+	effs, err := decodeEffects(v["effects"])
 	if err != nil {
 		return nil, "", err
 	}
@@ -92,28 +95,79 @@ func RuneVariantEffects(runeDoc map[string]any, grade int) ([]template.Effect, s
 	return effs, label, nil
 }
 
-// selectVariantEffects picks a graded rune's variant. grade<=0 means "unspecified"
+// selectVariant picks a graded rune's variant (or the stat_block itself for an
+// ungraded rune, whose effects/level/price sit there). grade<=0 means "unspecified"
 // and takes the first (lowest) grade; an explicit grade that matches no variant is an
 // error rather than a silent downgrade.
-func selectVariantEffects(sb map[string]any, grade int) (any, string, error) {
+func selectVariant(sb map[string]any, grade int) (map[string]any, error) {
 	variants, _ := sb["variants"].([]any)
 	if len(variants) == 0 {
-		return sb["effects"], "", nil // ungraded rune
+		return sb, nil // ungraded rune
 	}
 	if grade > 0 {
-		for _, v := range variants {
-			if vm, ok := v.(map[string]any); ok {
-				if lvl, ok := vm["level"].(float64); ok && int(lvl) == grade {
-					label, _ := vm["name"].(string)
-					return vm["effects"], label, nil
-				}
-			}
+		if vm := variantAtLevel(variants, grade); vm != nil {
+			return vm, nil
 		}
-		return nil, "", fmt.Errorf("this rune has no grade at level %d", grade)
+		return nil, fmt.Errorf("this rune has no grade at level %d", grade)
 	}
 	first, _ := variants[0].(map[string]any) // unspecified → first (lowest) grade
-	label, _ := first["name"].(string)
-	return first["effects"], label, nil
+	if first == nil {
+		return nil, fmt.Errorf("rune has a malformed variant")
+	}
+	return first, nil
+}
+
+func variantAtLevel(variants []any, level int) map[string]any {
+	for _, v := range variants {
+		vm, _ := v.(map[string]any)
+		if lvl, ok := vm["level"].(float64); ok && int(lvl) == level {
+			return vm
+		}
+	}
+	return nil
+}
+
+// AppendRune records an applied rune on the item, in stat_block.runes (created if
+// absent): {name, level, price, form}. Every rune is recorded, so the card can list
+// what was etched even when the rune changes no numbers (property runes).
+func AppendRune(itemDoc, runeDoc map[string]any, grade int) error {
+	sb, ok := itemDoc["stat_block"].(map[string]any)
+	if !ok {
+		return fmt.Errorf("item has no stat_block")
+	}
+	rsb, _ := runeDoc["stat_block"].(map[string]any)
+	if rsb == nil {
+		return fmt.Errorf("rune has no stat_block")
+	}
+	v, err := selectVariant(rsb, grade)
+	if err != nil {
+		return err
+	}
+	runes, _ := sb["runes"].([]any)
+	sb["runes"] = append(runes, runeRecord(runeDoc, rsb, v))
+	return nil
+}
+
+// runeRecord is the {name, level, price, form} entry for the chosen variant v; a
+// field the variant lacks falls back to the rune's own stat_block (or doc name).
+func runeRecord(runeDoc, rsb, v map[string]any) map[string]any {
+	name, _ := v["name"].(string)
+	if name == "" {
+		name, _ = runeDoc["name"].(string)
+	}
+	rec := map[string]any{"name": name}
+	for _, k := range []string{"level", "price"} {
+		if val, ok := v[k]; ok {
+			rec[k] = val
+		} else if val, ok := rsb[k]; ok {
+			rec[k] = val
+		}
+	}
+	rn, _ := rsb["rune"].(map[string]any)
+	if form, ok := rn["form"].(string); ok {
+		rec["form"] = form
+	}
+	return rec
 }
 
 func decodeEffects(raw any) ([]template.Effect, error) {

@@ -21,10 +21,15 @@ const potencyJSON = `{"name":"Weapon Potency","stat_block":{"variants":[
 	 "target":"$.stat_block.offense.weapon_modes[*].modifiers",
 	 "modifier":{"type":"bonus","subtype":"attack","bonus_type":"item","bonus_value":1}}]}]}}`
 
+// Flaming: a property rune; its mechanics are prose, so no variant has effects.
+const flamingJSON = `{"name":"Flaming","stat_block":{"rune":{"form":"property"},"variants":[
+	{"level":8,"name":"Flaming","price":{"text":"500 gp","value":500}}]}}`
+
 func applyMock() *mockS3 {
 	return &mockS3{objects: map[string][]byte{
 		"json/weapons/1.3/b/rapier.json":    []byte(rapierJSON),
 		"json/equipment/1.3/b/potency.json": []byte(potencyJSON),
+		"json/equipment/1.3/b/flaming.json": []byte(flamingJSON),
 	}}
 }
 
@@ -272,5 +277,57 @@ func insertSpell(t *testing.T, gameID, name, level, attrs string) {
 		base_path, s3_key, level, edition, attrs) VALUES(?,?,?,?,?,?,?,?,?)`,
 		gameID, "spells", name, "1.3", "spells/b/x.json", "json/spells/1.3/b/x.json", level, "remastered", attrs); err != nil {
 		t.Fatalf("insert spell %s: %v", gameID, err)
+	}
+}
+
+func TestApplyPropertyRune_RecordsInsteadOf422(t *testing.T) {
+	setupTestDB(t)
+	r := newTestRouterWithS3(applyMock())
+	insertEntry(t, "rap", "weapons", "Rapier", "json/weapons/1.3/b/rapier.json", "remastered",
+		`{"weapon_types":["Melee"],"damage_types":["piercing"],"weapon_category":"Martial"}`)
+	insertEntry(t, "fla", "equipment", "Flaming", "json/equipment/1.3/b/flaming.json", "remastered",
+		`{"rune_form":"property","rune_slot":"property","rune_host":"weapon"}`)
+
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest("GET", "/api/pfsrd2/entries/rap/apply/fla?grade=8", nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("code %d, want 200 (6cpk): %s", w.Code, w.Body)
+	}
+	var got struct {
+		Item    map[string]any   `json:"item"`
+		Applied string           `json:"applied"`
+		Patches []map[string]any `json:"patches"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Applied != "Flaming" {
+		t.Errorf("applied = %q", got.Applied)
+	}
+	runes, _ := got.Item["stat_block"].(map[string]any)["runes"].([]any)
+	if len(runes) != 1 || runes[0].(map[string]any)["name"] != "Flaming" {
+		t.Fatalf("stat_block.runes = %v", runes)
+	}
+	// The record is a patch group, so the card can highlight it.
+	if len(got.Patches) != 1 || !strings.Contains(w.Body.String(), `"/stat_block/runes"`) {
+		t.Fatalf("patches = %v", got.Patches)
+	}
+}
+
+func TestApplyEffectRune_AlsoRecorded(t *testing.T) {
+	setupTestDB(t)
+	r := newTestRouterWithS3(applyMock())
+	insertEntry(t, "rap", "weapons", "Rapier", "json/weapons/1.3/b/rapier.json", "remastered",
+		`{"weapon_types":["Melee"],"damage_types":["piercing"],"weapon_category":"Martial"}`)
+	insertEntry(t, "pot", "equipment", "Weapon Potency", "json/equipment/1.3/b/potency.json", "remastered",
+		`{"rune_form":"fundamental","rune_slot":"weapon_potency","rune_host":"weapon"}`)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest("GET", "/api/pfsrd2/entries/rap/apply/pot?grade=2", nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("code %d: %s", w.Code, w.Body)
+	}
+	body := w.Body.String()
+	if !strings.Contains(body, `"runes":[{"level":2,"name":"Weapon Potency (+1)"}]`) {
+		t.Fatalf("potency not recorded in stat_block.runes: %s", body)
 	}
 }
