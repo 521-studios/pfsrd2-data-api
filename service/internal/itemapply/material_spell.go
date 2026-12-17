@@ -3,6 +3,8 @@ package itemapply
 import (
 	"encoding/json"
 	"fmt"
+	"math"
+	"strconv"
 	"strings"
 
 	"github.com/521studios/pfsrd2-data-api/internal/eligibility"
@@ -127,11 +129,11 @@ func gradeRow(rows []eligibility.MaterialGradePrice, pick MaterialPick) (eligibi
 }
 
 // priceMaterial raises the item to the grade's level and adds (or, with replace,
-// sets) the grade's price: its flat price plus its per-Bulk price times the item's
-// Bulk.
-// ponytail: an item whose Bulk isn't a number (light, negligible) keeps its price
-// when the grade charges per Bulk: the per-Bulk rule for light items isn't in the
-// data. Price it here once that rule is settled.
+// sets) the grade's price. The per-Bulk rule matches encounter-builder-web's
+// materialPriceCp (76bn, Devon: "count from 1st Bulk"): a shield form or ammunition
+// takes the flat price; a weapon pays per Bulk with L/negligible counting as 1; armor
+// pays per CARRIED Bulk (worn + 1, L armor = 1). E.g. low-grade cold iron (40 gp + 4
+// gp/Bulk): longsword or dagger 44 gp.
 func priceMaterial(sb map[string]any, row eligibility.MaterialGradePrice, replace bool) {
 	if row.Level != nil {
 		raiseLevel(sb, float64(*row.Level))
@@ -140,18 +142,39 @@ func priceMaterial(sb map[string]any, row eligibility.MaterialGradePrice, replac
 		return // unpriced, or a per-Bulk price the indexer couldn't read
 	}
 	cp := float64(*row.PriceCp)
-	if row.CpPerBulk != nil {
-		bulk, _ := sb["bulk"].(map[string]any)
-		b, ok := bulk["value"].(float64)
+	stats, _ := sb["statistics"].(map[string]any)
+	if row.CpPerBulk != nil && row.Form == "" && stats["category"] != "Ammunition" {
+		worn, ok := numericBulk(sb["bulk"])
 		if !ok {
 			return
 		}
-		cp += float64(*row.CpPerBulk) * b
+		bulk := math.Max(worn, 1)
+		if sb["item_category"] == "Armor" && worn >= 1 {
+			bulk = worn + 1
+		}
+		cp += float64(*row.CpPerBulk) * bulk
 	}
 	if replace {
 		setPriceCp(sb, cp)
 	} else {
 		addCp(sb, cp)
+	}
+}
+
+// numericBulk reads a bulk section as a number: its value when numeric, else its
+// text (L, –, - or empty → 0; "2" → 2). ok=false when unreadable.
+func numericBulk(b any) (float64, bool) {
+	bm, _ := b.(map[string]any)
+	if v, ok := bm["value"].(float64); ok {
+		return v, true
+	}
+	text, _ := bm["text"].(string)
+	switch t := strings.TrimSpace(text); t {
+	case "L", "–", "-", "":
+		return 0, bm != nil
+	default:
+		v, err := strconv.ParseFloat(t, 64)
+		return v, err == nil
 	}
 }
 

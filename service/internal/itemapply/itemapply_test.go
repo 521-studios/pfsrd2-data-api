@@ -409,33 +409,36 @@ func TestApplyMaterial_GradePriceAndLevel(t *testing.T) {
 			{"grade":"low","name":"Cold Iron Weapon (Low-Grade)","level":2,"price_cp":4000,"cp_per_bulk":400},
 			{"grade":"standard","name":"Cold Iron Weapon (Standard-Grade)","level":7,"price_cp":88000,"cp_per_bulk":8800}]}`)
 	facts := eligibility.ItemFacts{Host: "weapon"}
-	longsword := func(bulk any) map[string]any {
-		return map[string]any{"stat_block": map[string]any{"level": float64(0),
-			"price": map[string]any{"currency": "gp", "value": float64(1)},
-			"bulk":  map[string]any{"value": bulk}}}
+	item := func(category string, bulk map[string]any) map[string]any {
+		return map[string]any{"stat_block": map[string]any{"level": float64(0), "item_category": category,
+			"price": map[string]any{"currency": "gp", "value": float64(1)}, "bulk": bulk}}
 	}
+	one := map[string]any{"value": float64(1)}
 	for _, c := range []struct {
+		name      string
 		pick      MaterialPick
-		bulk      any
+		category  string
+		bulk      map[string]any
 		wantGp    float64
 		wantLevel float64
 	}{
-		{MaterialPick{Grade: "low"}, float64(1), 45, 2},                // 1 + 40 + 4
-		{MaterialPick{Grade: "Low", Replace: true}, float64(1), 44, 2}, // 40 + 4
-		{MaterialPick{Grade: "standard"}, float64(2), 1057, 7},         // 1 + 880 + 2×88
-		{MaterialPick{Grade: "low"}, nil, 1, 2},                        // light: price left alone
-		{MaterialPick{}, float64(1), 1, 0},                             // no grade: traits only
+		{"add (default)", MaterialPick{Grade: "low"}, "Weapons", one, 45, 2}, // 1 + 40 + 4
+		{"replace", MaterialPick{Grade: "Low", Replace: true}, "Weapons", one, 44, 2},
+		{"2 Bulk", MaterialPick{Grade: "standard"}, "Weapons", map[string]any{"value": float64(2)}, 1057, 7}, // 1 + 880 + 2×88
+		{"light counts as 1", MaterialPick{Grade: "low"}, "Weapons", map[string]any{"text": "L"}, 45, 2},
+		{"armor: carried Bulk", MaterialPick{Grade: "low", Replace: true}, "Armor", map[string]any{"value": float64(2)}, 52, 2}, // 40 + 4×3
+		{"no grade: traits only", MaterialPick{}, "Weapons", one, 1, 0},
 	} {
-		item := longsword(c.bulk)
-		if err := ApplyMaterial(item, attrs, facts, c.pick); err != nil {
+		it := item(c.category, c.bulk)
+		if err := ApplyMaterial(it, attrs, facts, c.pick); err != nil {
 			t.Fatal(err)
 		}
-		sb := item["stat_block"].(map[string]any)
+		sb := it["stat_block"].(map[string]any)
 		if p := sb["price"].(map[string]any)["value"]; p != c.wantGp || sb["level"] != c.wantLevel {
-			t.Errorf("%+v bulk %v: price %v level %v, want %v / %v", c.pick, c.bulk, p, sb["level"], c.wantGp, c.wantLevel)
+			t.Errorf("%s: price %v level %v, want %v / %v", c.name, p, sb["level"], c.wantGp, c.wantLevel)
 		}
 	}
-	if err := ApplyMaterial(longsword(float64(1)), attrs, facts, MaterialPick{Grade: "high"}); !errors.Is(err, ErrIneligible) {
+	if err := ApplyMaterial(item("Weapons", one), attrs, facts, MaterialPick{Grade: "high"}); !errors.Is(err, ErrIneligible) {
 		t.Errorf("an unknown grade must be ErrIneligible, got %v", err)
 	}
 }
