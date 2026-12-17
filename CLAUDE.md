@@ -59,7 +59,8 @@ GET /entries/{item_game_id}/eligible                         → grouped runes/m
 GET /entries/{item_game_id}/apply/{effect_game_id}?grade=N   → apply a rune/material/spell to the base item → {item, applied, patches}. A rune raises level/adds price; a fundamental rune in a filled slot upgrades it (charged the difference). Materials: grade=low|standard|high[&form=F][&price=add|replace] raises level to the grade's and adds (default) or replaces the price; every applied rune (property runes included) is recorded in item.stat_block.runes[{name,level,price,form}] and raises the item's level / adds its price
 POST /entries/{item_game_id}/apply/{effect_game_id}?grade=N  → same, but applies onto the in-progress item in the body (stacking)
 GET /creatures/{game_id}/resolved?template=T1&template=T2&version=1.3  → {game_id, version, name, display_name, level, size, edition, max_health, templates:[{game_id,name}]}; templates apply in order with default selections (lets-roll ImportFromEb)
-GET /images/{category}/{filename}   → 302 to CloudFront
+GET /images/{category}/{filename}   → the image bytes, streamed from S3
+GET /openapi.yaml                    → this API's OpenAPI 3.1 spec (service/internal/api/openapi.yaml, embedded; root openapi.yaml is a symlink). TestEveryRouteIsInTheSpec fails CI when a route and the spec disagree
 GET /db/status
 POST /db/refresh
 ```

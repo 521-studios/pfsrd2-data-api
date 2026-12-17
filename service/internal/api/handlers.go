@@ -116,6 +116,7 @@ func NewRouter(cfg Config) *chi.Mux {
 		r.Get("/templates/{monsterGameID}/apply/{templateGameID}", h.applyTemplateByID)
 		r.Post("/templates/apply", h.applyTemplateInline)
 		r.Get("/creatures/{gameID}/resolved", h.resolvedCreature)
+		r.Get("/openapi.yaml", serveSpec)
 
 		// /{type} — paginated list
 		// /{type}/{schema_version}/{book}/{filename} — full JSON from S3
