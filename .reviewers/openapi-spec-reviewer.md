@@ -7,7 +7,7 @@ verification: evidence-query — lists the chi routes in `NewRouter` and the `pa
 
 Review code changes to **keep `openapi.yaml` (repo root) in sync with the API**. Drift between spec and handlers is a contract bug for the consumers (lets-roll and other clients), not a doc nit. **Severity:** P2 for drift introduced or touched by this PR; P3 for pre-existing drift in routes the PR does not touch (note it, do not block). Spec-only edits to unrelated paths get no finding.
 
-**Repo facts:** routes are registered in `NewRouter` (`service/internal/api/handlers.go`) under `r.Route("/api/pfsrd2", ...)`; the spec's `servers:` urls already end in `/api/pfsrd2`, so `paths:` keys omit that prefix. `cmd/local` and `cmd/lambda` both call `api.NewRouter`, so there are no dev-only routes. There is no spec lint or codegen in CI. Today (measured) these registered routes have no `paths:` entry: `/search/facets`, `/search/traits`, `/skills`, `/entries/{gameID}/eligible`, `/entries/{itemGameID}/apply/{effectGameID}` (GET and POST), `/defects` (POST). All 17 `$ref`s resolve.
+**Repo facts:** routes are registered in `NewRouter` (`service/internal/api/handlers.go`) under `r.Route("/api/pfsrd2", ...)`; the spec's `servers:` urls already end in `/api/pfsrd2`, so `paths:` keys omit that prefix. `cmd/local` and `cmd/lambda` both call `api.NewRouter`, but `/db/refresh` and `/defects` are registered only when `Config.LocalRoutes` is set (cmd/local). The spec lives at `service/internal/api/openapi.yaml` (embedded and served at `/openapi.yaml`); the root `openapi.yaml` is a symlink to it. `TestEveryRouteIsInTheSpec` (`internal/api/openapi_test.go`) already fails CI when a method+path in `NewRouter` (with LocalRoutes) and the spec disagree, so spend review on parameters, status codes and schemas rather than missing paths. Every `$ref` resolved when this was written.
 
 **Patterns to FLAG:**
 
@@ -20,7 +20,6 @@ Review code changes to **keep `openapi.yaml` (repo root) in sync with the API**.
 **Do NOT flag:**
 - Description/example text-only edits to the spec.
 - New internal Go types never returned from a handler.
-- The missing entries listed under Repo facts, unless the PR touches those routes or handlers (then P2).
 - Path-parameter name differences between router and spec (`{itemGameID}` vs `{gameID}`) when the position and meaning match.
 - Responses that proxy S3 JSON verbatim (`/{type}/{schemaVersion}/{book}/{filename}`, `/entries/{gameID}/full`): their body is the stored document, not a Go struct.
 

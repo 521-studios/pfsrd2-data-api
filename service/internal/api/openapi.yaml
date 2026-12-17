@@ -1,0 +1,1411 @@
+openapi: 3.1.0
+info:
+  title: pfsrd2-data-api
+  description: Pathfinder 2e structured data API backed by S3 and SQLite.
+  version: 0.1.0
+
+servers:
+  - url: http://localhost:8090/api/pfsrd2
+    description: Local dev (docker-compose)
+  - url: https://api.lets-roll.io/api/pfsrd2
+    description: Production (Lambda + CloudFront)
+
+paths:
+  /search:
+    get:
+      operationId: search
+      summary: Full-text search across all entry types
+      parameters:
+        - name: q
+          in: query
+          description: FTS5 prefix search query
+          schema:
+            type: string
+        - name: type
+          in: query
+          description: Filter by content type (e.g. monsters, spells)
+          schema:
+            type: string
+        - name: level
+          in: query
+          description: "Filter by level — single value (\"3\") or range (\"1-5\")"
+          schema:
+            type: string
+        - name: source
+          in: query
+          description: Filter by source book name
+          schema:
+            type: string
+        - name: edition
+          in: query
+          description: Filter by edition (legacy or remastered)
+          schema:
+            type: string
+            enum: [legacy, remastered]
+        - name: traits
+          in: query
+          description: Comma-separated trait names to filter by
+          schema:
+            type: string
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            default: 20
+        - name: offset
+          in: query
+          schema:
+            type: integer
+            default: 0
+        - name: price_min
+          in: query
+          description: Minimum price in copper (inclusive). Entries without a price are excluded once either bound is set.
+          schema:
+            type: integer
+            minimum: 0
+        - name: price_max
+          in: query
+          description: Maximum price in copper (inclusive). Entries without a price are excluded once either bound is set.
+          schema:
+            type: integer
+            minimum: 0
+        - name: sort
+          in: query
+          description: "Sort by price ascending (price) or descending (-price); unpriced entries last, ties by name. Overrides relevance ranking when q is set."
+          schema:
+            type: string
+            enum: [price, -price]
+      responses:
+        "200":
+          description: Search results
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SearchResult"
+        "400":
+          description: Invalid price_min, price_max or sort value
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+
+  /search/suggest:
+    get:
+      operationId: suggest
+      summary: Typeahead suggestions using trigram substring matching
+      description: |
+        Returns minimal entry data for typeahead UIs.
+        Trigram index for substring matching (e.g. "dragon" matches
+        "Pseudodragon"). Requires at least 3 characters in `q`.
+        Hard cap at 15 results.
+      parameters:
+        - name: q
+          in: query
+          required: true
+          description: Search string (minimum 3 characters)
+          schema:
+            type: string
+            minLength: 3
+        - name: type
+          in: query
+          description: Content type filter. Repeat for multiple types.
+          explode: true
+          schema:
+            type: array
+            items:
+              type: string
+          example: ["monsters", "npcs"]
+        - name: version
+          in: query
+          description: Only include entries that have this schema version available in S3
+          schema:
+            type: string
+          example: "1.2"
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            default: 15
+            minimum: 0
+            maximum: 15
+      responses:
+        "200":
+          description: Suggestion list (may be empty)
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Suggestion"
+
+  /search/suggest/unified:
+    get:
+      operationId: suggestUnified
+      summary: Edition-aware typeahead with cross-edition alternates
+      description: |
+        Like `/search/suggest` but edition-aware. Each result includes the
+        entry's edition and, when available, its cross-edition alternate
+        (e.g. Orc Brute ↔ Orc Scrapper). When both editions match the query,
+        they are deduplicated into a single result — whichever name matched
+        is the primary, and the counterpart rides along as `alternate`.
+
+        No minimum character requirement. 1-2 character queries use direct
+        LIKE matching; 3+ characters use the trigram index.
+      parameters:
+        - name: q
+          in: query
+          required: true
+          description: |
+            Search string (any length). Also matches item variant names
+            ("lesser healing" finds Healing Potion via "Healing Potion (Lesser)");
+            such rows carry `matched_variant`.
+          schema:
+            type: string
+        - name: type
+          in: query
+          description: Content type filter. Repeat for multiple types.
+          explode: true
+          schema:
+            type: array
+            items:
+              type: string
+        - name: version
+          in: query
+          description: Only include entries that have this schema version available
+          schema:
+            type: string
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            default: 15
+            maximum: 15
+      responses:
+        "200":
+          description: Suggestion list (may be empty)
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/UnifiedSuggestion"
+
+  /search/facets:
+    get:
+      operationId: searchFacets
+      summary: Item categories and their subcategories, for cascading filter dropdowns
+      parameters:
+        - name: type
+          in: query
+          description: Content type filter. Repeat for multiple types.
+          explode: true
+          schema:
+            type: array
+            items:
+              type: string
+          example: ["equipment", "armor"]
+      responses:
+        "200":
+          description: Category name to its sorted subcategories
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  categories:
+                    type: object
+                    additionalProperties:
+                      type: array
+                      items:
+                        type: string
+              example:
+                categories:
+                  Runes: ["Fundamental Runes", "Property Runes"]
+
+  /search/traits:
+    get:
+      operationId: suggestTraits
+      summary: Trait typeahead, narrowed to traits that co-occur with the selected ones
+      parameters:
+        - name: q
+          in: query
+          description: Trait name prefix
+          schema:
+            type: string
+        - name: type
+          in: query
+          description: Content type filter. Repeat for multiple types.
+          explode: true
+          schema:
+            type: array
+            items:
+              type: string
+        - name: trait
+          in: query
+          description: Already-selected traits. Results co-occur with all of them.
+          explode: true
+          schema:
+            type: array
+            items:
+              type: string
+        - name: category
+          in: query
+          description: Item category filter
+          schema:
+            type: string
+        - name: subcategory
+          in: query
+          description: Item subcategory filter
+          schema:
+            type: string
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            default: 50
+            maximum: 50
+      responses:
+        "200":
+          description: Trait names (may be empty)
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: string
+
+  /types:
+    get:
+      operationId: listTypes
+      summary: List all content types with entry counts
+      responses:
+        "200":
+          description: Array of types and their counts
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/TypeCount"
+
+  /sources:
+    get:
+      operationId: listSources
+      summary: List all source books
+      responses:
+        "200":
+          description: Array of source books
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Source"
+
+  /skills:
+    get:
+      operationId: listSkills
+      summary: Standard character skills with their key attribute (no kingdom skills)
+      responses:
+        "200":
+          description: Skills sorted by name
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Skill"
+
+  /entries/{gameID}:
+    get:
+      operationId: getEntry
+      summary: Get entry metadata and all available schema versions
+      parameters:
+        - name: gameID
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Entry with version list
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [entry, versions]
+                properties:
+                  entry:
+                    $ref: "#/components/schemas/Entry"
+                  versions:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/EntryVersion"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /entries/{gameID}/full:
+    get:
+      operationId: getEntryFull
+      summary: Get full JSON content for an entry from S3
+      parameters:
+        - name: gameID
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: version
+          in: query
+          description: Schema version to fetch (defaults to current)
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Raw JSON content from S3
+          content:
+            application/json:
+              schema: {}
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /entries/{gameID}/eligible:
+    get:
+      operationId: getEntryEligible
+      summary: List the runes, materials and spell-holder rules for an item
+      description: |
+        Runes and materials are returned only
+        when the item is a weapon/armor/shield host (`item.host` set); otherwise
+        both are empty. `spells` is present only when the item is itself a spell
+        holder (scroll/wand/staff). Candidates are scoped to the item's edition.
+      parameters:
+        - name: gameID
+          in: path
+          required: true
+          description: Game ID of the base item
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Eligible modifications for the item
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EligibilityResponse"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /entries/{itemGameID}/apply/{effectGameID}:
+    parameters:
+      - name: itemGameID
+        in: path
+        required: true
+        description: Game ID of the base item (eligibility is always checked against this entry)
+        schema:
+          type: string
+      - name: effectGameID
+        in: path
+        required: true
+        description: Game ID of the rune, material or spell to apply
+        schema:
+          type: string
+      - name: grade
+        in: query
+        description: |
+          A rune's grade is the variant's level (e.g. `10`; omitted means the
+          rune's default variant). A material's is `low`, `standard` or `high`:
+          the item takes that grade's level (if higher) and price. Omitted for a
+          material applies only its traits. Ignored for spells. A rune raises the
+          item's level and adds its price; a fundamental rune in a filled slot
+          (+1 → +2 potency) replaces it and charges the difference.
+        schema:
+          type: string
+      - name: form
+        in: query
+        description: Materials only. The shield form whose grade price applies (when a grade has several).
+        schema:
+          type: string
+      - name: price
+        in: query
+        description: |
+          Materials only. `add` (default) adds the grade's price (flat plus per
+          Bulk, light Bulk counting as 1, armor by carried Bulk) to the item's;
+          `replace` makes it the item's price. Anything else is 400.
+        schema:
+          type: string
+          enum: [add, replace]
+    get:
+      operationId: applyToItem
+      summary: Apply a rune, material or spell to the base item
+      description: |
+        Fetches the base item from S3, applies the effect, and returns the
+        modified item. The apply is boundary-checked against the eligibility
+        rules; an ineligible effect is refused with 409.
+      responses:
+        "200":
+          $ref: "#/components/responses/ItemApplyResult"
+        "400":
+          $ref: "#/components/responses/ItemApplyError"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/ItemApplyError"
+        "422":
+          $ref: "#/components/responses/ItemApplyError"
+        "502":
+          $ref: "#/components/responses/ItemApplyError"
+    post:
+      operationId: applyToItemPost
+      summary: Apply a rune, material or spell onto an in-progress item
+      description: |
+        Same as GET, but applies onto the item document in the request body,
+        so modifications stack (e.g. potency, then striking, then a property
+        rune, then a material): send the `item` from the previous response.
+        Eligibility still comes from `itemGameID`'s index entry.
+      requestBody:
+        required: true
+        description: The in-progress item document (max 1 MiB)
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        "200":
+          $ref: "#/components/responses/ItemApplyResult"
+        "400":
+          $ref: "#/components/responses/ItemApplyError"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/ItemApplyError"
+        "422":
+          $ref: "#/components/responses/ItemApplyError"
+        "502":
+          $ref: "#/components/responses/ItemApplyError"
+
+  /images/{category}/{filename}:
+    get:
+      operationId: imageRedirect
+      summary: Redirect to CDN URL for an image
+      parameters:
+        - name: category
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: filename
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "302":
+          description: Redirect to CloudFront image URL
+
+  /db/status:
+    get:
+      operationId: dbStatus
+      summary: Check local DB freshness against S3
+      responses:
+        "200":
+          description: DB sync status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DBStatus"
+
+  /db/refresh:
+    post:
+      operationId: dbRefresh
+      summary: Force re-download of the SQLite DB from S3
+      responses:
+        "200":
+          description: Refresh complete
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: refreshed
+
+  /defects:
+    post:
+      operationId: reportDefect
+      summary: Report a data defect (local dev only)
+      description: |
+        Registered only when the server runs with LocalRoutes (cmd/local).
+        The deployed API does not serve it until it has auth (v28e).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DefectReport"
+      responses:
+        "200":
+          description: Stored
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id:
+                    type: string
+                  status:
+                    type: string
+        "400":
+          $ref: "#/components/responses/Error"
+        "500":
+          $ref: "#/components/responses/Error"
+        "503":
+          $ref: "#/components/responses/Error"
+
+  /templates/{monsterGameID}/apply/{templateGameID}:
+    get:
+      operationId: applyTemplateByID
+      summary: Apply a monster template to a creature by game IDs
+      description: |
+        Looks up both entries in the DB, fetches their JSON from S3, applies
+        the template, and returns a multipart/mixed response with two parts:
+        1. The patch document (grouped RFC 6902 operations)
+        2. The modified creature JSON
+
+        **Edition auto-resolution:** If the creature and template have different
+        editions (legacy vs remastered), the API automatically looks up the
+        alternate template for the creature's edition via the `alternates` table.
+        For example, requesting the remastered Elite (MonsterTemplates:22) for a
+        legacy creature will automatically use the legacy Elite (MonsterTemplates:1).
+      parameters:
+        - name: monsterGameID
+          in: path
+          required: true
+          description: "Game ID of the creature (e.g. Monsters:100)"
+          schema:
+            type: string
+        - name: templateGameID
+          in: path
+          required: true
+          description: "Game ID of the template (e.g. MonsterTemplates:22)"
+          schema:
+            type: string
+        - name: monster_version
+          in: query
+          description: Schema version for the creature JSON (defaults to current)
+          schema:
+            type: string
+        - name: template_version
+          in: query
+          description: Schema version for the template JSON (defaults to current)
+          schema:
+            type: string
+      responses:
+        "200":
+          $ref: "#/components/responses/TemplateApplyResult"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /templates/apply:
+    post:
+      operationId: applyTemplateInline
+      summary: Apply a template to an inline creature
+      description: |
+        Accepts a creature JSON body and either an inline template or a
+        `template_game_id` to look up from S3. Returns a multipart/mixed
+        response with the patch document and modified creature as separate parts.
+
+        When using `template_game_id`, edition auto-resolution applies: if the
+        creature's `edition` field differs from the template's edition, the API
+        looks up the same-edition alternate automatically.
+
+        Supports chaining: submit the creature part from a previous response
+        as `creature` with a new template.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TemplateApplyRequest"
+      responses:
+        "200":
+          $ref: "#/components/responses/TemplateApplyResult"
+        "400":
+          description: Invalid request (missing creature or template)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /creatures/{gameID}/resolved:
+    get:
+      operationId: resolvedCreature
+      summary: A creature's name, level, size, edition and max HP after applying templates
+      description: |
+        Templates apply in the order given, each with its default selections,
+        and each resolves to the creature's edition when an alternate exists.
+      parameters:
+        - name: gameID
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: template
+          in: query
+          description: Template game_id. Repeat to stack, in order (at most 8).
+          explode: true
+          schema:
+            type: array
+            maxItems: 8
+            items:
+              type: string
+        - name: version
+          in: query
+          description: Schema version of the creature JSON
+          schema:
+            type: string
+          example: "1.3"
+      responses:
+        "200":
+          description: Resolved creature summary
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ResolvedCreature"
+        "400":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          $ref: "#/components/responses/Error"
+        "500":
+          $ref: "#/components/responses/Error"
+        "502":
+          $ref: "#/components/responses/Error"
+
+  /openapi.yaml:
+    get:
+      operationId: openapiSpec
+      summary: This OpenAPI document
+      responses:
+        "200":
+          description: The spec
+          content:
+            application/yaml:
+              schema:
+                type: string
+
+  /{type}:
+    get:
+      operationId: listByType
+      summary: List entries of a specific content type
+      parameters:
+        - name: type
+          in: path
+          required: true
+          description: Content type (e.g. monsters, spells, feats, equipment)
+          schema:
+            type: string
+        - name: source
+          in: query
+          schema:
+            type: string
+        - name: edition
+          in: query
+          schema:
+            type: string
+            enum: [legacy, remastered]
+        - name: level
+          in: query
+          description: "Single value (\"3\") or range (\"1-5\")"
+          schema:
+            type: string
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            default: 20
+        - name: offset
+          in: query
+          schema:
+            type: integer
+            default: 0
+      responses:
+        "200":
+          description: Paginated entry list
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SearchResult"
+
+  /{type}/{schemaVersion}/{book}/{filename}:
+    get:
+      operationId: getFullJSON
+      summary: Fetch raw JSON from S3 by explicit path
+      parameters:
+        - name: type
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: schemaVersion
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: book
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: filename
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Raw JSON content from S3
+          content:
+            application/json:
+              schema: {}
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+components:
+  schemas:
+    Entry:
+      type: object
+      required: [id, game_id, type, name, current_schema_version, base_path, s3_key]
+      properties:
+        id:
+          type: integer
+          format: int64
+        game_id:
+          type: string
+        aonid:
+          type: integer
+          nullable: true
+        type:
+          type: string
+        name:
+          type: string
+        current_schema_version:
+          type: string
+        base_path:
+          type: string
+        s3_key:
+          type: string
+        level:
+          type: integer
+          nullable: true
+        source:
+          type: string
+          nullable: true
+        source_page:
+          type: integer
+          nullable: true
+        edition:
+          type: string
+          nullable: true
+        image_s3_key:
+          type: string
+          nullable: true
+        attrs:
+          description: Type-specific fields as a JSON object
+          type: object
+        indexed_at:
+          type: string
+
+    Skill:
+      type: object
+      properties:
+        name:
+          type: string
+        ability:
+          type: string
+          description: Key attribute (dex, wis, ...). Omitted when the data has none.
+
+    ResolvedCreature:
+      type: object
+      required: [game_id, name, display_name, level, max_health, templates]
+      properties:
+        game_id:
+          type: string
+        version:
+          type: string
+          description: Schema version actually served
+        name:
+          type: string
+        display_name:
+          type: string
+          description: Template names followed by the creature name
+        level:
+          type: [integer, "null"]
+          description: Null when the creature JSON has no level
+        max_health:
+          type: [integer, "null"]
+          description: Null when the creature JSON has no HP
+        size:
+          type: string
+        edition:
+          type: string
+        templates:
+          type: array
+          items:
+            type: object
+            properties:
+              game_id:
+                type: string
+              name:
+                type: string
+
+    DefectReport:
+      type: object
+      required: [reason, creature_game_id]
+      properties:
+        reason:
+          type: string
+          maxLength: 2048
+        creature_game_id:
+          type: string
+        creature_name:
+          type: string
+        edition:
+          type: string
+        schema_version:
+          type: string
+        flagged_path:
+          type: string
+        rendered_value:
+          type: string
+          maxLength: 65536
+        template_stack:
+          type: array
+          maxItems: 50
+          items:
+            type: object
+
+    EntryVersion:
+      type: object
+      required: [game_id, schema_version, s3_key]
+      properties:
+        game_id:
+          type: string
+        schema_version:
+          type: string
+        s3_key:
+          type: string
+
+    SearchResult:
+      type: object
+      required: [results, total]
+      properties:
+        results:
+          type: array
+          items:
+            $ref: "#/components/schemas/Entry"
+        total:
+          type: integer
+
+    TypeCount:
+      type: object
+      required: [type, count]
+      properties:
+        type:
+          type: string
+        count:
+          type: integer
+
+    Source:
+      type: object
+      required: [name]
+      properties:
+        name:
+          type: string
+        aonid:
+          type: integer
+          nullable: true
+
+    Suggestion:
+      type: object
+      required: [game_id, name, type]
+      properties:
+        game_id:
+          type: string
+        name:
+          type: string
+        type:
+          type: string
+        level:
+          type: integer
+          nullable: true
+        image_s3_key:
+          type: string
+          nullable: true
+
+    UnifiedSuggestion:
+      type: object
+      required: [game_id, name, type]
+      description: Edition-aware typeahead result.
+      properties:
+        game_id:
+          type: string
+        name:
+          type: string
+        type:
+          type: string
+        level:
+          type: integer
+          nullable: true
+        edition:
+          type: string
+          enum: [legacy, remastered]
+          nullable: true
+        image_s3_key:
+          type: string
+          nullable: true
+        alternate:
+          description: Cross-edition counterpart (omitted when none exists)
+          $ref: "#/components/schemas/UnifiedSuggestion"
+        matched_variant:
+          description: |
+            The item variant the query matched (shortest name first), when the
+            entry's own name did not match. Omitted otherwise.
+          type: string
+          example: "Healing Potion (Lesser)"
+
+    DBStatus:
+      type: object
+      required: [local_etag, s3_etag, up_to_date, last_checked, last_refreshed]
+      properties:
+        local_etag:
+          type: string
+        s3_etag:
+          type: string
+        up_to_date:
+          type: boolean
+        last_checked:
+          type: string
+        last_refreshed:
+          type: string
+
+    TemplateApplyRequest:
+      type: object
+      required: [creature]
+      properties:
+        creature:
+          description: Full creature JSON (must include stat_block)
+          type: object
+        template_game_id:
+          description: "Game ID to look up template from S3 (e.g. MonsterTemplates:22)"
+          type: string
+        template_version:
+          description: Schema version for the template (defaults to current)
+          type: string
+        template:
+          description: Inline template JSON (used instead of template_game_id)
+          $ref: "#/components/schemas/MonsterTemplate"
+
+    MonsterTemplate:
+      type: object
+      required: [name, monster_template]
+      properties:
+        name:
+          type: string
+          example: Elite
+        monster_template:
+          type: object
+          required: [name, changes]
+          properties:
+            name:
+              type: string
+            changes:
+              type: array
+              items:
+                $ref: "#/components/schemas/TemplateChange"
+
+    TemplateChange:
+      type: object
+      required: [text, change_category, effects]
+      properties:
+        text:
+          description: Human-readable description of the change
+          type: string
+        change_category:
+          description: Category grouping for this change
+          type: string
+          enum:
+            - level
+            - combat_stats
+            - damage
+            - hit_points
+            - abilities
+            - attributes
+            - gear
+            - immunities
+            - languages
+            - resistances
+            - senses
+            - size
+            - skills
+            - speed
+            - spells
+            - strikes
+            - traits
+            - weaknesses
+            - unknown
+        effects:
+          type: array
+          items:
+            $ref: "#/components/schemas/TemplateEffect"
+
+    TemplateEffect:
+      type: object
+      required: [target, operation]
+      properties:
+        conditional:
+          description: |
+            When to apply this effect. Supports: "default", path comparisons
+            (e.g. "$.creature_type.level <= 0"), && conjunctions, and null
+            checks. Effects sharing a target AND operation form a first-match
+            chain, except item-accumulating operations (add_item, add_items,
+            remove_item, add_modifier), which always all apply; other
+            conditional effects evaluate independently.
+          type: string
+          example: "$.creature_type.level <= 0"
+        target:
+          description: "JSONPath within stat_block (e.g. $.defense.ac.value). Supports [*] wildcards and [?(@.field=='v')] filters."
+          type: string
+          example: "$.defense.ac.value"
+        operation:
+          type: string
+          enum:
+            - adjustment
+            - add_item
+            - add_items
+            - add_modifier
+            - add_strike
+            - no_op
+            - replace
+            - remove_all_except
+            - remove_item
+            - replace_highest_with
+            - replace_one_die
+            - select
+            - set_reach
+            - size_increment
+        value:
+          description: |
+            Operation value. Numeric for adjustment/set_reach; any JSON value
+            for replace; damage type string for replace_one_die. set_reach
+            also accepts {"baseline": B, "notable": N} — melee attacks without
+            a Reach trait gain a copy of `item` at B feet, attacks with one
+            are lowered to N feet (never raised).
+        value_from:
+          description: |
+            JSONPath expression computing the value from the creature
+            (supports "| max", "| min", "| max / N", "| high_for_level", "/ N").
+          type: string
+        minimum:
+          description: Floor applied to value_from results.
+          type: number
+        item:
+          description: |
+            Object (or string) payload: the object to add (add_item, inline
+            add_items), the derived-Strike spec (add_strike), the replacement
+            movement object (replace_highest_with — required), or the Reach
+            trait template for set_reach's baseline form.
+        source:
+          description: JSONPath selecting items to copy (for add_items).
+          type: string
+        name:
+          description: Item name to remove (remove_item) or add (add_item shorthand).
+          type: string
+        names:
+          description: |
+            Ability names an add_items effect places (informational — the
+            engine resolves the actual items via `source`).
+          type: array
+          items:
+            type: string
+        movement_type:
+          description: |
+            Movement type to keep (for remove_all_except). replace_highest_with
+            reads its movement type from `item` instead.
+          type: string
+        selection:
+          description: Selection descriptor presented to the user (for select).
+          type: object
+        modifier:
+          description: Modifier object to append (for operation=add_modifier)
+          type: object
+
+    PatchDocument:
+      description: Grouped RFC 6902 patches produced by applying a template
+      type: object
+      required: [applied_patches, selections]
+      properties:
+        applied_patches:
+          type: array
+          items:
+            $ref: "#/components/schemas/PatchGroup"
+        selections:
+          description: Placeholder for future template selections (always empty for Elite/Weak)
+          type: array
+          items: {}
+
+    PatchGroup:
+      type: object
+      required: [change_category, description, operations]
+      properties:
+        change_category:
+          type: string
+          example: combat_stats
+        description:
+          type: string
+          example: "Increase the creature's AC, attack modifiers, DCs, saving throws, Perception, and skill modifiers by 2."
+        operations:
+          type: array
+          items:
+            $ref: "#/components/schemas/PatchOperation"
+
+    PatchOperation:
+      description: A single RFC 6902 JSON Patch operation
+      type: object
+      required: [op, path]
+      properties:
+        op:
+          type: string
+          enum: [add, remove, replace]
+        path:
+          description: "JSON Pointer (RFC 6901) into the creature document"
+          type: string
+          example: "/stat_block/defense/ac/value"
+        value:
+          description: New value (present for add/replace)
+
+    EligibilityResponse:
+      type: object
+      required: [item, runes, materials]
+      properties:
+        item:
+          type: object
+          required: [game_id, name, type]
+          properties:
+            game_id: {type: string}
+            name: {type: string}
+            type: {type: string}
+            host:
+              description: Rune/material host; absent when the item is not one
+              type: string
+              enum: [weapon, armor, shield]
+        runes:
+          type: object
+          required: [fundamental, property]
+          properties:
+            fundamental:
+              type: array
+              items:
+                $ref: "#/components/schemas/RuneCandidate"
+            property:
+              type: array
+              items:
+                $ref: "#/components/schemas/RuneCandidate"
+        materials:
+          type: array
+          items:
+            $ref: "#/components/schemas/MaterialCandidate"
+        spells:
+          description: Present only when the item is a spell holder
+          type: object
+          required: [holder]
+          properties:
+            holder:
+              type: string
+              example: scroll
+            max_rank:
+              description: Highest spell rank the holder takes
+              oneOf:
+                - type: integer
+                - type: string
+                  enum: [cantrip]
+            excluded_types:
+              type: array
+              items: {type: string}
+            has_constraint_text:
+              description: The holder has prose constraints not captured in the fields above
+              type: boolean
+
+    RuneCandidate:
+      type: object
+      required: [game_id, name, slot, grades]
+      properties:
+        game_id: {type: string}
+        name: {type: string}
+        slot: {type: string, example: potency}
+        grades:
+          type: array
+          items:
+            type: object
+            properties:
+              level: {type: integer}
+              price:
+                description: Display price string
+                type: string
+                example: "35 gp"
+              price_cp:
+                description: Price in copper; absent when unpriceable
+                type: integer
+              grants_property_slots: {type: integer}
+
+    MaterialCandidate:
+      type: object
+      required: [game_id, name, precious]
+      properties:
+        game_id: {type: string}
+        name: {type: string}
+        precious: {type: boolean}
+        grades:
+          description: Grade caps from the material page
+          type: array
+          items:
+            type: object
+            required: [grade]
+            properties:
+              grade: {type: string, example: standard}
+              max_item_level: {type: integer}
+              max_rune_level:
+                description: Absent means unbounded (high grade)
+                type: integer
+        grants_traits:
+          type: array
+          items: {type: string}
+        grade_prices:
+          description: |
+            Prices per grade from the material use page (index attr
+            `material_use_grades`). Weapons and armor cost `price_cp` +
+            `cp_per_bulk` × the item's Bulk; shields price flat per `form`.
+            A per-Bulk price the indexer couldn't parse arrives as
+            `per_bulk_text` without `cp_per_bulk`.
+          type: array
+          items:
+            type: object
+            required: [grade, name]
+            properties:
+              grade: {type: string, example: standard}
+              name: {type: string, example: "Duskwood Weapon (Standard-Grade)"}
+              level: {type: integer}
+              price_cp: {type: integer, example: 140000}
+              cp_per_bulk: {type: integer, example: 14000}
+              per_bulk_text: {type: string, example: "+140 gp per Bulk"}
+              form:
+                description: Shield form (shields only)
+                type: string
+                enum: [buckler, shield, tower_shield]
+
+  responses:
+    ItemApplyResult:
+      description: The modified item, the applied effect's label, and the changes as patch groups
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [item, applied, patches]
+            properties:
+              item:
+                description: |
+                  The full modified item document. Every applied rune, property
+                  runes included (their mechanics are prose, so they change no
+                  other field), is appended to `stat_block.runes` as
+                  `{name, level, price, form}`, and raises the item's
+                  `stat_block.level` to the rune's when higher and adds the rune's
+                  price to `stat_block.price` (restated in gp).
+                type: object
+              applied:
+                description: Label of the applied effect (variant name for runes)
+                type: string
+              patches:
+                type: array
+                items:
+                  $ref: "#/components/schemas/PatchGroup"
+
+    ItemApplyError:
+      description: |
+        400 bad body or the effect is not a rune/material/spell; 409 the effect
+        is ineligible for the item; 422 the rune has no usable variant for the
+        requested grade; 502 an item or rune document could not be fetched
+        from S3 or parsed.
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              error:
+                type: string
+
+    TemplateApplyResult:
+      description: |
+        Multipart response with two JSON parts:
+        - **patches** — the patch document with grouped RFC 6902 operations
+        - **creature** — the full modified creature JSON
+      content:
+        multipart/mixed:
+          schema:
+            type: object
+            properties:
+              patches:
+                $ref: "#/components/schemas/PatchDocument"
+              creature:
+                type: object
+          encoding:
+            patches:
+              contentType: application/json
+            creature:
+              contentType: application/json
+          example:
+            description: |
+              Part 1 (Content-Disposition: inline; name="patches"):
+              {
+                "applied_patches": [
+                  {
+                    "change_category": "level",
+                    "description": "Increase the creature's level by 1...",
+                    "operations": [
+                      {"op": "replace", "path": "/stat_block/creature_type/level", "value": 15}
+                    ]
+                  }
+                ],
+                "selections": []
+              }
+
+              Part 2 (Content-Disposition: inline; name="creature"):
+              { "name": "Adult Red Dragon", "stat_block": { ... } }
+
+    Error:
+      description: Error with a message
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              error:
+                type: string
+
+    NotFound:
+      description: Resource not found
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              error:
+                type: string
+                example: not found
