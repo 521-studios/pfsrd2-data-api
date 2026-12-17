@@ -536,8 +536,18 @@ func (h *handler) dispatchApply(w http.ResponseWriter, r *http.Request, itemDoc 
 	case itemapply.KindRune:
 		h.applyRune(w, r, itemDoc, effectEntry, facts)
 	case itemapply.KindMaterial:
+		q := r.URL.Query()
+		pick := itemapply.MaterialPick{Grade: q.Get("grade"), Form: q.Get("form")}
+		switch q.Get("price") {
+		case "", "add":
+		case "replace":
+			pick.Replace = true
+		default:
+			jsonError(w, "price must be add or replace", http.StatusBadRequest)
+			return
+		}
 		h.applyMutation(w, itemDoc, "material", effectEntry.Name, func() error {
-			return itemapply.ApplyMaterial(itemDoc, effectEntry.Attrs, facts)
+			return itemapply.ApplyMaterial(itemDoc, effectEntry.Attrs, facts, pick)
 		})
 	case itemapply.KindSpell:
 		rank, isCantrip, err := spellRankAndCantrip(effectEntry)
@@ -580,19 +590,10 @@ func (h *handler) applyRune(w http.ResponseWriter, r *http.Request, itemDoc map[
 	if label == "" {
 		label = rune.Name
 	}
-	item, patches := itemDoc, []template.PatchGroup(nil)
-	// A property rune has no structured effects (its mechanics are prose): skip the
-	// engine; it is only recorded below.
-	if len(effects) > 0 {
-		// Seed the modifier arrays the rune targets so the engine appends rather than
-		// no-op'ing on a base item that carries no modifier list.
-		itemapply.EnsureModifierTargets(itemDoc, effects)
-		resp, err := template.Apply(itemDoc, itemapply.AsTemplate(effects, label))
-		if err != nil {
-			internalError(w, r, "handler", err)
-			return
-		}
-		item, patches = resp.Creature, resp.PatchDoc.AppliedPatches
+	item, patches, err := runRuneEngine(itemDoc, effects, label)
+	if err != nil {
+		internalError(w, r, "handler", err)
+		return
 	}
 	// Diffed against the item as it was, so the patch applies to it: the first
 	// rune adds the whole stat_block.runes list, later ones append.
@@ -608,6 +609,36 @@ func (h *handler) applyRune(w http.ResponseWriter, r *http.Request, itemDoc map[
 		return
 	}
 	writeApplyResult(w, item, label, append(patches, recorded...))
+}
+
+// runRuneEngine applies a rune's structured effects through the template engine.
+// A property rune has none (its mechanics are prose): the item is returned as is,
+// and the rune is only recorded. The returned patches start from itemDoc as given.
+func runRuneEngine(itemDoc map[string]any, effects []template.Effect, label string) (map[string]any, []template.PatchGroup, error) {
+	if len(effects) == 0 {
+		return itemDoc, nil, nil
+	}
+	// Seed the modifier arrays the rune targets so the engine appends rather than
+	// no-op'ing on a base item that carries no modifier list. This also drops an item
+	// bonus the rune supersedes; that is diffed here, as the engine's patches start
+	// from the pruned item.
+	seeded, err := diffing(itemDoc, "rune", label, func() { itemapply.EnsureModifierTargets(itemDoc, effects) })
+	if err != nil {
+		return nil, nil, err
+	}
+	resp, err := template.Apply(itemDoc, itemapply.AsTemplate(effects, label))
+	if err != nil {
+		return nil, nil, err
+	}
+	return resp.Creature, append(seeded, resp.PatchDoc.AppliedPatches...), nil
+}
+
+// diffing runs change on doc and returns the patch from doc before to after it.
+func diffing(doc map[string]any, category, label string, change func()) ([]template.PatchGroup, error) {
+	before, _ := json.Marshal(doc)
+	change()
+	after, _ := json.Marshal(doc)
+	return template.DiffPatch(before, after, category, label)
 }
 
 // applyMutation runs a non-engine apply (material/spell), diffs the item before/after

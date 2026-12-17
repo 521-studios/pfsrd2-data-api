@@ -11,7 +11,6 @@
 13 template lowestMeleeStrike internal/template/engine.go
 13 template matchesFilter internal/template/path.go
 14 api (*handler).getEntryFull internal/api/handlers.go
-14 itemapply ensureLeafArray internal/itemapply/itemapply.go
 14 template updateSiblingText internal/template/engine.go
 15 api (*handler).fetchTemplateFromS3 internal/api/handlers.go
 15 template applyEffectGroup internal/template/engine.go

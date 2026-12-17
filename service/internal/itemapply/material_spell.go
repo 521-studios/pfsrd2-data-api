@@ -3,6 +3,8 @@ package itemapply
 import (
 	"encoding/json"
 	"fmt"
+	"math"
+	"strconv"
 	"strings"
 
 	"github.com/521studios/pfsrd2-data-api/internal/eligibility"
@@ -23,7 +25,10 @@ func isRarity(name string) bool {
 // (eligibility.MaterialEligible): the material must have a use page for this host — a
 // mismatch is ErrIneligible (→ 409); a malformed material blob is a data-integrity
 // error (→ 500). Mutates itemDoc in place.
-func ApplyMaterial(itemDoc map[string]any, materialAttrs json.RawMessage, facts eligibility.ItemFacts) error {
+// With a grade picked, the item also takes the grade's level (if higher) and price:
+// added to its own by default (low-grade cold iron longsword: 1 + 40 + 4/Bulk = 45 gp),
+// or in place of it when pick.Replace (7r9w).
+func ApplyMaterial(itemDoc map[string]any, materialAttrs json.RawMessage, facts eligibility.ItemFacts, pick MaterialPick) error {
 	ok, err := eligibility.MaterialEligible(materialAttrs, facts)
 	if err != nil {
 		return fmt.Errorf("material attrs: %w", err) // corrupt data, not a client refusal
@@ -32,7 +37,8 @@ func ApplyMaterial(itemDoc map[string]any, materialAttrs json.RawMessage, facts 
 		return fmt.Errorf("%w: this material cannot be made into this item", ErrIneligible)
 	}
 	var m struct {
-		GrantsTraits []string `json:"material_grants_traits"`
+		GrantsTraits []string                         `json:"material_grants_traits"`
+		GradePrices  []eligibility.MaterialGradePrice `json:"material_use_grades"`
 	}
 	if err := json.Unmarshal(materialAttrs, &m); err != nil {
 		return err
@@ -86,7 +92,106 @@ func ApplyMaterial(itemDoc map[string]any, materialAttrs json.RawMessage, facts 
 		kept = append(kept, map[string]any{"name": capitalize(winner)})
 	}
 	sb["traits"] = kept
+	return applyGrade(sb, m.GradePrices, pick)
+}
+
+// MaterialPick is the grade (low/standard/high), shield form and price mode chosen
+// for a material apply. An empty Grade applies only the traits.
+type MaterialPick struct {
+	Grade, Form string
+	Replace     bool // the grade's price replaces the item's instead of adding to it
+}
+
+// applyGrade prices the item for the picked grade; no grade is a no-op.
+func applyGrade(sb map[string]any, rows []eligibility.MaterialGradePrice, pick MaterialPick) error {
+	if pick.Grade == "" {
+		return nil
+	}
+	row, err := gradeRow(rows, pick)
+	if err != nil {
+		return err
+	}
+	priceMaterial(sb, row, pick.Replace)
 	return nil
+}
+
+// gradeRow finds the use page's price row for the pick; an unknown grade, or a
+// shield grade with several forms and none named, is ErrIneligible.
+func gradeRow(rows []eligibility.MaterialGradePrice, pick MaterialPick) (eligibility.MaterialGradePrice, error) {
+	var hits []eligibility.MaterialGradePrice
+	for _, r := range rows {
+		if strings.EqualFold(r.Grade, pick.Grade) && (pick.Form == "" || strings.EqualFold(r.Form, pick.Form)) {
+			hits = append(hits, r)
+		}
+	}
+	switch len(hits) {
+	case 1:
+		return hits[0], nil
+	case 0:
+		return eligibility.MaterialGradePrice{}, fmt.Errorf("%w: no %q grade for this item", ErrIneligible, pick.Grade)
+	default:
+		return hits[0], fmt.Errorf("%w: grade %q has several forms; pass form", ErrIneligible, pick.Grade)
+	}
+}
+
+// priceMaterial raises the item to the grade's level and adds (or, with replace,
+// sets) the grade's price. The per-Bulk rule matches encounter-builder-web's
+// materialPriceCp (76bn, Devon: "count from 1st Bulk"): a shield form or ammunition
+// takes the flat price; a weapon pays per Bulk with L/negligible counting as 1; armor
+// pays per CARRIED Bulk (worn + 1, L armor = 1). E.g. low-grade cold iron (40 gp + 4
+// gp/Bulk): longsword or dagger 44 gp.
+func priceMaterial(sb map[string]any, row eligibility.MaterialGradePrice, replace bool) {
+	if row.Level != nil {
+		raiseLevel(sb, float64(*row.Level))
+	}
+	cp, ok := materialCp(sb, row)
+	if !ok {
+		return
+	}
+	if replace {
+		setPriceCp(sb, cp)
+	} else {
+		addCp(sb, cp)
+	}
+}
+
+// materialCp is the grade's price for this item in copper; ok=false when it is
+// unpriced, its per-Bulk price couldn't be read, or the item's Bulk is unreadable.
+func materialCp(sb map[string]any, row eligibility.MaterialGradePrice) (float64, bool) {
+	if row.PriceCp == nil || (row.CpPerBulk == nil && row.PerBulkText != "") {
+		return 0, false
+	}
+	cp := float64(*row.PriceCp)
+	stats, _ := sb["statistics"].(map[string]any)
+	if row.CpPerBulk == nil || row.Form != "" || stats["category"] == "Ammunition" {
+		return cp, true // flat: no per-Bulk add, a shield form, or ammunition
+	}
+	worn, ok := numericBulk(sb["bulk"])
+	if !ok {
+		return 0, false
+	}
+	bulk := math.Max(worn, 1)
+	if sb["item_category"] == "Armor" && worn >= 1 {
+		bulk = worn + 1
+	}
+	return cp + float64(*row.CpPerBulk)*bulk, true
+}
+
+// numericBulk reads a bulk section as a number: its value when numeric, else its
+// text (L, –, —, - or empty → 0; "2" → 2). ok=false when unreadable.
+func numericBulk(b any) (float64, bool) {
+	bm, _ := b.(map[string]any)
+	if v, ok := bm["value"].(float64); ok {
+		return v, true
+	}
+	text, _ := bm["text"].(string)
+	switch t := strings.TrimSpace(text); t {
+	case "L", "–", "—", "-", "":
+		return 0, bm != nil
+	default:
+		v, err := strconv.ParseFloat(t, 64)
+		return v, err == nil
+	}
 }
 
 func capitalize(s string) string {
