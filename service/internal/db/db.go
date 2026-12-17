@@ -610,15 +610,18 @@ func Sources(ctx context.Context, db *sql.DB) ([]map[string]any, error) {
 
 // addTypeFilter appends an `e.type IN (...)` condition for the given content
 // types (nothing when types is empty). Entries must be aliased `e`. Shared by
-// addTypeVersionFilters, Facets, and SuggestTraits.
+// Search, addTypeVersionFilters, Facets, and SuggestTraits.
 func addTypeFilter(conds []string, args []any, types []string) ([]string, []any) {
-	if len(types) == 0 {
-		return conds, args
-	}
-	ph := make([]string, len(types))
-	for i, t := range types {
-		ph[i] = "?"
+	var ph []string
+	for _, t := range types {
+		if t == "" { // a bare ?type= is no filter
+			continue
+		}
+		ph = append(ph, "?")
 		args = append(args, t)
+	}
+	if len(ph) == 0 {
+		return conds, args
 	}
 	return append(conds, "e.type IN ("+strings.Join(ph, ",")+")"), args
 }
