@@ -316,10 +316,28 @@ paths:
       - name: grade
         in: query
         description: |
-          Rune grade (the variant's level) to apply. Runes only; ignored for
-          materials and spells. Omitted means the rune's default variant.
+          A rune's grade is the variant's level (e.g. `10`; omitted means the
+          rune's default variant). A material's is `low`, `standard` or `high`:
+          the item takes that grade's level (if higher) and price. Omitted for a
+          material applies only its traits. Ignored for spells. A rune raises the
+          item's level and adds its price; a fundamental rune in a filled slot
+          (+1 → +2 potency) replaces it and charges the difference.
         schema:
-          type: integer
+          type: string
+      - name: form
+        in: query
+        description: Materials only. The shield form whose grade price applies (when a grade has several).
+        schema:
+          type: string
+      - name: price
+        in: query
+        description: |
+          Materials only. `add` (default) adds the grade's price (flat plus per
+          Bulk, light Bulk counting as 1, armor by carried Bulk) to the item's;
+          `replace` makes it the item's price. Anything else is 400.
+        schema:
+          type: string
+          enum: [add, replace]
     get:
       operationId: applyToItem
       summary: Apply a rune, material or spell to the base item
