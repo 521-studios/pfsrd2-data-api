@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/go-chi/chi/v5"
+	"gopkg.in/yaml.v3"
 )
 
 var pathParam = regexp.MustCompile(`\{[^}]+\}`)
@@ -75,4 +76,55 @@ func TestSpecIsServed(t *testing.T) {
 	if ct := w.Header().Get("Content-Type"); ct != "application/yaml" {
 		t.Fatalf("Content-Type = %q", ct)
 	}
+}
+
+// TestSpecRefsResolve parses the spec as YAML and checks that every $ref
+// points at something that exists.
+func TestSpecRefsResolve(t *testing.T) {
+	var doc map[string]any
+	if err := yaml.Unmarshal(spec, &doc); err != nil {
+		t.Fatalf("openapi.yaml is not valid YAML: %v", err)
+	}
+	n := 0
+	var walk func(v any)
+	walk = func(v any) {
+		switch v := v.(type) {
+		case map[string]any:
+			if ref, ok := v["$ref"].(string); ok {
+				n++
+				if !resolves(doc, ref) {
+					t.Errorf("$ref %q does not resolve", ref)
+				}
+			}
+			for _, c := range v {
+				walk(c)
+			}
+		case []any:
+			for _, c := range v {
+				walk(c)
+			}
+		}
+	}
+	walk(doc)
+	if n == 0 {
+		t.Fatal("found no $refs; the walk is broken")
+	}
+}
+
+func resolves(doc map[string]any, ref string) bool {
+	path, ok := strings.CutPrefix(ref, "#/")
+	if !ok {
+		return false
+	}
+	var node any = doc
+	for _, key := range strings.Split(path, "/") {
+		m, ok := node.(map[string]any)
+		if !ok {
+			return false
+		}
+		if node, ok = m[key]; !ok {
+			return false
+		}
+	}
+	return true
 }

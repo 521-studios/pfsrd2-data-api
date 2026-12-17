@@ -2,6 +2,7 @@ package api
 
 import (
 	_ "embed"
+	"log/slog"
 	"net/http"
 )
 
@@ -12,5 +13,7 @@ var spec []byte
 
 func serveSpec(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Content-Type", "application/yaml")
-	_, _ = w.Write(spec)
+	if _, err := w.Write(spec); err != nil {
+		slog.Error("serveSpec: failed to write response", "err", err)
+	}
 }

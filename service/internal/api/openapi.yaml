@@ -47,6 +47,10 @@ paths:
           description: Comma-separated trait names to filter by
           schema:
             type: string
+        - $ref: "#/components/parameters/Category"
+        - $ref: "#/components/parameters/Subcategory"
+        - $ref: "#/components/parameters/Complexity"
+        - $ref: "#/components/parameters/ApplicableTo"
         - name: limit
           in: query
           schema:
@@ -124,6 +128,12 @@ paths:
           schema:
             type: string
           example: "1.2"
+        - $ref: "#/components/parameters/Traits"
+        - $ref: "#/components/parameters/Category"
+        - $ref: "#/components/parameters/Subcategory"
+        - $ref: "#/components/parameters/Complexity"
+        - $ref: "#/components/parameters/LevelMin"
+        - $ref: "#/components/parameters/LevelMax"
         - name: limit
           in: query
           schema:
@@ -157,9 +167,10 @@ paths:
       parameters:
         - name: q
           in: query
-          required: true
           description: |
-            Search string (any length). Also matches item variant names
+            Search string (any length). May be empty when any filter is set,
+            which lists matches without a query (filter-only browse); empty
+            with no filter returns []. Also matches item variant names
             ("lesser healing" finds Healing Potion via "Healing Potion (Lesser)");
             such rows carry `matched_variant`.
           schema:
@@ -177,6 +188,12 @@ paths:
           description: Only include entries that have this schema version available
           schema:
             type: string
+        - $ref: "#/components/parameters/Traits"
+        - $ref: "#/components/parameters/Category"
+        - $ref: "#/components/parameters/Subcategory"
+        - $ref: "#/components/parameters/Complexity"
+        - $ref: "#/components/parameters/LevelMin"
+        - $ref: "#/components/parameters/LevelMax"
         - name: limit
           in: query
           schema:
@@ -487,8 +504,8 @@ paths:
 
   /images/{category}/{filename}:
     get:
-      operationId: imageRedirect
-      summary: Redirect to CDN URL for an image
+      operationId: getImage
+      summary: Stream an image from S3
       parameters:
         - name: category
           in: path
@@ -501,8 +518,19 @@ paths:
           schema:
             type: string
       responses:
-        "302":
-          description: Redirect to CloudFront image URL
+        "200":
+          description: The image bytes, with a Content-Type from the file extension
+          content:
+            image/*:
+              schema:
+                type: string
+                format: binary
+        "400":
+          description: A path component contains ".." or "/"
+        "404":
+          description: No such image
+        "500":
+          description: S3 read failed
 
   /db/status:
     get:
@@ -722,6 +750,7 @@ paths:
           schema:
             type: string
             enum: [legacy, remastered]
+        - $ref: "#/components/parameters/ApplicableTo"
         - name: level
           in: query
           description: "Single value (\"3\") or range (\"1-5\")"
@@ -783,7 +812,7 @@ components:
   schemas:
     Entry:
       type: object
-      required: [id, game_id, type, name, current_schema_version, base_path, s3_key]
+      required: [id, game_id, type, name, current_schema_version, base_path, s3_key, attrs, indexed_at]
       properties:
         id:
           type: integer
@@ -950,6 +979,12 @@ components:
         image_s3_key:
           type: string
           nullable: true
+        item_category:
+          type: string
+          description: Items only; omitted for other types
+        item_subcategory:
+          type: string
+          description: Items only; omitted for other types
 
     UnifiedSuggestion:
       type: object
@@ -972,6 +1007,12 @@ components:
         image_s3_key:
           type: string
           nullable: true
+        item_category:
+          type: string
+          description: Items only; omitted for other types
+        item_subcategory:
+          type: string
+          description: Items only; omitted for other types
         alternate:
           description: Cross-edition counterpart (omitted when none exists)
           $ref: "#/components/schemas/UnifiedSuggestion"
@@ -1310,6 +1351,55 @@ components:
                 description: Shield form (shields only)
                 type: string
                 enum: [buckler, shield, tower_shield]
+
+  parameters:
+    Traits:
+      name: traits
+      in: query
+      description: Comma-separated trait names; every one must match
+      schema:
+        type: string
+    Category:
+      name: category
+      in: query
+      description: Item category (exact), e.g. Runes
+      schema:
+        type: string
+    Subcategory:
+      name: subcategory
+      in: query
+      description: Item subcategory (exact), e.g. Property Runes
+      schema:
+        type: string
+    Complexity:
+      name: complexity
+      in: query
+      description: Hazard complexity
+      schema:
+        type: string
+        enum: [Simple, Complex]
+    LevelMin:
+      name: level_min
+      in: query
+      description: Inclusive lower level bound
+      schema:
+        type: integer
+    LevelMax:
+      name: level_max
+      in: query
+      description: Inclusive upper level bound
+      schema:
+        type: integer
+    ApplicableTo:
+      name: applicable_to
+      in: query
+      description: |
+        A creature's edition (legacy or remastered). Lists entries of that
+        edition or none, plus other-edition entries with no same-edition
+        counterpart, so paired content never lists twice.
+      schema:
+        type: string
+        enum: [legacy, remastered]
 
   responses:
     ItemApplyResult:
