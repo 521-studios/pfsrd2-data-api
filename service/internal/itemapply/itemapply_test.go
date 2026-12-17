@@ -289,3 +289,58 @@ func TestAppendRune_RecordsGradeLevelPriceForm(t *testing.T) {
 		t.Error("a grade that matches no variant must error")
 	}
 }
+
+func TestAppendRune_RaisesLevelAndAddsPrice(t *testing.T) {
+	gpPrice := func(v float64) map[string]any { return map[string]any{"currency": "gp", "value": v} }
+	potency := map[string]any{"name": "Weapon Potency", "stat_block": map[string]any{"variants": []any{
+		map[string]any{"level": float64(2), "name": "Weapon Potency (+1)", "price": gpPrice(35)}}}}
+	flaming := map[string]any{"name": "Flaming", "stat_block": map[string]any{"variants": []any{
+		map[string]any{"level": float64(8), "name": "Flaming", "price": gpPrice(500)}}}}
+	item := map[string]any{"stat_block": map[string]any{
+		"level": float64(0),
+		"price": map[string]any{"type": "stat_block_section", "subtype": "price", "currency": "gp", "value": float64(1), "text": "1 gp"},
+	}}
+	for _, r := range []map[string]any{potency, flaming} {
+		if err := AppendRune(item, r, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sb := item["stat_block"].(map[string]any)
+	if sb["level"] != float64(8) {
+		t.Errorf("level = %v, want 8 (highest rune)", sb["level"])
+	}
+	p := sb["price"].(map[string]any)
+	if p["value"] != float64(536) || p["text"] != "536 gp" || p["currency"] != "gp" || p["subtype"] != "price" {
+		t.Errorf("price = %v, want 1 + 35 + 500 = 536 gp", p)
+	}
+	// A lower-level rune never lowers the level.
+	if err := AppendRune(item, potency, 0); err != nil {
+		t.Fatal(err)
+	}
+	if sb["level"] != float64(8) {
+		t.Errorf("level dropped to %v", sb["level"])
+	}
+}
+
+func TestAddPrice_CurrenciesAndFormat(t *testing.T) {
+	sb := map[string]any{"price": map[string]any{"currency": "sp", "value": float64(5)}} // 5 sp
+	addPrice(sb, map[string]any{"currency": "gp", "value": float64(1500)})
+	if p := sb["price"].(map[string]any); p["value"] != 1500.5 || p["text"] != "1,500.5 gp" {
+		t.Errorf("5 sp + 1500 gp = %v", p)
+	}
+	none := map[string]any{} // unpriced item takes the rune's price
+	addPrice(none, map[string]any{"currency": "gp", "value": float64(65)})
+	if none["price"].(map[string]any)["text"] != "65 gp" {
+		t.Errorf("unpriced item: %v", none["price"])
+	}
+	keep := map[string]any{"price": map[string]any{"currency": "gp", "value": float64(1)}}
+	addPrice(keep, nil) // unpriced rune changes nothing
+	if keep["price"].(map[string]any)["value"] != float64(1) {
+		t.Errorf("unpriced rune changed price: %v", keep["price"])
+	}
+	for gp, want := range map[float64]string{0.07: "0.07 gp", 1234567: "1,234,567 gp", 100: "100 gp"} {
+		if got := formatGp(gp); got != want {
+			t.Errorf("formatGp(%v) = %q, want %q", gp, got, want)
+		}
+	}
+}

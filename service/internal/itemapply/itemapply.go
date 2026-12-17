@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/521studios/pfsrd2-data-api/internal/eligibility"
@@ -164,9 +165,80 @@ func AppendRune(itemDoc, runeDoc map[string]any, grade int) error {
 	if err != nil {
 		return err
 	}
+	rec := runeRecord(runeDoc, rsb, v)
 	runes, _ := sb["runes"].([]any)
-	sb["runes"] = append(runes, runeRecord(runeDoc, rsb, v))
+	sb["runes"] = append(runes, rec)
+	raiseLevel(sb, rec["level"])
+	addPrice(sb, rec["price"])
 	return nil
+}
+
+// raiseLevel sets the item's level to the rune's when higher: an item is the
+// level of its highest-level rune (7r9w).
+func raiseLevel(sb map[string]any, runeLevel any) {
+	rl, ok := runeLevel.(float64)
+	if !ok {
+		return
+	}
+	if il, ok := sb["level"].(float64); !ok || rl > il {
+		sb["level"] = rl
+	}
+}
+
+// coinCp is copper per coin, for summing prices across currencies.
+var coinCp = map[string]float64{"pp": 1000, "gp": 100, "sp": 10, "cp": 1}
+
+// priceCp reads a {currency, value} price section as copper; ok=false when absent
+// or unreadable.
+func priceCp(p any) (float64, bool) {
+	pm, _ := p.(map[string]any)
+	val, ok := pm["value"].(float64)
+	cur, _ := pm["currency"].(string)
+	per, known := coinCp[cur]
+	if !ok || !known {
+		return 0, false
+	}
+	return val * per, true
+}
+
+// addPrice adds the rune's price to the item's (7r9w). The result is stated in gp,
+// with text like the display's formatGp ("1,501 gp"). An unpriced rune changes
+// nothing; an unpriced item takes the rune's price.
+// ponytail: plain sum. Upgrading a fundamental rune (+1 → +2 potency) should cost
+// the difference, not the full +2 price; handle when upgrades replace runes.
+func addPrice(sb map[string]any, runePrice any) {
+	add, ok := priceCp(runePrice)
+	if !ok {
+		return
+	}
+	base, _ := priceCp(sb["price"])
+	gp := (base + add) / 100
+	price, _ := sb["price"].(map[string]any)
+	out := map[string]any{"type": "stat_block_section", "subtype": "price"}
+	for k, v := range price { // keep any other fields the section carries
+		out[k] = v
+	}
+	out["currency"], out["value"], out["text"] = "gp", gp, formatGp(gp)
+	sb["price"] = out
+}
+
+// formatGp renders gp with thousands separators and up to 2 decimals: 1501 →
+// "1,501 gp", 1.5 → "1.5 gp".
+func formatGp(gp float64) string {
+	whole := int64(gp)
+	frac := strings.TrimRight(strings.TrimPrefix(strconv.FormatFloat(gp-float64(whole), 'f', 2, 64), "0"), "0")
+	if frac == "." {
+		frac = ""
+	}
+	digits := strconv.FormatInt(whole, 10)
+	var b strings.Builder
+	for i, c := range digits {
+		if i > 0 && (len(digits)-i)%3 == 0 {
+			b.WriteByte(',')
+		}
+		b.WriteRune(c)
+	}
+	return b.String() + frac + " gp"
 }
 
 // runeRecord is the {name, level, price, form} entry for the chosen variant v; a

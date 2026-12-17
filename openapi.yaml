@@ -1050,7 +1050,9 @@ components:
                   The full modified item document. Every applied rune, property
                   runes included (their mechanics are prose, so they change no
                   other field), is appended to `stat_block.runes` as
-                  `{name, level, price, form}`.
+                  `{name, level, price, form}`, and raises the item's
+                  `stat_block.level` to the rune's when higher and adds the rune's
+                  price to `stat_block.price` (restated in gp).
                 type: object
               applied:
                 description: Label of the applied effect (variant name for runes)
