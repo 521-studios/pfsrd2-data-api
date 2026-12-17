@@ -842,22 +842,38 @@ func ftsPrefixQuery(q string) string {
 func buildWordMatchConds(words []string, hasTrailingSpace bool) (conds []string, args []any) {
 	for i, word := range words {
 		isComplete := i < len(words)-1 || hasTrailingSpace
-
-		if len(word) >= 3 {
-			conds = append(conds,
-				"e.id IN (SELECT rowid FROM entries_trigram WHERE name MATCH ?)")
-			args = append(args, ftsString(word))
+		wc, wa := wordMatchConds(word, isComplete)
+		if isRuneWord(word) {
+			// The book prints "Pacifying Rune"; AoN and pfsrd2 name it "Pacifying".
+			// "rune" matches the name as usual, or any item in the Runes category.
+			wc = []string{"((" + strings.Join(wc, " AND ") + ") OR json_extract(e.attrs,'$.item_category') = 'Runes')"}
 		}
+		conds, args = append(conds, wc...), append(args, wa...)
+	}
+	return conds, args
+}
 
-		if isComplete {
-			lowerWord := strings.ToLower(word)
-			conds = append(conds,
-				"(LOWER(e.name) LIKE ? OR LOWER(e.name) LIKE ? OR LOWER(e.name) LIKE ? OR LOWER(e.name) = ?)")
-			args = append(args, lowerWord+" %", "% "+lowerWord+" %", "% "+lowerWord, lowerWord)
-		} else if len(word) < 3 {
-			conds = append(conds, "LOWER(e.name) LIKE ?")
-			args = append(args, "%"+strings.ToLower(word)+"%")
-		}
+func isRuneWord(w string) bool {
+	w = strings.ToLower(w)
+	return w == "rune" || w == "runes"
+}
+
+// wordMatchConds is one word's share of buildWordMatchConds.
+func wordMatchConds(word string, isComplete bool) (conds []string, args []any) {
+	if len(word) >= 3 {
+		conds = append(conds,
+			"e.id IN (SELECT rowid FROM entries_trigram WHERE name MATCH ?)")
+		args = append(args, ftsString(word))
+	}
+
+	if isComplete {
+		lowerWord := strings.ToLower(word)
+		conds = append(conds,
+			"(LOWER(e.name) LIKE ? OR LOWER(e.name) LIKE ? OR LOWER(e.name) LIKE ? OR LOWER(e.name) = ?)")
+		args = append(args, lowerWord+" %", "% "+lowerWord+" %", "% "+lowerWord, lowerWord)
+	} else if len(word) < 3 {
+		conds = append(conds, "LOWER(e.name) LIKE ?")
+		args = append(args, "%"+strings.ToLower(word)+"%")
 	}
 	return conds, args
 }
