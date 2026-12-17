@@ -127,6 +127,17 @@ func variantAtLevel(variants []any, level int) map[string]any {
 	return nil
 }
 
+// EnsureRunes creates an empty stat_block.runes on the item, so a before/after
+// diff of AppendRune patches only the new entry (/stat_block/runes/-) rather than
+// adding the whole array, which would credit later runes to the first one.
+func EnsureRunes(itemDoc map[string]any) {
+	if sb, ok := itemDoc["stat_block"].(map[string]any); ok {
+		if _, has := sb["runes"]; !has {
+			sb["runes"] = []any{}
+		}
+	}
+}
+
 // AppendRune records an applied rune on the item, in stat_block.runes (created if
 // absent): {name, level, price, form}. Every rune is recorded, so the card can list
 // what was etched even when the rune changes no numbers (property runes).

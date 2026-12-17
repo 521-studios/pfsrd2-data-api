@@ -588,6 +588,7 @@ func (h *handler) applyRune(w http.ResponseWriter, r *http.Request, itemDoc map[
 		}
 		item, patches = resp.Creature, resp.PatchDoc.AppliedPatches
 	}
+	itemapply.EnsureRunes(item)
 	before, _ := json.Marshal(item)
 	if err := itemapply.AppendRune(item, runeDoc, grade); err != nil {
 		internalError(w, r, "handler", err)

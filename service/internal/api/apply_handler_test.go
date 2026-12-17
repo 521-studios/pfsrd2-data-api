@@ -309,7 +309,9 @@ func TestApplyPropertyRune_RecordsInsteadOf422(t *testing.T) {
 		t.Fatalf("stat_block.runes = %v", runes)
 	}
 	// The record is a patch group, so the card can highlight it.
-	if len(got.Patches) != 1 || !strings.Contains(w.Body.String(), `"/stat_block/runes"`) {
+	// The record is its own patch on the new entry only (not the whole array), so
+	// a later rune isn't credited to the first in the card's highlight tooltip.
+	if len(got.Patches) != 1 || !strings.Contains(w.Body.String(), `"path":"/stat_block/runes/-"`) {
 		t.Fatalf("patches = %v", got.Patches)
 	}
 }
