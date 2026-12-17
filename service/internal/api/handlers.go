@@ -1150,6 +1150,7 @@ type resolvedCreatureResponse struct {
 	Level       any                `json:"level"`
 	MaxHealth   any                `json:"max_health"`
 	Size        string             `json:"size,omitempty"`
+	Edition     string             `json:"edition,omitempty"`
 	Templates   []resolvedTemplate `json:"templates"`
 }
 
@@ -1193,6 +1194,9 @@ func (h *handler) resolvedCreature(w http.ResponseWriter, r *http.Request) {
 	}
 	resp := summarizeCreature(creature, entry.Name)
 	resp.GameID, resp.Version, resp.Templates = entry.GameID, schemaVersionOfKey(key), applied
+	if entry.Edition != nil {
+		resp.Edition = *entry.Edition
+	}
 	names := make([]string, 0, len(applied)+1)
 	for _, t := range applied {
 		names = append(names, t.Name)

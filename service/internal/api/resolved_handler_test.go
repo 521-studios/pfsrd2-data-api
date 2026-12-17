@@ -47,7 +47,7 @@ func TestResolvedCreature(t *testing.T) {
 	// Pristine ref: no templates.
 	code, resp := getResolved(t, r, "/api/pfsrd2/creatures/Monsters:100/resolved?version=1.3")
 	if code != http.StatusOK || resp.Name != "Test Creature" || resp.DisplayName != "Test Creature" ||
-		resp.Level != float64(5) || resp.MaxHealth != float64(50) || len(resp.Templates) != 0 || resp.Version != "1.3" || resp.Size != "Large" {
+		resp.Level != float64(5) || resp.MaxHealth != float64(50) || len(resp.Templates) != 0 || resp.Version != "1.3" || resp.Size != "Large" || resp.Edition != "remastered" {
 		t.Errorf("pristine: %d %+v", code, resp)
 	}
 
