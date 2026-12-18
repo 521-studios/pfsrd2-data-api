@@ -370,6 +370,71 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
 
+  /entries/by-aonid/{gameObj}/{aonid}:
+    get:
+      operationId: getEntriesByAonID
+      summary: Resolve an AoN reference (a stat-block link's game-obj + aonid) to its entry
+      description: |
+        For links that carry no game_id. One match answers exactly like
+        /entries/{gameID}. When several entries share the id (a reprinted
+        trait, a source and its remaster) the body is {"matches": [...]},
+        one {entry, versions} per match. Fetch content with
+        /entries/{game_id}/full?version=.
+      parameters:
+        - name: gameObj
+          in: path
+          required: true
+          description: AoN game-obj as links carry it (Monsters, Spells, Conditions, Skills, Traits, ...)
+          schema:
+            type: string
+        - name: aonid
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: The entry with its version list, or every match when several share the id
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - type: object
+                    required: [entry, versions]
+                    properties:
+                      entry:
+                        $ref: "#/components/schemas/Entry"
+                      versions:
+                        type: array
+                        items:
+                          $ref: "#/components/schemas/EntryVersion"
+                  - type: object
+                    required: [matches]
+                    properties:
+                      matches:
+                        type: array
+                        items:
+                          type: object
+                          required: [entry, versions]
+                          properties:
+                            entry:
+                              $ref: "#/components/schemas/Entry"
+                            versions:
+                              type: array
+                              items:
+                                $ref: "#/components/schemas/EntryVersion"
+        "400":
+          description: aonid is not an integer
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+        "404":
+          $ref: "#/components/responses/NotFound"
+
   /entries/{gameID}/full:
     get:
       operationId: getEntryFull

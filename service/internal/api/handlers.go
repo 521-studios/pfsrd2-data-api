@@ -98,6 +98,7 @@ func NewRouter(cfg Config) *chi.Mux {
 		r.Get("/types", h.types)
 		r.Get("/sources", h.sources)
 		r.Get("/skills", h.skills)
+		r.Get("/entries/by-aonid/{gameObj}/{aonid}", h.getEntriesByAonID)
 		r.Get("/entries/{gameID}", h.getEntry)
 		r.Get("/entries/{gameID}/full", h.getEntryFull)
 		r.Get("/entries/{gameID}/eligible", h.getEntryEligible)
@@ -417,6 +418,47 @@ func (h *handler) getEntry(w http.ResponseWriter, r *http.Request) {
 		"entry":    entry,
 		"versions": versions,
 	})
+}
+
+// ---------------------------------------------------------------------------
+// GET /entries/by-aonid/{gameObj}/{aonid} — resolve a stat-block link
+// ({game-obj, aonid}) that carries no game_id. One match answers like
+// /entries/{gameID}; several answer {"matches": [{entry, versions}, ...]}.
+// ---------------------------------------------------------------------------
+
+func (h *handler) getEntriesByAonID(w http.ResponseWriter, r *http.Request) {
+	typ, ok := db.GameObjTypes[urlParam(r, "gameObj")]
+	if !ok {
+		jsonError(w, "unknown or unindexed game-obj", http.StatusNotFound)
+		return
+	}
+	aonid, err := strconv.ParseInt(urlParam(r, "aonid"), 10, 64)
+	if err != nil {
+		jsonError(w, "aonid must be an integer", http.StatusBadRequest)
+		return
+	}
+	entries, err := db.GetByAonID(r.Context(), db.Global(), typ, aonid)
+	if err != nil {
+		internalError(w, r, "handler", err)
+		return
+	}
+	if len(entries) == 0 {
+		jsonError(w, "not found", http.StatusNotFound)
+		return
+	}
+	matches := make([]map[string]any, len(entries))
+	for i := range entries {
+		versions, err := db.GetVersions(r.Context(), db.Global(), entries[i].GameID)
+		if err != nil {
+			slog.WarnContext(r.Context(), "failed to fetch entry versions", "game_id", entries[i].GameID, "err", err)
+		}
+		matches[i] = map[string]any{"entry": &entries[i], "versions": versions}
+	}
+	if len(matches) == 1 {
+		jsonOK(w, matches[0])
+		return
+	}
+	jsonOK(w, map[string]any{"matches": matches})
 }
 
 // ---------------------------------------------------------------------------
