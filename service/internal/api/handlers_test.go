@@ -1078,6 +1078,12 @@ func TestAfflictionParam_RejectsBadValues(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &rows); err != nil || len(rows) != 1 || rows[0].GameID != "Monsters:100" {
 		t.Errorf("browse: want only Monsters:100, got %d %s", w.Code, w.Body.String())
 	}
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest("GET", "/api/pfsrd2/search?affliction=1", nil))
+	var res db.SearchResult
+	if err := json.Unmarshal(w.Body.Bytes(), &res); err != nil || res.Total != 1 || res.Results[0].GameID != "Monsters:100" {
+		t.Errorf("/search: want only Monsters:100, got %d %s", w.Code, w.Body.String())
+	}
 }
 
 func TestSearchHandler_NoQuery(t *testing.T) {
