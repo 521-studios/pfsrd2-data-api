@@ -909,6 +909,10 @@ func TestAfflictionFilter_KeepsOnlyAfflictions(t *testing.T) {
 		'$.save_dc', 17, '$.save_type', 'Fort') WHERE game_id = 'Monsters:400'`); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := db.Exec(`UPDATE entries SET attrs = json_set(attrs, '$.save_dc', 15, '$.save_type', 'Will')
+		WHERE game_id = 'Monsters:404'`); err != nil {
+		t.Fatal(err)
+	}
 	res, err := Search(context.Background(), db, SearchParams{Affliction: true, Limit: 100})
 	if err != nil || res.Total != 1 || res.Results[0].GameID != "Monsters:400" {
 		t.Fatalf("Search: want only Monsters:400, got total %d (err %v)", res.Total, err)
@@ -923,6 +927,9 @@ func TestAfflictionFilter_KeepsOnlyAfflictions(t *testing.T) {
 	rows, err = SuggestUnified(context.Background(), db, UnifiedSuggestParams{Q: "orc brute", Affliction: true})
 	if err != nil || len(rows) != 1 || rows[0].GameID != "Monsters:400" {
 		t.Fatalf("SuggestUnified q: want Monsters:400 only, got %+v (err %v)", rows, err)
+	}
+	if alt := rows[0].Alternate; alt == nil || alt.SaveDC == nil || *alt.SaveDC != 15 || deref(alt.SaveType) != "Will" {
+		t.Errorf("alternate save: %+v", alt)
 	}
 }
 

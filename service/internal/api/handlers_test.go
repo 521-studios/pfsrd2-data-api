@@ -1066,6 +1066,18 @@ func TestAfflictionParam_RejectsBadValues(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Errorf("affliction=1: want 200, got %d", w.Code)
 	}
+
+	// With no q, affliction=true alone is a filter-only browse of afflictions.
+	if _, err := db.Global().Exec(`UPDATE entries SET attrs = json_set(attrs, '$.affliction_type', 'curse')
+		WHERE game_id = 'Monsters:100'`); err != nil {
+		t.Fatal(err)
+	}
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest("GET", "/api/pfsrd2/search/suggest/unified?affliction=true", nil))
+	var rows []db.UnifiedSuggestion
+	if err := json.Unmarshal(w.Body.Bytes(), &rows); err != nil || len(rows) != 1 || rows[0].GameID != "Monsters:100" {
+		t.Errorf("browse: want only Monsters:100, got %d %s", w.Code, w.Body.String())
+	}
 }
 
 func TestSearchHandler_NoQuery(t *testing.T) {
