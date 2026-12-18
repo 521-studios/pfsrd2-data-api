@@ -577,7 +577,7 @@ func TestSuggestUnified_CarriesPriceBulkTraits(t *testing.T) {
 	db := testDB(t)
 	for id, attrs := range map[string]string{
 		"Monsters:400": `{"price":"15 gp","price_cp":1500,"bulk":"1","traits":["Versatile P"]}`,
-		"Monsters:404": `{"bulk":"L","traits":[],"price_min":"340 gp","price_min_cp":34000,"price_max":"2,500 gp","price_max_cp":250000}`,
+		"Monsters:404": `{"bulk":"L","traits":[],"price_min":"340 gp","price_min_cp":34000,"price_max":"2,500 gp","price_max_cp":250000,"level_min":7,"level_max":13}`,
 	} {
 		if _, err := db.Exec(`UPDATE entries SET attrs = ? WHERE game_id = ?`, attrs, id); err != nil {
 			t.Fatal(err)
@@ -600,7 +600,10 @@ func TestSuggestUnified_CarriesPriceBulkTraits(t *testing.T) {
 		deref(alt.PriceMax) != "2,500 gp" || alt.PriceMaxCp == nil || *alt.PriceMaxCp != 250000 {
 		t.Errorf("alternate range: min=%v/%v max=%v/%v", alt.PriceMin, alt.PriceMinCp, alt.PriceMax, alt.PriceMaxCp)
 	}
-	if r.PriceMin != nil || r.PriceMax != nil {
+	if alt.LevelMin == nil || *alt.LevelMin != 7 || alt.LevelMax == nil || *alt.LevelMax != 13 {
+		t.Errorf("alternate level range: min=%v max=%v", alt.LevelMin, alt.LevelMax)
+	}
+	if r.PriceMin != nil || r.PriceMax != nil || r.LevelMin != nil {
 		t.Errorf("primary has its own price, want no range: min=%v max=%v", r.PriceMin, r.PriceMax)
 	}
 }

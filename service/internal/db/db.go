@@ -975,6 +975,8 @@ type UnifiedSuggestion struct {
 	PriceMinCp *int               `json:"price_min_cp,omitempty"`
 	PriceMax   *string            `json:"price_max,omitempty"`
 	PriceMaxCp *int               `json:"price_max_cp,omitempty"`
+	LevelMin   *int               `json:"level_min,omitempty"`
+	LevelMax   *int               `json:"level_max,omitempty"`
 	Alternate  *UnifiedSuggestion `json:"alternate,omitempty"`
 	// MatchedVariant is set when the query matched one of the item's variants
 	// ("Healing Potion (Lesser)") rather than its own name.
@@ -1047,11 +1049,13 @@ func SuggestUnified(ctx context.Context, db *sql.DB, p UnifiedSuggestParams) ([]
 		       json_extract(e.attrs,'$.bulk'), json_extract(e.attrs,'$.traits'),
 		       json_extract(e.attrs,'$.price_min'), json_extract(e.attrs,'$.price_min_cp'),
 		       json_extract(e.attrs,'$.price_max'), json_extract(e.attrs,'$.price_max_cp'),
+		       json_extract(e.attrs,'$.level_min'), json_extract(e.attrs,'$.level_max'),
 		       a2.game_id, a2.name, a2.type, a2.level, a2.edition, a2.image_s3_key,
 		       json_extract(a2.attrs,'$.price'), json_extract(a2.attrs,'$.price_cp'),
 		       json_extract(a2.attrs,'$.bulk'), json_extract(a2.attrs,'$.traits'),
 		       json_extract(a2.attrs,'$.price_min'), json_extract(a2.attrs,'$.price_min_cp'),
 		       json_extract(a2.attrs,'$.price_max'), json_extract(a2.attrs,'$.price_max_cp'),
+		       json_extract(a2.attrs,'$.level_min'), json_extract(a2.attrs,'$.level_max'),
 		       %s
 		FROM entries e
 		LEFT JOIN alternates alt ON alt.game_id = e.game_id
@@ -1133,10 +1137,10 @@ func scanUnifiedRows(rows *sql.Rows) ([]unifiedRawRow, error) {
 			&s.GameID, &s.Name, &s.Type, &s.Level, &s.Edition, &s.ImageS3Key,
 			&s.ItemCategory, &s.ItemSubcategory,
 			&s.Price, &s.PriceCp, &s.Bulk, &traits,
-			&s.PriceMin, &s.PriceMinCp, &s.PriceMax, &s.PriceMaxCp,
+			&s.PriceMin, &s.PriceMinCp, &s.PriceMax, &s.PriceMaxCp, &s.LevelMin, &s.LevelMax,
 			&altGameID, &altName, &altType, &alt.Level, &alt.Edition, &alt.ImageS3Key,
 			&alt.Price, &alt.PriceCp, &alt.Bulk, &altTraits,
-			&alt.PriceMin, &alt.PriceMinCp, &alt.PriceMax, &alt.PriceMaxCp,
+			&alt.PriceMin, &alt.PriceMinCp, &alt.PriceMax, &alt.PriceMaxCp, &alt.LevelMin, &alt.LevelMax,
 			&s.MatchedVariant,
 		); err != nil {
 			return nil, fmt.Errorf("scan unified suggestion: %w", err)
