@@ -19,6 +19,7 @@ const defaultWatchInterval = time.Hour
 // The check interval defaults to 1h but can be overridden via the
 // WATCHER_INTERVAL environment variable (Go duration string, e.g. "30m").
 func StartDBWatcher(ctx context.Context, cfg Config) {
+	cfg.useDir()
 	interval := watchInterval()
 	log.Printf("[watcher] starting DB watcher (interval=%s)", interval)
 	ticker := time.NewTicker(interval)
@@ -32,10 +33,12 @@ func StartDBWatcher(ctx context.Context, cfg Config) {
 				return
 			case <-ticker.C:
 				checkAndRefresh(ctx, cfg, &status)
+				publish(status)
 			case reply := <-forceRequests:
-				reply <- forceRefresh(ctx, cfg, &status)
+				err := forceRefresh(ctx, cfg, &status)
+				publish(status) // before replying, so a caller's next Status() sees the refresh
+				reply <- err
 			}
-			publish(status)
 		}
 	}()
 }

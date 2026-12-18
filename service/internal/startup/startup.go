@@ -26,6 +26,15 @@ type Config struct {
 	ImageDomain   string
 	WatchInterval string // e.g. "1h"
 	S3Client      objectStore
+	Dir           string // where the DB and ETag files live; empty keeps /tmp
+}
+
+// useDir points the DB and ETag files at cfg.Dir when it is set. Only the
+// startup owner calls it, before any download.
+func (c Config) useDir() {
+	if c.Dir != "" {
+		dbPath, etagPath = filepath.Join(c.Dir, "pfsrd2.db"), filepath.Join(c.Dir, ".db_etag")
+	}
 }
 
 // objectStore is the subset of *s3.Client startup uses; tests supply a fake.
@@ -54,6 +63,7 @@ func publish(s DBStatus) { published.Store(&s) }
 // InitDB performs a cold-start DB download if the ETag has changed and sets
 // db.Global. It must return before StartDBWatcher is called.
 func InitDB(ctx context.Context, cfg Config) error {
+	cfg.useDir()
 	var status DBStatus
 	defer func() { publish(status) }()
 
