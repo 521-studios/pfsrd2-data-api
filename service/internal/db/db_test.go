@@ -577,7 +577,7 @@ func TestSuggestUnified_CarriesPriceBulkTraits(t *testing.T) {
 	db := testDB(t)
 	for id, attrs := range map[string]string{
 		"Monsters:400": `{"price":"15 gp","price_cp":1500,"bulk":"1","traits":["Versatile P"]}`,
-		"Monsters:404": `{"price":"2 sp","price_cp":20,"bulk":"L","traits":[]}`,
+		"Monsters:404": `{"bulk":"L","traits":[],"price_min":"340 gp","price_min_cp":34000,"price_max":"2,500 gp","price_max_cp":250000}`,
 	} {
 		if _, err := db.Exec(`UPDATE entries SET attrs = ? WHERE game_id = ?`, attrs, id); err != nil {
 			t.Fatal(err)
@@ -592,9 +592,16 @@ func TestSuggestUnified_CarriesPriceBulkTraits(t *testing.T) {
 		string(r.Traits) != `["Versatile P"]` {
 		t.Errorf("primary: price=%v price_cp=%v bulk=%v traits=%s", r.Price, r.PriceCp, r.Bulk, r.Traits)
 	}
-	if deref(alt.Price) != "2 sp" || alt.PriceCp == nil || *alt.PriceCp != 20 || deref(alt.Bulk) != "L" ||
-		string(alt.Traits) != `[]` {
+	if alt.Price != nil || alt.PriceCp != nil || deref(alt.Bulk) != "L" || string(alt.Traits) != `[]` {
 		t.Errorf("alternate: price=%v price_cp=%v bulk=%v traits=%s", alt.Price, alt.PriceCp, alt.Bulk, alt.Traits)
+	}
+	// zy2l: an item priced only per variant carries the range instead.
+	if deref(alt.PriceMin) != "340 gp" || alt.PriceMinCp == nil || *alt.PriceMinCp != 34000 ||
+		deref(alt.PriceMax) != "2,500 gp" || alt.PriceMaxCp == nil || *alt.PriceMaxCp != 250000 {
+		t.Errorf("alternate range: min=%v/%v max=%v/%v", alt.PriceMin, alt.PriceMinCp, alt.PriceMax, alt.PriceMaxCp)
+	}
+	if r.PriceMin != nil || r.PriceMax != nil {
+		t.Errorf("primary has its own price, want no range: min=%v max=%v", r.PriceMin, r.PriceMax)
 	}
 }
 
