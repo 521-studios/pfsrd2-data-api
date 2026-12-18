@@ -28,6 +28,7 @@ func testDB(t *testing.T) *sql.DB {
 			id                     INTEGER PRIMARY KEY,
 			game_id                TEXT UNIQUE NOT NULL,
 			aonid                  INTEGER,
+			game_obj               TEXT,
 			type                   TEXT NOT NULL,
 			name                   TEXT NOT NULL,
 			current_schema_version TEXT NOT NULL,

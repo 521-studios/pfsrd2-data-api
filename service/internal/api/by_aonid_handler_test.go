@@ -9,16 +9,16 @@ import (
 )
 
 // Stat-block links carry {game-obj, aonid}, often without a game_id; this
-// route resolves them. aonids are per game-obj, so the type must scope it.
+// route resolves them. aonids are per game-obj, so the game-obj must scope it.
 func TestGetEntriesByAonID(t *testing.T) {
 	setupTestDB(t)
 	r := newTestRouter()
 	if _, err := db.Global().Exec(`
-		INSERT INTO entries(game_id, aonid, type, name, current_schema_version, base_path, s3_key) VALUES
-			('frightened', 42, 'conditions', 'Frightened', '1.0', 'c', 'json/conditions/1.0/c.json'),
-			('fireball',   42, 'spells',     'Fireball',   '1.0', 's', 'json/spells/1.0/s.json'),
-			('rep-b',     374, 'traits',     'Repeating',  '1.0', 't', 'json/traits/1.0/b.json'),
-			('rep-a',     374, 'traits',     'Repeating',  '1.0', 't', 'json/traits/1.0/a.json');
+		INSERT INTO entries(game_id, aonid, game_obj, type, name, current_schema_version, base_path, s3_key) VALUES
+			('frightened', 42, 'Conditions', 'conditions', 'Frightened', '1.0', 'c', 'json/conditions/1.0/c.json'),
+			('fireball',   42, 'Spells',     'spells',     'Fireball',   '1.0', 's', 'json/spells/1.0/s.json'),
+			('rep-b',     374, 'Traits',     'traits',     'Repeating',  '1.0', 't', 'json/traits/1.0/b.json'),
+			('rep-a',     374, 'Traits',     'traits',     'Repeating',  '1.0', 't', 'json/traits/1.0/a.json');
 		INSERT INTO entry_versions(game_id, schema_version, s3_key) VALUES
 			('fireball', '1.0', 'json/spells/1.0/s.json')`); err != nil {
 		t.Fatalf("seed: %v", err)
