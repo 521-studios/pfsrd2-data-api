@@ -1035,6 +1035,12 @@ components:
         price_max_cp:
           type: integer
           description: price_max in copper
+        level_min:
+          type: integer
+          description: With the price range, the lowest variant level (Retrieval Belt 7); omitted otherwise
+        level_max:
+          type: integer
+          description: The highest variant level (Retrieval Belt 13)
         bulk:
           type: string
           description: Bulk ("L", "1", "—"); omitted when the entry has none
