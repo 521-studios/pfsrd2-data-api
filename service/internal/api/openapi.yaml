@@ -1017,6 +1017,20 @@ components:
         item_subcategory:
           type: string
           description: Items only; omitted for other types
+        price:
+          type: string
+          description: Display price ("20 gp"); omitted when the entry has none
+        price_cp:
+          type: integer
+          description: Price in copper; omitted when unpriced
+        bulk:
+          type: string
+          description: Bulk ("L", "1", "—"); omitted when the entry has none
+        traits:
+          type: array
+          items:
+            type: string
+          description: Omitted when the entry has none
         alternate:
           description: Cross-edition counterpart (omitted when none exists)
           $ref: "#/components/schemas/UnifiedSuggestion"

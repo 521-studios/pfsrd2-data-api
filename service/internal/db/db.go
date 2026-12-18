@@ -965,6 +965,10 @@ type UnifiedSuggestion struct {
 	ImageS3Key      *string            `json:"image_s3_key,omitempty"`
 	ItemCategory    *string            `json:"item_category,omitempty"`    // items only; null for creatures
 	ItemSubcategory *string            `json:"item_subcategory,omitempty"` // as first-class as traits, per-row
+	Price           *string            `json:"price,omitempty"`            // display string ("20 gp")
+	PriceCp         *int               `json:"price_cp,omitempty"`         // copper; null when unpriced
+	Bulk            *string            `json:"bulk,omitempty"`
+	Traits          json.RawMessage    `json:"traits,omitempty"`
 	Alternate       *UnifiedSuggestion `json:"alternate,omitempty"`
 	// MatchedVariant is set when the query matched one of the item's variants
 	// ("Healing Potion (Lesser)") rather than its own name.
@@ -1033,7 +1037,11 @@ func SuggestUnified(ctx context.Context, db *sql.DB, p UnifiedSuggestParams) ([]
 	query := fmt.Sprintf(`
 		SELECT e.game_id, e.name, e.type, e.level, e.edition, e.image_s3_key,
 		       json_extract(e.attrs,'$.item_category'), json_extract(e.attrs,'$.item_subcategory'),
+		       json_extract(e.attrs,'$.price'), json_extract(e.attrs,'$.price_cp'),
+		       json_extract(e.attrs,'$.bulk'), json_extract(e.attrs,'$.traits'),
 		       a2.game_id, a2.name, a2.type, a2.level, a2.edition, a2.image_s3_key,
+		       json_extract(a2.attrs,'$.price'), json_extract(a2.attrs,'$.price_cp'),
+		       json_extract(a2.attrs,'$.bulk'), json_extract(a2.attrs,'$.traits'),
 		       %s
 		FROM entries e
 		LEFT JOIN alternates alt ON alt.game_id = e.game_id
@@ -1107,28 +1115,27 @@ func scanUnifiedRows(rows *sql.Rows) ([]unifiedRawRow, error) {
 	var rawRows []unifiedRawRow
 	for rows.Next() {
 		var s UnifiedSuggestion
-		var altGameID, altName, altType, altEdition, altImage *string
-		var altLevel *int
+		var alt UnifiedSuggestion
+		var altGameID, altName, altType *string
+		var traits, altTraits []byte
 
 		if err := rows.Scan(
 			&s.GameID, &s.Name, &s.Type, &s.Level, &s.Edition, &s.ImageS3Key,
 			&s.ItemCategory, &s.ItemSubcategory,
-			&altGameID, &altName, &altType, &altLevel, &altEdition, &altImage,
+			&s.Price, &s.PriceCp, &s.Bulk, &traits,
+			&altGameID, &altName, &altType, &alt.Level, &alt.Edition, &alt.ImageS3Key,
+			&alt.Price, &alt.PriceCp, &alt.Bulk, &altTraits,
 			&s.MatchedVariant,
 		); err != nil {
 			return nil, fmt.Errorf("scan unified suggestion: %w", err)
 		}
 
+		s.Traits = traits
 		r := unifiedRawRow{primary: s}
 		if altGameID != nil {
-			r.alternate = &UnifiedSuggestion{
-				GameID:     *altGameID,
-				Name:       deref(altName),
-				Type:       deref(altType),
-				Level:      altLevel,
-				Edition:    altEdition,
-				ImageS3Key: altImage,
-			}
+			alt.GameID, alt.Name, alt.Type = *altGameID, deref(altName), deref(altType)
+			alt.Traits = altTraits
+			r.alternate = &alt
 		}
 		rawRows = append(rawRows, r)
 	}
