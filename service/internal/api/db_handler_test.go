@@ -42,13 +42,11 @@ func serveDB(t *testing.T, method, path string) *httptest.ResponseRecorder {
 // could take a request with the first one's store.
 func TestDBRefreshAndStatus(t *testing.T) {
 	dir := t.TempDir()
-	startup.UseDir(dir)
-	t.Cleanup(func() { startup.UseDir("/tmp") })
-
 	store := &switchStore{}
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	startup.StartDBWatcher(ctx, startup.Config{S3Client: store})
+	// Dir keeps the download off /tmp/pfsrd2.db.
+	startup.StartDBWatcher(ctx, startup.Config{S3Client: store, Dir: dir})
 
 	t.Run("refresh fails with 500", func(t *testing.T) {
 		store.err = errors.New("s3 unreachable")

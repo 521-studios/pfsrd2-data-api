@@ -19,6 +19,7 @@ const defaultWatchInterval = time.Hour
 // The check interval defaults to 1h but can be overridden via the
 // WATCHER_INTERVAL environment variable (Go duration string, e.g. "30m").
 func StartDBWatcher(ctx context.Context, cfg Config) {
+	cfg.useDir()
 	interval := watchInterval()
 	log.Printf("[watcher] starting DB watcher (interval=%s)", interval)
 	ticker := time.NewTicker(interval)
