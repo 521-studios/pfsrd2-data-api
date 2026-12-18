@@ -1023,6 +1023,18 @@ components:
         price_cp:
           type: integer
           description: Price in copper; omitted when unpriced
+        price_min:
+          type: string
+          description: Items priced only per variant (no price of their own) — the cheapest variant's price ("340 gp"); omitted otherwise
+        price_min_cp:
+          type: integer
+          description: price_min in copper
+        price_max:
+          type: string
+          description: The dearest variant's price ("2,500 gp"); equals price_min when one variant is priced
+        price_max_cp:
+          type: integer
+          description: price_max in copper
         bulk:
           type: string
           description: Bulk ("L", "1", "—"); omitted when the entry has none

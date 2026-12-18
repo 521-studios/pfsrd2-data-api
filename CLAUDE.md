@@ -46,7 +46,7 @@ All API lookups use game_id, not aonid (which is Archives of Nethys-specific).
 ```
 GET /search?q=dragon&type=monsters&type=npcs&level=5-10&traits=fire,dragon&category=Runes&subcategory=Property%20Runes&complexity=Complex&price_min=100&price_max=5000&sort=-price  (type repeatable = OR; price_* in copper, inclusive; unpriced excluded when a bound is set; sort=price|-price, unpriced last; bad values → 400)
 GET /search/suggest?q=dragon&type=monsters&traits=fire&category=Runes
-GET /search/suggest/unified?q=orc&type=monsters  (edition-aware, with alternates; also takes traits/category/subcategory/complexity + level_min/level_max; q may be empty when a filter is present → filter-only browse; item rows carry item_category/item_subcategory; rows and their alternate carry price/price_cp/bulk/traits when the entry has them)
+GET /search/suggest/unified?q=orc&type=monsters  (edition-aware, with alternates; also takes traits/category/subcategory/complexity + level_min/level_max; q may be empty when a filter is present → filter-only browse; item rows carry item_category/item_subcategory; rows and their alternate carry price/price_cp/bulk/traits when the entry has them, and price_min/price_max(+_cp) for items priced only per variant)
 GET /search/facets?type=equipment&type=armor     → {"categories": {"Runes": ["Property Runes", ...], ...}}
 GET /search/traits?q=fi&type=creatures&trait=undead  → co-occurring trait typeahead (narrowed by type + selected chips; items may also pass category/subcategory)
 GET /types
