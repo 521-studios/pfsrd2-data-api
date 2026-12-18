@@ -1051,6 +1051,23 @@ func TestSearchHandler_MultiType(t *testing.T) {
 	}
 }
 
+func TestAfflictionParam_RejectsBadValues(t *testing.T) {
+	setupTestDB(t)
+	r := newTestRouter()
+	for _, path := range []string{"/api/pfsrd2/search?affliction=yes", "/api/pfsrd2/search/suggest/unified?q=orc&affliction=0"} {
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest("GET", path, nil))
+		if w.Code != http.StatusBadRequest {
+			t.Errorf("%s: want 400, got %d", path, w.Code)
+		}
+	}
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest("GET", "/api/pfsrd2/search?affliction=1", nil))
+	if w.Code != http.StatusOK {
+		t.Errorf("affliction=1: want 200, got %d", w.Code)
+	}
+}
+
 func TestSearchHandler_NoQuery(t *testing.T) {
 	setupTestDB(t)
 	r := newTestRouter()

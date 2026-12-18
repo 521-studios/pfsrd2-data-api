@@ -54,6 +54,7 @@ paths:
         - $ref: "#/components/parameters/Category"
         - $ref: "#/components/parameters/Subcategory"
         - $ref: "#/components/parameters/Complexity"
+        - $ref: "#/components/parameters/Affliction"
         - $ref: "#/components/parameters/ApplicableTo"
         - name: limit
           in: query
@@ -196,6 +197,7 @@ paths:
         - $ref: "#/components/parameters/Category"
         - $ref: "#/components/parameters/Subcategory"
         - $ref: "#/components/parameters/Complexity"
+        - $ref: "#/components/parameters/Affliction"
         - $ref: "#/components/parameters/LevelMin"
         - $ref: "#/components/parameters/LevelMax"
         - name: limit
@@ -1041,6 +1043,12 @@ components:
         level_max:
           type: integer
           description: The highest variant level (Retrieval Belt 13)
+        save_dc:
+          type: integer
+          description: Afflictions (curses, diseases, poisons) — the save DC; omitted when unknown
+        save_type:
+          type: string
+          description: Afflictions — the save as indexed ("Fort" or "Will"); omitted when unknown
         bulk:
           type: string
           description: Bulk ("L", "1", "—"); omitted when the entry has none
@@ -1407,6 +1415,16 @@ components:
       description: Item subcategory (exact), e.g. Property Runes
       schema:
         type: string
+    Affliction:
+      name: affliction
+      in: query
+      description: >-
+        1 or true keeps only afflictions: every curse and disease, plus poisons
+        among the equipment. Combine with type=curses&type=diseases&type=equipment
+        for one ranked affliction search. Any other non-empty value is a 400.
+      schema:
+        type: string
+        enum: ["1", "true"]
     Complexity:
       name: complexity
       in: query
