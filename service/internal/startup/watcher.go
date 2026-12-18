@@ -32,10 +32,12 @@ func StartDBWatcher(ctx context.Context, cfg Config) {
 				return
 			case <-ticker.C:
 				checkAndRefresh(ctx, cfg, &status)
+				publish(status)
 			case reply := <-forceRequests:
-				reply <- forceRefresh(ctx, cfg, &status)
+				err := forceRefresh(ctx, cfg, &status)
+				publish(status) // before replying, so a caller's next Status() sees the refresh
+				reply <- err
 			}
-			publish(status)
 		}
 	}()
 }

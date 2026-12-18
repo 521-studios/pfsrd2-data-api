@@ -200,5 +200,11 @@ func forceRefresh(ctx context.Context, cfg Config, status *DBStatus) error {
 	return nil
 }
 
+// UseDir points the DB and ETag files at dir. For other packages' tests, so a
+// refresh never touches the real /tmp/pfsrd2.db.
+func UseDir(dir string) {
+	dbPath, etagPath = filepath.Join(dir, "pfsrd2.db"), filepath.Join(dir, ".db_etag")
+}
+
 // DBPath returns the local DB file path (for tests and local dev).
 func DBPath() string { return filepath.Clean(dbPath) }
