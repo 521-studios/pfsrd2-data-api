@@ -422,8 +422,6 @@ func (h *handler) getEntry(w http.ResponseWriter, r *http.Request) {
 
 // ---------------------------------------------------------------------------
 // GET /entries/by-aonid/{gameObj}/{aonid} — resolve a stat-block link
-// ({game-obj, aonid}) that carries no game_id. One match answers like
-// /entries/{gameID}; several answer {"matches": [{entry, versions}, ...]}.
 // ---------------------------------------------------------------------------
 
 func (h *handler) getEntriesByAonID(w http.ResponseWriter, r *http.Request) {

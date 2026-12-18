@@ -376,10 +376,9 @@ paths:
       summary: Resolve an AoN reference (a stat-block link's game-obj + aonid) to its entry
       description: |
         For links that carry no game_id. One match answers exactly like
-        /entries/{gameID}. When several entries share the id (a reprinted
-        trait, a source and its remaster) the body is {"matches": [...]},
-        one {entry, versions} per match. Fetch content with
-        /entries/{game_id}/full?version=.
+        /entries/{gameID}. When several entries share the id (e.g. a
+        reprinted trait) the body is {"matches": [...]}, one {entry, versions}
+        per match.
       parameters:
         - name: gameObj
           in: path
