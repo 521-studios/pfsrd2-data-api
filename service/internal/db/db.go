@@ -114,6 +114,7 @@ type SearchParams struct {
 	Category    string // item_category exact
 	Subcategory string // item_subcategory exact
 	Complexity  string // hazard complexity exact (Simple|Complex)
+	Affliction  bool   // only afflictions: curses, diseases and poisons (attrs.affliction_type)
 	PriceMinCp  *int   // inclusive price bounds in copper (attrs.price_cp)
 	PriceMaxCp  *int
 	SortByPrice string // "" (relevance/name), "asc" or "desc"; unpriced sort last
@@ -198,6 +199,16 @@ func addLevelRangeFilter(conds []string, args []any, levelMin, levelMax string) 
 	return conds, args
 }
 
+// addAfflictionFilter keeps only afflictions: every curse and disease, and the
+// poisons among the equipment (agle). Unlike a traits filter, it doesn't drop
+// curses and diseases, so one search ranks all three together.
+func addAfflictionFilter(conds []string, on bool) []string {
+	if !on {
+		return conds
+	}
+	return append(conds, "json_extract(e.attrs,'$.affliction_type') IS NOT NULL")
+}
+
 // addPriceRangeFilter appends inclusive copper bounds on attrs.price_cp (the
 // indexer's normalized price). An unpriced entry fails either comparison, so a
 // price filter excludes it. Entries are aliased `e`.
@@ -274,6 +285,7 @@ func Search(ctx context.Context, db *sql.DB, p SearchParams) (*SearchResult, err
 	}
 	// traits (AND, case-insensitive) + item_category/item_subcategory/complexity
 	conds, args = addAttrFilters(conds, args, p.Traits, p.Category, p.Subcategory, p.Complexity)
+	conds = addAfflictionFilter(conds, p.Affliction)
 	conds, args = addPriceRangeFilter(conds, args, p.PriceMinCp, p.PriceMaxCp)
 	if p.Level != "" {
 		if strings.Contains(p.Level, "-") {
@@ -977,6 +989,8 @@ type UnifiedSuggestion struct {
 	PriceMaxCp *int               `json:"price_max_cp,omitempty"`
 	LevelMin   *int               `json:"level_min,omitempty"`
 	LevelMax   *int               `json:"level_max,omitempty"`
+	SaveDC     *int               `json:"save_dc,omitempty"`
+	SaveType   *string            `json:"save_type,omitempty"`
 	Alternate  *UnifiedSuggestion `json:"alternate,omitempty"`
 	// MatchedVariant is set when the query matched one of the item's variants
 	// ("Healing Potion (Lesser)") rather than its own name.
@@ -992,6 +1006,7 @@ type UnifiedSuggestParams struct {
 	Category    string // item_category exact
 	Subcategory string // item_subcategory exact
 	Complexity  string // hazard complexity exact (Simple|Complex)
+	Affliction  bool   // only afflictions: curses, diseases and poisons
 	LevelMin    string // inclusive lower level bound
 	LevelMax    string // inclusive upper level bound
 	Limit       int
@@ -1027,6 +1042,7 @@ func SuggestUnified(ctx context.Context, db *sql.DB, p UnifiedSuggestParams) ([]
 	conds, args = addTypeVersionFilters(conds, args, p.Types, p.Version)
 	beforeFilters := len(conds)
 	conds, args = addAttrFilters(conds, args, p.Traits, p.Category, p.Subcategory, p.Complexity)
+	conds = addAfflictionFilter(conds, p.Affliction)
 	conds, args = addLevelRangeFilter(conds, args, p.LevelMin, p.LevelMax)
 	hasFilter := len(conds) > beforeFilters
 
@@ -1050,12 +1066,14 @@ func SuggestUnified(ctx context.Context, db *sql.DB, p UnifiedSuggestParams) ([]
 		       json_extract(e.attrs,'$.price_min'), json_extract(e.attrs,'$.price_min_cp'),
 		       json_extract(e.attrs,'$.price_max'), json_extract(e.attrs,'$.price_max_cp'),
 		       json_extract(e.attrs,'$.level_min'), json_extract(e.attrs,'$.level_max'),
+		       json_extract(e.attrs,'$.save_dc'), json_extract(e.attrs,'$.save_type'),
 		       a2.game_id, a2.name, a2.type, a2.level, a2.edition, a2.image_s3_key,
 		       json_extract(a2.attrs,'$.price'), json_extract(a2.attrs,'$.price_cp'),
 		       json_extract(a2.attrs,'$.bulk'), json_extract(a2.attrs,'$.traits'),
 		       json_extract(a2.attrs,'$.price_min'), json_extract(a2.attrs,'$.price_min_cp'),
 		       json_extract(a2.attrs,'$.price_max'), json_extract(a2.attrs,'$.price_max_cp'),
 		       json_extract(a2.attrs,'$.level_min'), json_extract(a2.attrs,'$.level_max'),
+		       json_extract(a2.attrs,'$.save_dc'), json_extract(a2.attrs,'$.save_type'),
 		       %s
 		FROM entries e
 		LEFT JOIN alternates alt ON alt.game_id = e.game_id
@@ -1137,10 +1155,10 @@ func scanUnifiedRows(rows *sql.Rows) ([]unifiedRawRow, error) {
 			&s.GameID, &s.Name, &s.Type, &s.Level, &s.Edition, &s.ImageS3Key,
 			&s.ItemCategory, &s.ItemSubcategory,
 			&s.Price, &s.PriceCp, &s.Bulk, &traits,
-			&s.PriceMin, &s.PriceMinCp, &s.PriceMax, &s.PriceMaxCp, &s.LevelMin, &s.LevelMax,
+			&s.PriceMin, &s.PriceMinCp, &s.PriceMax, &s.PriceMaxCp, &s.LevelMin, &s.LevelMax, &s.SaveDC, &s.SaveType,
 			&altGameID, &altName, &altType, &alt.Level, &alt.Edition, &alt.ImageS3Key,
 			&alt.Price, &alt.PriceCp, &alt.Bulk, &altTraits,
-			&alt.PriceMin, &alt.PriceMinCp, &alt.PriceMax, &alt.PriceMaxCp, &alt.LevelMin, &alt.LevelMax,
+			&alt.PriceMin, &alt.PriceMinCp, &alt.PriceMax, &alt.PriceMaxCp, &alt.LevelMin, &alt.LevelMax, &alt.SaveDC, &alt.SaveType,
 			&s.MatchedVariant,
 		); err != nil {
 			return nil, fmt.Errorf("scan unified suggestion: %w", err)

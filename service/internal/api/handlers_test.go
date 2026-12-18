@@ -1051,6 +1051,41 @@ func TestSearchHandler_MultiType(t *testing.T) {
 	}
 }
 
+func TestAfflictionParam_RejectsBadValues(t *testing.T) {
+	setupTestDB(t)
+	r := newTestRouter()
+	for _, path := range []string{"/api/pfsrd2/search?affliction=yes", "/api/pfsrd2/search/suggest/unified?q=orc&affliction=0"} {
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest("GET", path, nil))
+		if w.Code != http.StatusBadRequest {
+			t.Errorf("%s: want 400, got %d", path, w.Code)
+		}
+	}
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest("GET", "/api/pfsrd2/search?affliction=1", nil))
+	if w.Code != http.StatusOK {
+		t.Errorf("affliction=1: want 200, got %d", w.Code)
+	}
+
+	// With no q, affliction=true alone is a filter-only browse of afflictions.
+	if _, err := db.Global().Exec(`UPDATE entries SET attrs = json_set(attrs, '$.affliction_type', 'curse')
+		WHERE game_id = 'Monsters:100'`); err != nil {
+		t.Fatal(err)
+	}
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest("GET", "/api/pfsrd2/search/suggest/unified?affliction=true", nil))
+	var rows []db.UnifiedSuggestion
+	if err := json.Unmarshal(w.Body.Bytes(), &rows); err != nil || len(rows) != 1 || rows[0].GameID != "Monsters:100" {
+		t.Errorf("browse: want only Monsters:100, got %d %s", w.Code, w.Body.String())
+	}
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest("GET", "/api/pfsrd2/search?affliction=1", nil))
+	var res db.SearchResult
+	if err := json.Unmarshal(w.Body.Bytes(), &res); err != nil || res.Total != 1 || res.Results[0].GameID != "Monsters:100" {
+		t.Errorf("/search: want only Monsters:100, got %d %s", w.Code, w.Body.String())
+	}
+}
+
 func TestSearchHandler_NoQuery(t *testing.T) {
 	setupTestDB(t)
 	r := newTestRouter()

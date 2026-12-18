@@ -136,6 +136,11 @@ type handler struct {
 // ---------------------------------------------------------------------------
 
 func (h *handler) search(w http.ResponseWriter, r *http.Request) {
+	affliction, err := queryFlag(r, "affliction")
+	if err != nil {
+		jsonError(w, err.Error(), http.StatusBadRequest)
+		return
+	}
 	priceMin, err := queryCopper(r, "price_min")
 	if err != nil {
 		jsonError(w, err.Error(), http.StatusBadRequest)
@@ -167,6 +172,7 @@ func (h *handler) search(w http.ResponseWriter, r *http.Request) {
 		Category:     r.URL.Query().Get("category"),
 		Subcategory:  r.URL.Query().Get("subcategory"),
 		Complexity:   r.URL.Query().Get("complexity"),
+		Affliction:   affliction,
 		PriceMinCp:   priceMin,
 		PriceMaxCp:   priceMax,
 		SortByPrice:  sortByPrice,
@@ -224,10 +230,15 @@ func (h *handler) suggestUnified(w http.ResponseWriter, r *http.Request) {
 	complexity := r.URL.Query().Get("complexity")
 	levelMin := r.URL.Query().Get("level_min")
 	levelMax := r.URL.Query().Get("level_max")
+	affliction, err := queryFlag(r, "affliction")
+	if err != nil {
+		jsonError(w, err.Error(), http.StatusBadRequest)
+		return
+	}
 	// Empty query with no filter → nothing. Any filter (trait/category/subcategory/
 	// complexity or level) makes it a filter-only browse (the picker lists matches
 	// without typing).
-	if len(q) == 0 && traits == "" && category == "" && subcategory == "" && complexity == "" && levelMin == "" && levelMax == "" {
+	if len(q) == 0 && traits == "" && category == "" && subcategory == "" && complexity == "" && levelMin == "" && levelMax == "" && !affliction {
 		jsonOK(w, []db.UnifiedSuggestion{})
 		return
 	}
@@ -239,6 +250,7 @@ func (h *handler) suggestUnified(w http.ResponseWriter, r *http.Request) {
 		Category:    category,
 		Subcategory: subcategory,
 		Complexity:  complexity,
+		Affliction:  affliction,
 		LevelMin:    levelMin,
 		LevelMax:    levelMax,
 		Limit:       queryInt(r, "limit", 15),
@@ -1367,6 +1379,18 @@ func jsonError(w http.ResponseWriter, msg string, code int) {
 	if err := json.NewEncoder(w).Encode(map[string]string{"error": msg}); err != nil {
 		slog.Error("jsonError: failed to encode error response", "err", err)
 	}
+}
+
+// queryFlag reads an on/off parameter: absent or "" is off, "1" or "true" is
+// on, anything else is a 400.
+func queryFlag(r *http.Request, key string) (bool, error) {
+	switch r.URL.Query().Get(key) {
+	case "":
+		return false, nil
+	case "1", "true":
+		return true, nil
+	}
+	return false, fmt.Errorf("%s must be 1 or true", key)
 }
 
 func queryInt(r *http.Request, key string, def int) int {
