@@ -19,7 +19,7 @@ import (
 //	SWEEP=1 go test ./internal/template -run TestCorpusSweep -v
 //
 // SWEEP_ROOT points at another pfsrd2-data checkout (default: the sibling repo).
-// Apply errors and panics fail the test; the rest is logged as WARN lines:
+// Parse errors, Apply errors and panics fail the test; the rest is logged as WARN lines:
 // slog warnings, files with effects that produce no patches, and traits changes whose text
 // says add/gain while every effect is remove_item.
 func TestCorpusSweep(t *testing.T) {
@@ -31,7 +31,7 @@ func TestCorpusSweep(t *testing.T) {
 		root = fixtureDir()
 	}
 	if _, err := os.Stat(filepath.Join(root, "monster_templates")); err != nil {
-		t.Skipf("pfsrd2-data not available: %v", err)
+		t.Fatalf("SWEEP=1 but pfsrd2-data not found: %v", err)
 	}
 
 	var creatures []map[string]any
@@ -78,7 +78,7 @@ func TestCorpusSweep(t *testing.T) {
 			warn("%s: traits change says add/gain but only removes: %q", rel, c)
 		}
 		patched := false
-		seen := map[string]bool{} // report each engine warning once per file
+		seen := map[string]bool{}
 		for _, cr := range creatures {
 			name, _ := cr["name"].(string)
 			logBuf.Reset()
@@ -148,7 +148,7 @@ func readJSONMap(t *testing.T, path string) map[string]any {
 	t.Helper()
 	data, err := os.ReadFile(path)
 	if err != nil {
-		t.Skipf("fixture not available: %v", err)
+		t.Fatalf("sample creature: %v", err)
 	}
 	var m map[string]any
 	if err := json.Unmarshal(data, &m); err != nil {
