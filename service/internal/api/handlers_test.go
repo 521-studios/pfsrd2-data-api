@@ -63,7 +63,7 @@ func setupTestDB(t *testing.T) {
 
 	ddl := `
 		CREATE TABLE entries (
-			id INTEGER PRIMARY KEY, game_id TEXT UNIQUE NOT NULL, aonid INTEGER,
+			id INTEGER PRIMARY KEY, game_id TEXT UNIQUE NOT NULL, aonid INTEGER, game_obj TEXT,
 			type TEXT NOT NULL, name TEXT NOT NULL, current_schema_version TEXT NOT NULL,
 			base_path TEXT NOT NULL, s3_key TEXT NOT NULL, level INTEGER,
 			source TEXT, source_page INTEGER, edition TEXT, image_s3_key TEXT,
