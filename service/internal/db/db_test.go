@@ -577,7 +577,7 @@ func TestSuggestUnified_CarriesPriceBulkTraits(t *testing.T) {
 	db := testDB(t)
 	for id, attrs := range map[string]string{
 		"Monsters:400": `{"price":"15 gp","price_cp":1500,"bulk":"1","traits":["Versatile P"]}`,
-		"Monsters:404": `{"price":"2 sp","price_cp":20,"bulk":"L"}`,
+		"Monsters:404": `{"price":"2 sp","price_cp":20,"bulk":"L","traits":[]}`,
 	} {
 		if _, err := db.Exec(`UPDATE entries SET attrs = ? WHERE game_id = ?`, attrs, id); err != nil {
 			t.Fatal(err)
@@ -593,7 +593,7 @@ func TestSuggestUnified_CarriesPriceBulkTraits(t *testing.T) {
 		t.Errorf("primary: price=%v price_cp=%v bulk=%v traits=%s", r.Price, r.PriceCp, r.Bulk, r.Traits)
 	}
 	if deref(alt.Price) != "2 sp" || alt.PriceCp == nil || *alt.PriceCp != 20 || deref(alt.Bulk) != "L" ||
-		alt.Traits != nil {
+		string(alt.Traits) != `[]` {
 		t.Errorf("alternate: price=%v price_cp=%v bulk=%v traits=%s", alt.Price, alt.PriceCp, alt.Bulk, alt.Traits)
 	}
 }

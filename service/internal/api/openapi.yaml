@@ -1030,7 +1030,7 @@ components:
           type: array
           items:
             type: string
-          description: Omitted when the entry has none
+          description: The entry's traits as indexed; an empty list is [], omitted when the entry has no traits field
         alternate:
           description: Cross-edition counterpart (omitted when none exists)
           $ref: "#/components/schemas/UnifiedSuggestion"
