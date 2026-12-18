@@ -406,13 +406,21 @@ func aliasTarget(ctx context.Context, db *sql.DB, alias string) (string, error) 
 }
 
 func getEntryExact(ctx context.Context, db *sql.DB, gameID string) (*Entry, error) {
-	row := db.QueryRowContext(ctx, `
-		SELECT id, game_id, aonid, type, name,
-		       current_schema_version, base_path, s3_key,
-		       level, source, source_page, edition,
-		       image_s3_key, attrs, indexed_at
-		FROM entries WHERE game_id = ?
-	`, gameID)
+	e, err := scanEntry(db.QueryRowContext(ctx, entryCols+` FROM entries WHERE game_id = ?`, gameID))
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("get entry: %w", err)
+	}
+	return &e, nil
+}
+
+const entryCols = `SELECT id, game_id, aonid, type, name, current_schema_version, base_path, s3_key,
+	level, source, source_page, edition, image_s3_key, attrs, indexed_at`
+
+// scanEntry reads one entryCols row (a *sql.Row or *sql.Rows).
+func scanEntry(row interface{ Scan(...any) error }) (Entry, error) {
 	var e Entry
 	var attrsStr string
 	err := row.Scan(
@@ -421,14 +429,33 @@ func getEntryExact(ctx context.Context, db *sql.DB, gameID string) (*Entry, erro
 		&e.Level, &e.Source, &e.SourcePage, &e.Edition,
 		&e.ImageS3Key, &attrsStr, &e.IndexedAt,
 	)
-	if err == sql.ErrNoRows {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, fmt.Errorf("get entry: %w", err)
-	}
 	e.Attrs = json.RawMessage(attrsStr)
-	return &e, nil
+	return e, err
+}
+
+// GameObjTypes maps an AoN game-obj (as stat-block links carry it) to the
+// index's type directory. Mirrors pfsrd2-automation indexer
+// extract.py:_GAME_OBJ_TO_TYPE; keep the two in step.
+var GameObjTypes = map[string]string{
+	"Armor": "armor", "ArmorGroups": "armor_groups", "Conditions": "conditions",
+	"Curses": "curses", "Diseases": "diseases", "Equipment": "equipment",
+	"Feats": "feats", "Hazards": "hazards", "WeatherHazards": "weatherhazards",
+	"MonsterAbilities": "monster_abilities", "MonsterFamilies": "monster_families",
+	"MonsterTemplates": "monster_templates", "Monsters": "monsters", "NPCs": "npcs",
+	"Shields": "shields", "SiegeWeapons": "siege_weapons", "Skills": "skills",
+	"Sources": "sources", "Spells": "spells", "Traits": "traits",
+	"Vehicles": "vehicles", "WeaponGroups": "weapon_groups", "Weapons": "weapons",
+}
+
+// GetByAonID returns every entry of one type with the given AoN id: usually
+// one, several for e.g. a reprinted trait.
+func GetByAonID(ctx context.Context, db *sql.DB, typ string, aonid int64) ([]Entry, error) {
+	rows, err := db.QueryContext(ctx, entryCols+` FROM entries WHERE type = ? AND aonid = ? ORDER BY game_id`, typ, aonid)
+	if err != nil {
+		return nil, fmt.Errorf("entries by aonid: %w", err)
+	}
+	defer rows.Close()
+	return scanEntries(rows)
 }
 
 // EquipmentByAttr returns equipment entries whose attrs JSON has attrPath equal to
@@ -436,13 +463,7 @@ func getEntryExact(ctx context.Context, db *sql.DB, gameID string) (*Entry, erro
 // rune / material candidates by host (e.g. attrPath "$.rune_host", value "weapon")
 // straight from the index — no full-text search, no per-candidate JSON fetch.
 func EquipmentByAttr(ctx context.Context, db *sql.DB, attrPath, value, edition string) ([]Entry, error) {
-	q := `
-		SELECT id, game_id, aonid, type, name,
-		       current_schema_version, base_path, s3_key,
-		       level, source, source_page, edition,
-		       image_s3_key, attrs, indexed_at
-		FROM entries
-		WHERE type = 'equipment' AND json_extract(attrs, ?) = ?`
+	q := entryCols + ` FROM entries WHERE type = 'equipment' AND json_extract(attrs, ?) = ?`
 	args := []any{attrPath, value}
 	if edition != "" {
 		// Include edition-agnostic candidates (a rune/material with no cross-edition
@@ -456,23 +477,7 @@ func EquipmentByAttr(ctx context.Context, db *sql.DB, attrPath, value, edition s
 		return nil, fmt.Errorf("equipment by attr: %w", err)
 	}
 	defer rows.Close()
-
-	var out []Entry
-	for rows.Next() {
-		var e Entry
-		var attrsStr string
-		if err := rows.Scan(
-			&e.ID, &e.GameID, &e.AonID, &e.Type, &e.Name,
-			&e.CurrentSchemaVersion, &e.BasePath, &e.S3Key,
-			&e.Level, &e.Source, &e.SourcePage, &e.Edition,
-			&e.ImageS3Key, &attrsStr, &e.IndexedAt,
-		); err != nil {
-			return nil, fmt.Errorf("equipment by attr scan: %w", err)
-		}
-		e.Attrs = json.RawMessage(attrsStr)
-		out = append(out, e)
-	}
-	return out, rows.Err()
+	return scanEntries(rows)
 }
 
 // GetVersions returns all known schema versions for a game_id.
@@ -1283,17 +1288,10 @@ func (s *singleRow) Err() error          { return nil }
 func scanEntries(rows multiScanner) ([]Entry, error) {
 	var results []Entry
 	for rows.Next() {
-		var e Entry
-		var attrsStr string
-		if err := rows.Scan(
-			&e.ID, &e.GameID, &e.AonID, &e.Type, &e.Name,
-			&e.CurrentSchemaVersion, &e.BasePath, &e.S3Key,
-			&e.Level, &e.Source, &e.SourcePage, &e.Edition,
-			&e.ImageS3Key, &attrsStr, &e.IndexedAt,
-		); err != nil {
+		e, err := scanEntry(rows)
+		if err != nil {
 			return nil, fmt.Errorf("scan entry: %w", err)
 		}
-		e.Attrs = json.RawMessage(attrsStr)
 		results = append(results, e)
 	}
 	return results, rows.Err()
