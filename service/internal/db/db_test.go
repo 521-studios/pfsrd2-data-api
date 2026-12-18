@@ -571,6 +571,33 @@ func TestSuggestUnified_WithAlternate(t *testing.T) {
 	}
 }
 
+// gql1.11: a row and its alternate carry price, price_cp, bulk and traits, so a
+// picker on suggest/unified can show prices without a second call.
+func TestSuggestUnified_CarriesPriceBulkTraits(t *testing.T) {
+	db := testDB(t)
+	for id, attrs := range map[string]string{
+		"Monsters:400": `{"price":"15 gp","price_cp":1500,"bulk":"1","traits":["Versatile P"]}`,
+		"Monsters:404": `{"price":"2 sp","price_cp":20,"bulk":"L","traits":[]}`,
+	} {
+		if _, err := db.Exec(`UPDATE entries SET attrs = ? WHERE game_id = ?`, attrs, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	results, err := SuggestUnified(context.Background(), db, UnifiedSuggestParams{Q: "orc brute"})
+	if err != nil || len(results) != 1 || results[0].Alternate == nil {
+		t.Fatalf("want Orc Brute with an alternate, got %+v (err %v)", results, err)
+	}
+	r, alt := results[0], results[0].Alternate
+	if deref(r.Price) != "15 gp" || r.PriceCp == nil || *r.PriceCp != 1500 || deref(r.Bulk) != "1" ||
+		string(r.Traits) != `["Versatile P"]` {
+		t.Errorf("primary: price=%v price_cp=%v bulk=%v traits=%s", r.Price, r.PriceCp, r.Bulk, r.Traits)
+	}
+	if deref(alt.Price) != "2 sp" || alt.PriceCp == nil || *alt.PriceCp != 20 || deref(alt.Bulk) != "L" ||
+		string(alt.Traits) != `[]` {
+		t.Errorf("alternate: price=%v price_cp=%v bulk=%v traits=%s", alt.Price, alt.PriceCp, alt.Bulk, alt.Traits)
+	}
+}
+
 func TestSuggestUnified_SameNameRemasteredWins(t *testing.T) {
 	db := testDB(t)
 	results, err := SuggestUnified(context.Background(), db, UnifiedSuggestParams{Q: "kobold warrior"})
