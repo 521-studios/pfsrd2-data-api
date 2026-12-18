@@ -105,9 +105,9 @@ type TypeCount struct {
 
 // SearchParams mirrors the GET /search query parameters.
 type SearchParams struct {
-	Q           string // full-text query (FTS5 prefix search)
-	Type        string
-	Level       string // "3" or "1-5" (range)
+	Q           string   // full-text query (FTS5 prefix search)
+	Types       []string // any of these content types (none = all)
+	Level       string   // "3" or "1-5" (range)
 	Source      string
 	Edition     string
 	Traits      string // comma-separated (AND)
@@ -243,10 +243,7 @@ func Search(ctx context.Context, db *sql.DB, p SearchParams) (*SearchResult, err
 	}
 
 	// Structured filters
-	if p.Type != "" {
-		conds = append(conds, "e.type = ?")
-		args = append(args, p.Type)
-	}
+	conds, args = addTypeFilter(conds, args, p.Types)
 	if p.Source != "" {
 		cond, condArgs := sourceCond(ctx, db, p.Source)
 		conds = append(conds, cond)
@@ -346,8 +343,12 @@ type ListParams struct {
 
 // List returns a paginated list of entries for a given type.
 func List(ctx context.Context, db *sql.DB, p ListParams) (*SearchResult, error) {
+	var types []string
+	if p.Type != "" {
+		types = []string{p.Type}
+	}
 	return Search(ctx, db, SearchParams{
-		Type:         p.Type,
+		Types:        types,
 		Source:       p.Source,
 		Edition:      p.Edition,
 		Level:        p.Level,
@@ -609,15 +610,18 @@ func Sources(ctx context.Context, db *sql.DB) ([]map[string]any, error) {
 
 // addTypeFilter appends an `e.type IN (...)` condition for the given content
 // types (nothing when types is empty). Entries must be aliased `e`. Shared by
-// addTypeVersionFilters, Facets, and SuggestTraits.
+// Search, addTypeVersionFilters, Facets, and SuggestTraits.
 func addTypeFilter(conds []string, args []any, types []string) ([]string, []any) {
-	if len(types) == 0 {
-		return conds, args
-	}
-	ph := make([]string, len(types))
-	for i, t := range types {
-		ph[i] = "?"
+	var ph []string
+	for _, t := range types {
+		if t == "" { // a bare ?type= is no filter
+			continue
+		}
+		ph = append(ph, "?")
 		args = append(args, t)
+	}
+	if len(ph) == 0 {
+		return conds, args
 	}
 	return append(conds, "e.type IN ("+strings.Join(ph, ",")+")"), args
 }

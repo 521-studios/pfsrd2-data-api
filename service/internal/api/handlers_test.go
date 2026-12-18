@@ -1019,6 +1019,38 @@ func TestSearchHandler(t *testing.T) {
 	}
 }
 
+// Repeated type= ORs the types; an empty type= is no filter (vidi).
+func TestSearchHandler_MultiType(t *testing.T) {
+	setupTestDB(t)
+	r := newTestRouter()
+	search := func(qs string) db.SearchResult {
+		t.Helper()
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest("GET", "/api/pfsrd2/search?limit=100"+qs, nil))
+		if w.Code != http.StatusOK {
+			t.Fatalf("%s: expected 200, got %d: %s", qs, w.Code, w.Body.String())
+		}
+		var res db.SearchResult
+		if err := json.Unmarshal(w.Body.Bytes(), &res); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		return res
+	}
+
+	got := map[string]bool{}
+	for _, e := range search("&type=monsters&type=monster_templates").Results {
+		got[e.Type] = true
+	}
+	if len(got) != 2 || !got["monsters"] || !got["monster_templates"] {
+		t.Errorf("want monsters+monster_templates only, got %v", got)
+	}
+
+	all := search("").Total
+	if n := search("&type=").Total; n != all || all == 0 {
+		t.Errorf("type= (empty) should not filter: got %d, want %d", n, all)
+	}
+}
+
 func TestSearchHandler_NoQuery(t *testing.T) {
 	setupTestDB(t)
 	r := newTestRouter()

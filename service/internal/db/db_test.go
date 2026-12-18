@@ -837,7 +837,7 @@ func TestSearch_FTSQuery(t *testing.T) {
 
 func TestSearch_TypeFilter(t *testing.T) {
 	db := testDB(t)
-	result, err := Search(context.Background(), db, SearchParams{Type: "monsters"})
+	result, err := Search(context.Background(), db, SearchParams{Types: []string{"monsters"}})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -845,6 +845,22 @@ func TestSearch_TypeFilter(t *testing.T) {
 		if e.Type != "monsters" {
 			t.Errorf("expected type=monsters, got %q for %q", e.Type, e.Name)
 		}
+	}
+}
+
+// Repeated types OR together, so one search spans several item tables (vidi).
+func TestSearch_MultiTypeFilter(t *testing.T) {
+	db := testDB(t)
+	result, err := Search(context.Background(), db, SearchParams{Q: "dragon", Types: []string{"npcs", "spells"}})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	got := map[string]bool{}
+	for _, e := range result.Results {
+		got[e.Type] = true
+	}
+	if len(got) != 2 || !got["npcs"] || !got["spells"] || result.Total != 2 {
+		t.Errorf("want npcs+spells only (2 rows), got types %v total %d", got, result.Total)
 	}
 }
 
@@ -1298,7 +1314,7 @@ func TestSuggest_ComplexityFilter(t *testing.T) {
 func TestSearch_ComplexityFilter(t *testing.T) {
 	db := testDB(t)
 	// Filter-only (no q): "Simple hazards of level 2" — complexity + level together.
-	res, err := Search(context.Background(), db, SearchParams{Type: "hazards", Complexity: "Simple", Level: ""})
+	res, err := Search(context.Background(), db, SearchParams{Types: []string{"hazards"}, Complexity: "Simple", Level: ""})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -1612,7 +1628,7 @@ func TestSearch_SortByPrice(t *testing.T) {
 		{"asc", "Healing Potion,Striking,Frost"},
 		{"desc", "Striking,Healing Potion,Frost"},
 	} {
-		res, err := Search(context.Background(), db, SearchParams{Type: "equipment", SortByPrice: tc.dir})
+		res, err := Search(context.Background(), db, SearchParams{Types: []string{"equipment"}, SortByPrice: tc.dir})
 		if got := strings.Join(searchNames(t, res, err), ","); got != tc.want {
 			t.Errorf("sort %s: want %s (unpriced last), got %s", tc.dir, tc.want, got)
 		}
@@ -1621,7 +1637,7 @@ func TestSearch_SortByPrice(t *testing.T) {
 
 func TestSearch_SortByPriceOverridesRank(t *testing.T) {
 	db := pricedTestDB(t)
-	res, err := Search(context.Background(), db, SearchParams{Q: "player", Type: "equipment", SortByPrice: "desc"})
+	res, err := Search(context.Background(), db, SearchParams{Q: "player", Types: []string{"equipment"}, SortByPrice: "desc"})
 	if got := strings.Join(searchNames(t, res, err), ","); got != "Striking,Healing Potion,Frost" {
 		t.Errorf("sort with q: want price order, not bm25, got %s", got)
 	}
