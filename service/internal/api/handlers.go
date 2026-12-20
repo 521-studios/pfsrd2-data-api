@@ -425,17 +425,12 @@ func (h *handler) getEntry(w http.ResponseWriter, r *http.Request) {
 // ---------------------------------------------------------------------------
 
 func (h *handler) getEntriesByAonID(w http.ResponseWriter, r *http.Request) {
-	typ, ok := db.GameObjTypes[urlParam(r, "gameObj")]
-	if !ok {
-		jsonError(w, "unknown or unindexed game-obj", http.StatusNotFound)
-		return
-	}
 	aonid, err := strconv.ParseInt(urlParam(r, "aonid"), 10, 64)
 	if err != nil {
 		jsonError(w, "aonid must be an integer", http.StatusBadRequest)
 		return
 	}
-	entries, err := db.GetByAonID(r.Context(), db.Global(), typ, aonid)
+	entries, err := db.GetByAonID(r.Context(), db.Global(), urlParam(r, "gameObj"), aonid)
 	if err != nil {
 		internalError(w, r, "handler", err)
 		return

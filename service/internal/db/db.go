@@ -433,24 +433,10 @@ func scanEntry(row interface{ Scan(...any) error }) (Entry, error) {
 	return e, err
 }
 
-// GameObjTypes maps an AoN game-obj (as stat-block links carry it) to the
-// index's type directory. Mirrors pfsrd2-automation indexer
-// extract.py:_GAME_OBJ_TO_TYPE; keep the two in step.
-var GameObjTypes = map[string]string{
-	"Armor": "armor", "ArmorGroups": "armor_groups", "Conditions": "conditions",
-	"Curses": "curses", "Diseases": "diseases", "Equipment": "equipment",
-	"Feats": "feats", "Hazards": "hazards", "WeatherHazards": "weatherhazards",
-	"MonsterAbilities": "monster_abilities", "MonsterFamilies": "monster_families",
-	"MonsterTemplates": "monster_templates", "Monsters": "monsters", "NPCs": "npcs",
-	"Shields": "shields", "SiegeWeapons": "siege_weapons", "Skills": "skills",
-	"Sources": "sources", "Spells": "spells", "Traits": "traits",
-	"Vehicles": "vehicles", "WeaponGroups": "weapon_groups", "Weapons": "weapons",
-}
-
-// GetByAonID returns every entry of one type with the given AoN id: usually
+// GetByAonID returns every entry with the given AoN game-obj and id: usually
 // one, several for e.g. a reprinted trait.
-func GetByAonID(ctx context.Context, db *sql.DB, typ string, aonid int64) ([]Entry, error) {
-	rows, err := db.QueryContext(ctx, entryCols+` FROM entries WHERE type = ? AND aonid = ? ORDER BY game_id`, typ, aonid)
+func GetByAonID(ctx context.Context, db *sql.DB, gameObj string, aonid int64) ([]Entry, error) {
+	rows, err := db.QueryContext(ctx, entryCols+` FROM entries WHERE game_obj = ? AND aonid = ? ORDER BY game_id`, gameObj, aonid)
 	if err != nil {
 		return nil, fmt.Errorf("entries by aonid: %w", err)
 	}
