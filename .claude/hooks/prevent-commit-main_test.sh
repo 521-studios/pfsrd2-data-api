@@ -80,6 +80,9 @@ expect 2 "$tmp/repo" "git -C $tmp/other commit -m x && git -C $tmp/repo comm\`ec
 expect 2 "$tmp/repo" "git \\
 commit -m x"                                                     # line continuation
 expect 2 "$tmp/repo" "git com\"\"mit -m x"
+expect 2 "$tmp/other" "git -C $tmp/other commit -m x && git -C $tmp/repo com\\
+mit -m y"                                                        # bash joins com+mit
+expect 2 "$tmp/wt" "(git commit -m x)"   # unreadable, and this checkout is on main
 # A cd that doesn't run before the commit (background, pipe) is no cd.
 expect 2 "$tmp/repo" "cd $tmp/other & git commit -m x"
 expect 2 "$tmp/repo" "cd $tmp/other | git commit -m x"
@@ -87,8 +90,13 @@ expect 2 "$tmp/repo" "cd $tmp/other | git commit -m x"
 # gets the old check even when the commit is in another repo.
 expect 2 "$tmp/repo" "cd $tmp/other && git commit -m 'commit tidy'"
 expect 2 "$tmp/repo" "cd $tmp/other && git commit -m 'costs \$5'"
-# Anything else in a message, or after the commit, is fine.
+# Anything else in a message, or after the commit, is fine, and so are
+# git add steps between the cd and the commit.
 expect 0 "$tmp/repo" "cd $tmp/other && git commit -m 'fix(x): cd $tmp/repo; git status' && git push"
+expect 0 "$tmp/repo" "cd $tmp/other && git add a b && git add -f c && git commit -m x"
+expect 0 "$tmp/repo" "cd $tmp/other && git add a && git commit -q -F - <<'MSG'
+fix(x): y
+MSG"
 heredoc_msg="git -C $tmp/other commit -F - <<'MSG'
 fix(x): a change; (cd elsewhere) and so on, don't worry
 
@@ -110,10 +118,16 @@ git -C "$tmp/wt" switch -q main
 expect 0 "$tmp/repo" "git commit -m x"
 expect 2 "$tmp/repo" "git -C $tmp/wt commit -m x"
 expect 2 "$tmp/wt" "git commit -m x"
-# Shapes the hook can't read fall back to this checkout's branch and the cwd's.
+expect 2 "$tmp/repo" "cd $tmp/wt && git add . && git commit -m x"
+# Commands the hook can't read are blocked while any checkout is on main.
 expect 2 "$tmp/wt" "(git commit -m x)"
 expect 2 "$tmp/wt" "{ git commit -m x; }"
+expect 2 "$tmp/other" "(git commit -m x)"
+expect 2 "$tmp/repo" "git -C $tmp/wt commit -m 'commit hook'"
+# ... and pass once none is.
+git -C "$tmp/wt" switch -q -c wt-feature
 expect 0 "$tmp/other" "(git commit -m x)"
+expect 0 "$tmp/repo" "git -C $tmp/wt commit -m 'commit hook'"
 
 [ "$fail" = 0 ] && echo "all hook checks passed"
 exit "$fail"

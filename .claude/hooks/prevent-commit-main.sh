@@ -8,9 +8,9 @@
 # starts with one of:
 #   git commit ...              (the session cwd)
 #   git -C <dir> commit ...
-#   cd <dir> && git commit ...
-# Anything else, a message that mentions "commit" included, gets the old
-# check: blocked while this checkout is on main.
+#   cd <dir> && [git add ... && ...] git commit ...
+# Anything else, a message that mentions "commit" included, is blocked while
+# any checkout of this repo is on main.
 #
 # Like the original hook, it only looks at commands with `git` before the
 # word `commit`; an alias (git ci) or a variable holding "commit" is not
@@ -20,9 +20,10 @@ input=$(cat)
 command=$(echo "$input" | jq -r '.tool_input.command // empty')
 cwd=$(echo "$input" | jq -r '.cwd // empty')
 
-# Line continuations joined, quote characters and backslashes deleted: what
-# bash will see as words, near enough to find `commit` in `com""mit` too.
-joined="${command//\\$'\n'/ }"
+# Line continuations joined (with nothing, as bash does), quote characters
+# and backslashes deleted: near enough to the words bash will run to find
+# `commit` in `com""mit` or `com\<newline>mit`.
+joined="${command//\\$'\n'/}"
 plain=$(printf '%s' "$joined" | tr -d "\"'\\\\")
 
 # Only care about git commit commands
@@ -43,7 +44,7 @@ if [ "$(printf '%s\n' "$plain" | grep -oE '\bcommit\b' | wc -l)" -eq 1 ] &&
   else
     target=$(printf '%s\n' "$first" | sed -nE \
       -e "s/^[[:space:]]*git[[:space:]]+-C[[:space:]]+$dir[[:space:]]+commit\b.*/\1/p" \
-      -e "s/^[[:space:]]*cd[[:space:]]+$dir[[:space:]]*&&[[:space:]]*git[[:space:]]+commit\b.*/\1/p")
+      -e "s/^[[:space:]]*cd[[:space:]]+$dir[[:space:]]*&&[[:space:]]*(git[[:space:]]+add\b[^;&|()<>]*&&[[:space:]]*)*git[[:space:]]+commit\b.*/\1/p")
   fi
 fi
 target="${target/#\~/$HOME}"
@@ -53,19 +54,19 @@ case "$target" in
 esac
 
 # Commits in another repo pass. A checkout of this repo (the main one or a
-# worktree) is judged by its own branch. A target we can't resolve gets the
-# old check, this checkout's branch, plus the cwd's when the cwd is a
-# checkout of this repo too.
+# worktree) is judged by its own branch. A target we can't resolve is
+# blocked while any checkout of this repo is on main.
 common() { git -C "$1" rev-parse --path-format=absolute --git-common-dir 2>/dev/null; }
-ours=$(common "$repo_dir")
 check_dirs=("$repo_dir")
 target_common=""
 [ -n "$target" ] && target_common=$(common "$target")
 if [ -n "$target_common" ]; then
-  [ "$target_common" != "$ours" ] && exit 0
+  [ "$target_common" != "$(common "$repo_dir")" ] && exit 0
   check_dirs=("$(git -C "$target" rev-parse --show-toplevel)")
-elif [ -n "$cwd" ] && [ "$(common "$cwd")" = "$ours" ]; then
-  check_dirs+=("$(git -C "$cwd" rev-parse --show-toplevel)")
+else
+  while IFS= read -r wt; do
+    check_dirs+=("$wt")
+  done < <(git -C "$repo_dir" worktree list --porcelain 2>/dev/null | sed -n 's/^worktree //p')
 fi
 
 for check_dir in "${check_dirs[@]}"; do
