@@ -4,6 +4,7 @@ package startup
 import (
 	"context"
 	"log"
+	"net/http"
 	"os"
 	"time"
 
@@ -23,12 +24,21 @@ var nudges = make(chan struct{}, 1)
 // instance is frozen.
 func wallClock() time.Time { return time.Now().Round(0) }
 
-// Nudge tells the watcher a request arrived. It never blocks.
-func Nudge() {
-	select {
-	case nudges <- struct{}{}:
-	default:
-	}
+// checkTimeout bounds each S3 check or refresh. On Lambda one can freeze
+// mid-read; if its connection dies and the read hangs, the watcher goroutine
+// would block every later check.
+var checkTimeout = 2 * time.Minute
+
+// NudgeWatcher is middleware that tells the watcher a request arrived. It
+// never blocks the request.
+func NudgeWatcher(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case nudges <- struct{}{}:
+		default:
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // StartDBWatcher starts a background goroutine that periodically checks S3
@@ -76,6 +86,8 @@ func StartDBWatcher(ctx context.Context, cfg Config) {
 }
 
 func checkAndRefresh(ctx context.Context, cfg Config, status *DBStatus) {
+	ctx, cancel := context.WithTimeout(ctx, checkTimeout)
+	defer cancel()
 	now := time.Now().UTC().Format(time.RFC3339)
 	status.LastChecked = now
 

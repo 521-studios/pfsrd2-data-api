@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -235,9 +237,10 @@ func TestNudgeChecksOnceTheIntervalHasPassed(t *testing.T) {
 	// contexts' cancels land, so a single nudge or ForceRefresh can go to
 	// one of them. Send many, then sync through ForceRefresh: this watcher
 	// serves one request at a time.
+	handler := NudgeWatcher(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 	nudge := func() {
 		for i := 0; i < 20; i++ {
-			Nudge()
+			handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/", nil))
 			for len(nudges) > 0 {
 				time.Sleep(time.Millisecond)
 			}
@@ -256,5 +259,48 @@ func TestNudgeChecksOnceTheIntervalHasPassed(t *testing.T) {
 	nudge() // the first nudge checks; the rest fall inside the new interval
 	if n := store.heads.Load(); n != 1 {
 		t.Fatalf("heads = %d after the interval passed, want exactly 1", n)
+	}
+}
+
+func TestWallClockHasNoMonotonicReading(t *testing.T) {
+	// A monotonic reading may not advance while a Lambda instance is frozen.
+	if now := wallClock(); now != now.Round(0) {
+		t.Fatal("wallClock kept the monotonic reading")
+	}
+}
+
+// hangingStore blocks every call until its context ends, like a read on a
+// connection that died while the instance was frozen.
+type hangingStore struct{}
+
+func (hangingStore) HeadObject(ctx context.Context, _ string) (string, error) {
+	<-ctx.Done()
+	return "", ctx.Err()
+}
+
+func (hangingStore) GetObject(ctx context.Context, _ string) (io.ReadCloser, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+func TestHungS3CallsTimeOut(t *testing.T) {
+	useTempPaths(t, "e1")
+	saved := checkTimeout
+	checkTimeout = 10 * time.Millisecond
+	t.Cleanup(func() { checkTimeout = saved })
+	cfg := Config{S3Client: hangingStore{}}
+	done := make(chan error, 1)
+	go func() {
+		var st DBStatus
+		checkAndRefresh(context.Background(), cfg, &st)
+		done <- forceRefresh(context.Background(), cfg, &st)
+	}()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("forceRefresh err = %v, want DeadlineExceeded", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("a hung S3 call blocked the watcher")
 	}
 }

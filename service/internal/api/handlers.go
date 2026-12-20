@@ -87,12 +87,7 @@ func (w *statusWriter) Write(b []byte) (int, error) {
 func NewRouter(cfg Config) *chi.Mux {
 	r := chi.NewRouter()
 	r.Use(requestLogger)
-	r.Use(func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			startup.Nudge()
-			next.ServeHTTP(w, r)
-		})
-	})
+	r.Use(startup.NudgeWatcher)
 	h := &handler{cfg: cfg}
 
 	r.Route("/api/pfsrd2", func(r chi.Router) {

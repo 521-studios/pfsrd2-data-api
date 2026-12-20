@@ -191,6 +191,8 @@ func ForceRefresh(ctx context.Context) error {
 }
 
 func forceRefresh(ctx context.Context, cfg Config, status *DBStatus) error {
+	ctx, cancel := context.WithTimeout(ctx, checkTimeout)
+	defer cancel()
 	log.Printf("[startup] force refresh requested")
 	if err := downloadDB(ctx, cfg.S3Client); err != nil {
 		return err
