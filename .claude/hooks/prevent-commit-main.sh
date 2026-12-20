@@ -2,14 +2,19 @@
 # Prevent git commits to main branch in this repo.
 #
 # A commit in another repo passes even while this repo is on main, but only
-# when the command is one of three plain shapes, so the hook can tell where
-# the commit lands:
+# when the hook can tell where it lands: the word `commit` appears exactly
+# once in the whole command (quotes and backslashes ignored, heredocs and
+# messages included), there is no `$`, backtick or eval, and the first line
+# starts with one of:
 #   git commit ...              (the session cwd)
 #   git -C <dir> commit ...
 #   cd <dir> && git commit ...
-# Anything may follow the commit. Anything else (subshells, pushd, env,
-# bash -c, GIT_DIR, quoted paths, a second cd or commit) gets the old check:
-# blocked while this checkout is on main.
+# Anything else, a message that mentions "commit" included, gets the old
+# check: blocked while this checkout is on main.
+#
+# Like the original hook, it only looks at commands with `git` before the
+# word `commit`; an alias (git ci) or a variable holding "commit" was never
+# caught.
 
 input=$(cat)
 command=$(echo "$input" | jq -r '.tool_input.command // empty')
@@ -23,22 +28,20 @@ fi
 # Resolve this repo's root (hook lives at .claude/hooks/ inside the repo)
 repo_dir="$(cd "$(dirname "$0")/../.." && pwd)"
 
-# Heredoc bodies and quoted strings are blanked first, so a commit message
-# can't change the shape; a quoted path is blanked too, and falls back.
-target=$(CMD="$command" CWD="${cwd:-$PWD}" perl -e '
-  my $s = $ENV{CMD};
-  $s =~ s/<<-?[ \t]*(["\x27]?)(\w+)\1([^\n]*)\n.*?\n[ \t]*\2[ \t]*(?=\n|\z)/<<H$3/gs;
-  $s =~ s/\x27[^\x27]*\x27/\x01/g;
-  $s =~ s/"(?:\\.|[^"\\])*"/\x01/g;
-  my @commits = $s =~ /\bcommit\b/g;
-  exit if @commits != 1;
-  my $dir = qr{([^\s;&|()<>`\$\\\x01]+)};
-  # the rest of the commit segment, then anything after it
-  my $args = qr{commit\b[^;&|()`\$\n]*(?:(?:&&|\|\||[;|\n]).*)?\z}s;
-  if    ($s =~ /\A\s*git[ \t]+$args/)                               { print $ENV{CWD} }
-  elsif ($s =~ /\A\s*git[ \t]+-C[ \t]+${dir}[ \t]+$args/)            { print $1 }
-  elsif ($s =~ /\A\s*cd[ \t]+${dir}[ \t]*&&[ \t]*git[ \t]+$args/)   { print $1 }
-')
+plain=$(printf '%s' "$command" | tr -d "\"'\\\\")
+target=""
+if [ "$(printf '%s\n' "$plain" | grep -oE '\bcommit\b' | wc -l)" -eq 1 ] &&
+  ! printf '%s\n' "$plain" | grep -qE '[$`]|\beval\b'; then
+  first=$(printf '%s\n' "$plain" | head -n 1)
+  dir='([^[:space:];&|()<>]+)'
+  if printf '%s\n' "$first" | grep -qE '^[[:space:]]*git[[:space:]]+commit\b'; then
+    target="${cwd:-$PWD}"
+  else
+    target=$(printf '%s\n' "$first" | sed -nE \
+      -e "s/^[[:space:]]*git[[:space:]]+-C[[:space:]]+$dir[[:space:]]+commit\b.*/\1/p" \
+      -e "s/^[[:space:]]*cd[[:space:]]+$dir[[:space:]]*&&[[:space:]]*git[[:space:]]+commit\b.*/\1/p")
+  fi
+fi
 target="${target/#\~/$HOME}"
 case "$target" in
   "" | /*) ;;

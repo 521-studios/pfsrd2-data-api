@@ -30,11 +30,11 @@ expect() { # want_exit cwd command
 # repo on main
 expect 2 "$tmp/repo" "git commit -m x"
 expect 0 "$tmp/repo" "git -C $tmp/other commit -m x"
-expect 2 "$tmp/repo" "git -C \"$tmp/other\" commit -m x" # quoted path: old check
+expect 0 "$tmp/repo" "git -C \"$tmp/other\" commit -m x"
 expect 0 "$tmp/repo" "cd $tmp/other && git commit -m x"
 expect 0 "$tmp/other" "git commit -m x"
 expect 0 "$tmp/repo" "git -C $tmp/wt commit -m x"   # worktree on its own branch
-expect 2 "$tmp/repo" "git -C '$tmp/other' commit -m x"
+expect 0 "$tmp/repo" "git -C '$tmp/other' commit -m x"
 expect 0 "$tmp/repo" "cd ../other && git commit -m x"         # relative to cwd
 expect 0 "$tmp" "git -C other commit -m x"
 HOME="$tmp" expect 0 "$tmp/repo" "git -C ~/other commit -m x"
@@ -60,10 +60,30 @@ expect 2 "$tmp/other" "cd $tmp/repo && git -C . commit -m x"
 expect 2 "$tmp/repo" "cd $tmp/other && git -C $tmp/repo commit -m x"
 expect 2 "$tmp/repo" "cd $tmp/nowhere || git commit -m x"
 expect 2 "$tmp/repo" "cd $tmp/nowhere; git commit -m x"
-# Messages can't change the shape, and anything may follow the commit.
-expect 0 "$tmp/repo" "cd $tmp/other && git commit -m 'fix(x): cd $tmp/repo; git commit' && git push"
+expect 2 "$tmp/other" "cd $tmp/repo
+git commit -m x"                                                 # only the first line counts
+# A commit hidden by quoting, escaping, a heredoc, eval or a variable
+# still counts, so a second commit can't slip through.
+expect 2 "$tmp/other" "git -C $tmp/other commit -m x && git -C $tmp/repo \"commit\" -m y"
+expect 2 "$tmp/other" "git -C $tmp/other commit -m x && git -C $tmp/repo com\\mit -m y"
+expect 2 "$tmp/other" "git -C $tmp/other commit -m x && cd $tmp/repo && git 'commit' -m y"
+expect 2 "$tmp/repo" "git -C $tmp/other commit -m \"don't\" && git -C $tmp/repo commit -m 'x'"
+expect 2 "$tmp/repo" "git -C $tmp/other commit -m 'a <<X'
+git commit -m b
+X"
+expect 2 "$tmp/other" "git -C $tmp/other commit -m x && eval \"git -C $tmp/repo comm\"\"it\""
+expect 2 "$tmp/other" "git -C $tmp/other commit -m x && bash <<'S'
+git -C $tmp/repo commit -m y
+S"
+expect 2 "$tmp/other" "git -C $tmp/other commit -m x && C=it && git -C $tmp/repo comm\$C -m y"
+# Conservative on purpose: a message that mentions commit, or has a \$,
+# gets the old check even when the commit is in another repo.
+expect 2 "$tmp/repo" "cd $tmp/other && git commit -m 'commit tidy'"
+expect 2 "$tmp/repo" "cd $tmp/other && git commit -m 'costs \$5'"
+# Anything else in a message, or after the commit, is fine.
+expect 0 "$tmp/repo" "cd $tmp/other && git commit -m 'fix(x): cd $tmp/repo; git status' && git push"
 heredoc_msg="git -C $tmp/other commit -F - <<'MSG'
-fix(x): a commit; (cd elsewhere) \$(and so on)
+fix(x): a change; (cd elsewhere) and so on, don't worry
 
 body
 MSG
