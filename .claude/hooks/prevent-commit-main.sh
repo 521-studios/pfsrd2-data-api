@@ -1,9 +1,15 @@
 #!/bin/bash
 # Prevent git commits to main branch in this repo.
 #
-# The commit's directory is its own `git -C <dir> commit`, else a leading
-# `cd <dir> &&`, else the session cwd. A commit in another repo passes even
-# while this repo is on main; anything ambiguous gets the old check.
+# A commit in another repo passes even while this repo is on main, but only
+# when the command is one of three plain shapes, so the hook can tell where
+# the commit lands:
+#   git commit ...              (the session cwd)
+#   git -C <dir> commit ...
+#   cd <dir> && git commit ...
+# Anything may follow the commit. Anything else (subshells, pushd, env,
+# bash -c, GIT_DIR, quoted paths, a second cd or commit) gets the old check:
+# blocked while this checkout is on main.
 
 input=$(cat)
 command=$(echo "$input" | jq -r '.tool_input.command // empty')
@@ -17,24 +23,22 @@ fi
 # Resolve this repo's root (hook lives at .claude/hooks/ inside the repo)
 repo_dir="$(cd "$(dirname "$0")/../.." && pwd)"
 
-# Trust a directory only when it plainly belongs to the command's one commit;
-# anything else (several commits, cds or -C's, a cd that isn't first, bash -c)
-# leaves target empty, which falls back to the old check.
-path_re='("([^"]*)"|'\''([^'\'']*)'\''|([^[:space:]&;|]+))'
-count() { echo "$command" | grep -oE "$1" | wc -l; }
-target=""
-if [ "$(count '\bcommit\b')" = 1 ]; then
-  ncd=$(count '(^|[;&|[:space:]])cd[[:space:]]')
-  nC=$(count '\bgit[[:space:]]+-C[[:space:]]')
-  if [ "$nC" = 1 ] && [ "$ncd" = 0 ]; then
-    # only as the commit's own `git -C <dir> commit`, starting a segment
-    target=$(echo "$command" | sed -nE "s/^(.*[;&|][[:space:]]*)?git[[:space:]]+-C[[:space:]]+$path_re[[:space:]]+commit\b.*/\3\4\5/p")
-  elif [ "$nC" = 0 ] && [ "$ncd" = 1 ]; then
-    target=$(echo "$command" | sed -nE "s/^[[:space:]]*cd[[:space:]]+$path_re[[:space:]]*(&&|;).*/\2\3\4/p")
-  elif [ "$nC" = 0 ] && [ "$ncd" = 0 ]; then
-    target="${cwd:-$PWD}"
-  fi
-fi
+# Heredoc bodies and quoted strings are blanked first, so a commit message
+# can't change the shape; a quoted path is blanked too, and falls back.
+target=$(CMD="$command" CWD="${cwd:-$PWD}" perl -e '
+  my $s = $ENV{CMD};
+  $s =~ s/<<-?[ \t]*(["\x27]?)(\w+)\1([^\n]*)\n.*?\n[ \t]*\2[ \t]*(?=\n|\z)/<<H$3/gs;
+  $s =~ s/\x27[^\x27]*\x27/\x01/g;
+  $s =~ s/"(?:\\.|[^"\\])*"/\x01/g;
+  my @commits = $s =~ /\bcommit\b/g;
+  exit if @commits != 1;
+  my $dir = qr{([^\s;&|()<>`\$\\\x01]+)};
+  # the rest of the commit segment, then anything after it
+  my $args = qr{commit\b[^;&|()`\$\n]*(?:(?:&&|\|\||[;|\n]).*)?\z}s;
+  if    ($s =~ /\A\s*git[ \t]+$args/)                               { print $ENV{CWD} }
+  elsif ($s =~ /\A\s*git[ \t]+-C[ \t]+${dir}[ \t]+$args/)            { print $1 }
+  elsif ($s =~ /\A\s*cd[ \t]+${dir}[ \t]*&&[ \t]*git[ \t]+$args/)   { print $1 }
+')
 target="${target/#\~/$HOME}"
 case "$target" in
   "" | /*) ;;
@@ -43,7 +47,7 @@ esac
 
 # Commits in another repo pass. A checkout of this repo (the main one or a
 # worktree) is judged by its own branch; a target we can't resolve gets the
-# old, safe behaviour: this checkout's branch.
+# old check: this checkout's branch.
 common() { git -C "$1" rev-parse --path-format=absolute --git-common-dir 2>/dev/null; }
 check_dir="$repo_dir"
 target_common=""

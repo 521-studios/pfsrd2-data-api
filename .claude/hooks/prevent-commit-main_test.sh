@@ -30,11 +30,11 @@ expect() { # want_exit cwd command
 # repo on main
 expect 2 "$tmp/repo" "git commit -m x"
 expect 0 "$tmp/repo" "git -C $tmp/other commit -m x"
-expect 0 "$tmp/repo" "git -C \"$tmp/other\" commit -m x"
+expect 2 "$tmp/repo" "git -C \"$tmp/other\" commit -m x" # quoted path: old check
 expect 0 "$tmp/repo" "cd $tmp/other && git commit -m x"
 expect 0 "$tmp/other" "git commit -m x"
 expect 0 "$tmp/repo" "git -C $tmp/wt commit -m x"   # worktree on its own branch
-expect 0 "$tmp/repo" "git -C '$tmp/other' commit -m x"
+expect 2 "$tmp/repo" "git -C '$tmp/other' commit -m x"
 expect 0 "$tmp/repo" "cd ../other && git commit -m x"         # relative to cwd
 expect 0 "$tmp" "git -C other commit -m x"
 HOME="$tmp" expect 0 "$tmp/repo" "git -C ~/other commit -m x"
@@ -50,6 +50,28 @@ expect 2 "$tmp/other" "cd $tmp/other && git status; cd $tmp/repo; git commit -m 
 expect 2 "$tmp/repo" "git -C $tmp/other commit -m x && git commit -m y"
 expect 2 "$tmp/repo" "git commit -m 'see: git -C $tmp/other commit'"
 expect 2 "$tmp/repo" "bash -c 'cd $tmp/other && git commit -m x'"
+expect 2 "$tmp/other" "(cd $tmp/repo; git commit -m x)"
+expect 2 "$tmp/other" "pushd $tmp/repo && git commit -m x"
+expect 2 "$tmp/other" "env -C $tmp/repo git commit -m x"
+expect 2 "$tmp/other" "bash -c 'cd $tmp/repo && git commit -m x'"
+expect 2 "$tmp/other" "GIT_DIR=$tmp/repo/.git git commit -m x"
+expect 2 "$tmp/other" "git --git-dir=$tmp/repo/.git --work-tree=$tmp/repo commit -m x"
+expect 2 "$tmp/other" "cd $tmp/repo && git -C . commit -m x"
+expect 2 "$tmp/repo" "cd $tmp/other && git -C $tmp/repo commit -m x"
+expect 2 "$tmp/repo" "cd $tmp/nowhere || git commit -m x"
+expect 2 "$tmp/repo" "cd $tmp/nowhere; git commit -m x"
+# Messages can't change the shape, and anything may follow the commit.
+expect 0 "$tmp/repo" "cd $tmp/other && git commit -m 'fix(x): cd $tmp/repo; git commit' && git push"
+heredoc_msg="git -C $tmp/other commit -F - <<'MSG'
+fix(x): a commit; (cd elsewhere) \$(and so on)
+
+body
+MSG
+git -C $tmp/other log --oneline -1"
+expect 0 "$tmp/repo" "$heredoc_msg"
+expect 2 "$tmp/repo" "git commit -F - <<'MSG'
+cd $tmp/other && git -C $tmp/other commit
+MSG"
 # master counts as main
 git -C "$tmp/repo" branch -m main master
 expect 2 "$tmp/repo" "git commit -m x"
