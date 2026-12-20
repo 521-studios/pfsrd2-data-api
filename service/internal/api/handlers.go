@@ -36,7 +36,7 @@ type Config struct {
 	ImageDomain string // app domain for image redirects, e.g. "lets-roll.org"
 	// LocalRoutes registers POST /db/refresh and POST /defects. Only cmd/local
 	// sets it: the deployed Lambda is reachable anonymously, and neither route
-	// has auth yet (v28e). The hourly ETag watcher covers refresh there.
+	// has auth yet (v28e). The ETag watcher covers refresh there.
 	LocalRoutes bool
 }
 
@@ -87,6 +87,12 @@ func (w *statusWriter) Write(b []byte) (int, error) {
 func NewRouter(cfg Config) *chi.Mux {
 	r := chi.NewRouter()
 	r.Use(requestLogger)
+	r.Use(func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			startup.Nudge()
+			next.ServeHTTP(w, r)
+		})
+	})
 	h := &handler{cfg: cfg}
 
 	r.Route("/api/pfsrd2", func(r chi.Router) {

@@ -10,13 +10,32 @@ import (
 	"github.com/521studios/pfsrd2-data-api/internal/s3"
 )
 
-const defaultWatchInterval = time.Hour
+const defaultWatchInterval = 5 * time.Minute
+
+// nudges carries request arrivals to the watcher. On Lambda the ticker never
+// fires (a frozen instance barely runs between requests), so each instance
+// served its cold-start DB until AWS recycled it (xapg). Requests nudge
+// instead, and the watcher checks S3 once the wall clock says the interval
+// has passed.
+var nudges = make(chan struct{}, 1)
+
+// wallClock drops the monotonic reading, which may not advance while a Lambda
+// instance is frozen.
+func wallClock() time.Time { return time.Now().Round(0) }
+
+// Nudge tells the watcher a request arrived. It never blocks.
+func Nudge() {
+	select {
+	case nudges <- struct{}{}:
+	default:
+	}
+}
 
 // StartDBWatcher starts a background goroutine that periodically checks S3
 // for a new DB version and downloads it if the ETag changed. The goroutine
 // owns the DB status and serves ForceRefresh; it stops when ctx is done.
 //
-// The check interval defaults to 1h but can be overridden via the
+// The check interval defaults to 5m but can be overridden via the
 // WATCHER_INTERVAL environment variable (Go duration string, e.g. "30m").
 func StartDBWatcher(ctx context.Context, cfg Config) {
 	cfg.useDir()
@@ -24,16 +43,29 @@ func StartDBWatcher(ctx context.Context, cfg Config) {
 	log.Printf("[watcher] starting DB watcher (interval=%s)", interval)
 	ticker := time.NewTicker(interval)
 	status := Status()
+	now := cfg.now
+	if now == nil {
+		now = wallClock
+	}
+	last := now() // InitDB just checked
 	go func() {
 		defer ticker.Stop()
+		check := func() {
+			last = now()
+			checkAndRefresh(ctx, cfg, &status)
+			publish(status)
+		}
 		for {
 			select {
 			case <-ctx.Done():
 				log.Printf("[watcher] shutting down")
 				return
 			case <-ticker.C:
-				checkAndRefresh(ctx, cfg, &status)
-				publish(status)
+				check()
+			case <-nudges:
+				if now().Sub(last) >= interval {
+					check()
+				}
 			case reply := <-forceRequests:
 				err := forceRefresh(ctx, cfg, &status)
 				publish(status) // before replying, so a caller's next Status() sees the refresh
@@ -85,7 +117,7 @@ func watchInterval() time.Duration {
 	}
 	d, err := time.ParseDuration(raw)
 	if err != nil {
-		log.Printf("[watcher] invalid WATCHER_INTERVAL %q, using default 1h", raw)
+		log.Printf("[watcher] invalid WATCHER_INTERVAL %q, using default 5m", raw)
 		return defaultWatchInterval
 	}
 	return d

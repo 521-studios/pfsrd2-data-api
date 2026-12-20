@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -203,5 +204,57 @@ func TestForceRefreshDownloadsUnconditionally(t *testing.T) {
 	}
 	if !st.UpToDate || st.LocalEtag != "e1" {
 		t.Errorf("status = %+v", st)
+	}
+}
+
+// headCounter fails every call and counts HEADs, so watcher checks show up
+// without touching the DB files.
+type headCounter struct{ heads atomic.Int32 }
+
+func (h *headCounter) HeadObject(context.Context, string) (string, error) {
+	h.heads.Add(1)
+	return "", errUnreachable
+}
+
+func (h *headCounter) GetObject(context.Context, string) (io.ReadCloser, error) {
+	return nil, errUnreachable
+}
+
+// On Lambda the ticker never fires, so requests nudge the watcher and it
+// checks S3 once the wall clock says the interval has passed (xapg).
+func TestNudgeChecksOnceTheIntervalHasPassed(t *testing.T) {
+	t.Setenv("WATCHER_INTERVAL", "1h") // the ticker stays silent, as on Lambda
+	var clock atomic.Int64
+	clock.Store(time.Date(2026, 12, 20, 0, 0, 0, 0, time.UTC).UnixNano())
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	store := &headCounter{}
+	StartDBWatcher(ctx, Config{S3Client: store, now: func() time.Time { return time.Unix(0, clock.Load()) }})
+
+	// Watchers left by earlier tests share the package channels until their
+	// contexts' cancels land, so a single nudge or ForceRefresh can go to
+	// one of them. Send many, then sync through ForceRefresh: this watcher
+	// serves one request at a time.
+	nudge := func() {
+		for i := 0; i < 20; i++ {
+			Nudge()
+			for len(nudges) > 0 {
+				time.Sleep(time.Millisecond)
+			}
+		}
+		for i := 0; i < 5; i++ {
+			_ = ForceRefresh(ctx)
+		}
+	}
+
+	clock.Add(int64(59 * time.Minute))
+	nudge()
+	if n := store.heads.Load(); n != 0 {
+		t.Fatalf("checked S3 %d times before the interval passed", n)
+	}
+	clock.Add(int64(time.Minute))
+	nudge() // the first nudge checks; the rest fall inside the new interval
+	if n := store.heads.Load(); n != 1 {
+		t.Fatalf("heads = %d after the interval passed, want exactly 1", n)
 	}
 }
