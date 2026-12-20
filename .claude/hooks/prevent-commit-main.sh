@@ -13,22 +13,26 @@
 # check: blocked while this checkout is on main.
 #
 # Like the original hook, it only looks at commands with `git` before the
-# word `commit`; an alias (git ci) or a variable holding "commit" was never
+# word `commit`; an alias (git ci) or a variable holding "commit" is not
 # caught.
 
 input=$(cat)
 command=$(echo "$input" | jq -r '.tool_input.command // empty')
 cwd=$(echo "$input" | jq -r '.cwd // empty')
 
+# Line continuations joined, quote characters and backslashes deleted: what
+# bash will see as words, near enough to find `commit` in `com""mit` too.
+joined="${command//\\$'\n'/ }"
+plain=$(printf '%s' "$joined" | tr -d "\"'\\\\")
+
 # Only care about git commit commands
-if ! echo "$command" | grep -qE '\bgit\b.*\bcommit\b'; then
+if ! printf '%s\n' "$plain" | grep -qE '\bgit\b.*\bcommit\b'; then
   exit 0
 fi
 
 # Resolve this repo's root (hook lives at .claude/hooks/ inside the repo)
 repo_dir="$(cd "$(dirname "$0")/../.." && pwd)"
 
-plain=$(printf '%s' "$command" | tr -d "\"'\\\\")
 target=""
 if [ "$(printf '%s\n' "$plain" | grep -oE '\bcommit\b' | wc -l)" -eq 1 ] &&
   ! printf '%s\n' "$plain" | grep -qE '[$`]|\beval\b'; then
@@ -49,21 +53,27 @@ case "$target" in
 esac
 
 # Commits in another repo pass. A checkout of this repo (the main one or a
-# worktree) is judged by its own branch; a target we can't resolve gets the
-# old check: this checkout's branch.
+# worktree) is judged by its own branch. A target we can't resolve gets the
+# old check, this checkout's branch, plus the cwd's when the cwd is a
+# checkout of this repo too.
 common() { git -C "$1" rev-parse --path-format=absolute --git-common-dir 2>/dev/null; }
-check_dir="$repo_dir"
+ours=$(common "$repo_dir")
+check_dirs=("$repo_dir")
 target_common=""
 [ -n "$target" ] && target_common=$(common "$target")
 if [ -n "$target_common" ]; then
-  [ "$target_common" != "$(common "$repo_dir")" ] && exit 0
-  check_dir=$(git -C "$target" rev-parse --show-toplevel)
+  [ "$target_common" != "$ours" ] && exit 0
+  check_dirs=("$(git -C "$target" rev-parse --show-toplevel)")
+elif [ -n "$cwd" ] && [ "$(common "$cwd")" = "$ours" ]; then
+  check_dirs+=("$(git -C "$cwd" rev-parse --show-toplevel)")
 fi
 
-branch=$(git -C "$check_dir" branch --show-current 2>/dev/null)
-if [ "$branch" = "main" ] || [ "$branch" = "master" ]; then
-  echo "BLOCKED: Cannot commit to '$branch' in $check_dir. Create a feature branch first." >&2
-  exit 2
-fi
+for check_dir in "${check_dirs[@]}"; do
+  branch=$(git -C "$check_dir" branch --show-current 2>/dev/null)
+  if [ "$branch" = "main" ] || [ "$branch" = "master" ]; then
+    echo "BLOCKED: Cannot commit to '$branch' in $check_dir. Create a feature branch first." >&2
+    exit 2
+  fi
+done
 
 exit 0

@@ -76,6 +76,13 @@ expect 2 "$tmp/other" "git -C $tmp/other commit -m x && bash <<'S'
 git -C $tmp/repo commit -m y
 S"
 expect 2 "$tmp/other" "git -C $tmp/other commit -m x && C=it && git -C $tmp/repo comm\$C -m y"
+expect 2 "$tmp/repo" "git -C $tmp/other commit -m x && git -C $tmp/repo comm\`echo it\` -m y"
+expect 2 "$tmp/repo" "git \\
+commit -m x"                                                     # line continuation
+expect 2 "$tmp/repo" "git com\"\"mit -m x"
+# A cd that doesn't run before the commit (background, pipe) is no cd.
+expect 2 "$tmp/repo" "cd $tmp/other & git commit -m x"
+expect 2 "$tmp/repo" "cd $tmp/other | git commit -m x"
 # Conservative on purpose: a message that mentions commit, or has a \$,
 # gets the old check even when the commit is in another repo.
 expect 2 "$tmp/repo" "cd $tmp/other && git commit -m 'commit tidy'"
@@ -103,6 +110,10 @@ git -C "$tmp/wt" switch -q main
 expect 0 "$tmp/repo" "git commit -m x"
 expect 2 "$tmp/repo" "git -C $tmp/wt commit -m x"
 expect 2 "$tmp/wt" "git commit -m x"
+# Shapes the hook can't read fall back to this checkout's branch and the cwd's.
+expect 2 "$tmp/wt" "(git commit -m x)"
+expect 2 "$tmp/wt" "{ git commit -m x; }"
+expect 0 "$tmp/other" "(git commit -m x)"
 
 [ "$fail" = 0 ] && echo "all hook checks passed"
 exit "$fail"
