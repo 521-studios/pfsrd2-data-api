@@ -34,8 +34,26 @@ expect 0 "$tmp/repo" "git -C \"$tmp/other\" commit -m x"
 expect 0 "$tmp/repo" "cd $tmp/other && git commit -m x"
 expect 0 "$tmp/other" "git commit -m x"
 expect 0 "$tmp/repo" "git -C $tmp/wt commit -m x"   # worktree on its own branch
+expect 0 "$tmp/repo" "git -C '$tmp/other' commit -m x"
+expect 0 "$tmp/repo" "cd ../other && git commit -m x"         # relative to cwd
+expect 0 "$tmp" "git -C other commit -m x"
+HOME="$tmp" expect 0 "$tmp/repo" "git -C ~/other commit -m x"
 expect 2 "$tmp/repo" "git -C $tmp/nowhere commit -m x" # unresolvable: this checkout's branch
 expect 0 "$tmp/repo" "git status"
+# A -C or cd that isn't the commit's own must not let a commit through.
+expect 2 "$tmp/repo" "git -C $tmp/other status && git commit -m x"
+expect 2 "$tmp/repo" "git -C $tmp/other log | head; git commit -m x"
+expect 2 "$tmp/other" "git -C $tmp/repo commit -m x && git -C $tmp/other status"
+expect 2 "$tmp/repo" "cd $tmp/other; cd -; git commit -m x"
+expect 2 "$tmp/repo" "cd $tmp/other && cd $tmp/repo && git commit -m x"
+expect 2 "$tmp/other" "cd $tmp/other && git status; cd $tmp/repo; git commit -m x"
+expect 2 "$tmp/repo" "git -C $tmp/other commit -m x && git commit -m y"
+expect 2 "$tmp/repo" "git commit -m 'see: git -C $tmp/other commit'"
+expect 2 "$tmp/repo" "bash -c 'cd $tmp/other && git commit -m x'"
+# master counts as main
+git -C "$tmp/repo" branch -m main master
+expect 2 "$tmp/repo" "git commit -m x"
+git -C "$tmp/repo" branch -m master main
 # repo on a feature branch, worktree on main
 git -C "$tmp/wt" switch -q --detach
 git -C "$tmp/repo" switch -q -c feature
