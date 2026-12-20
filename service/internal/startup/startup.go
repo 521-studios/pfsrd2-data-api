@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync/atomic"
+	"time"
 
 	"github.com/521studios/pfsrd2-data-api/internal/db"
 	"github.com/521studios/pfsrd2-data-api/internal/s3"
@@ -24,9 +25,10 @@ var (
 type Config struct {
 	BucketName    string
 	ImageDomain   string
-	WatchInterval string // e.g. "1h"
+	WatchInterval string // e.g. "5m"
 	S3Client      objectStore
-	Dir           string // where the DB and ETag files live; empty keeps /tmp
+	Dir           string           // where the DB and ETag files live; empty keeps /tmp
+	now           func() time.Time // the watcher's clock; nil = wallClock (tests set it)
 }
 
 // useDir points the DB and ETag files at cfg.Dir when it is set. Only the
@@ -189,6 +191,8 @@ func ForceRefresh(ctx context.Context) error {
 }
 
 func forceRefresh(ctx context.Context, cfg Config, status *DBStatus) error {
+	ctx, cancel := context.WithTimeout(ctx, checkTimeout)
+	defer cancel()
 	log.Printf("[startup] force refresh requested")
 	if err := downloadDB(ctx, cfg.S3Client); err != nil {
 		return err

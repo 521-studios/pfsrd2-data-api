@@ -24,5 +24,5 @@ variable "lambda_zip_path" {
 variable "watcher_interval" {
   description = "DB watcher check interval (Go duration string)"
   type        = string
-  default     = "1h"
+  default     = "5m"
 }

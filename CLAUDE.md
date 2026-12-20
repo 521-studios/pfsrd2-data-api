@@ -14,7 +14,7 @@ docker compose up
 
 - **Lambda** (`service/main.go`): cold start downloads SQLite DB from S3, serves via chi router
 - **Local dev** (`service/cmd/local/main.go`): same code, plain net/http, Air hot-reload
-- **DB watcher**: hourly background goroutine checks S3 ETag, auto-refreshes if changed
+- **DB watcher**: background goroutine checks the S3 ETag (every `WATCHER_INTERVAL`, default 5m) and refreshes if it changed. On Lambda the ticker never fires while frozen, so each request nudges the watcher and it checks once the wall-clock interval has passed (xapg)
 - **Indexer**: Python in `pfsrd2-parser/pfsrd2/indexer/` — builds the DB and uploads to S3
 
 ## Terraform Ownership
