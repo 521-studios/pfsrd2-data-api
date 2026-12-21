@@ -84,7 +84,7 @@ s3://521studios-{env}-pfsrd2-data/
 ## Deploy
 
 ### Staging
-Deploys automatically on push to `main`. Trigger manually:
+Deploys automatically on push to `main`. Manual dispatch also runs only from `main`: the staging environment's branch policy refuses any other ref before a step runs.
 ```bash
 gh workflow run deploy.yml --ref main --field environment=staging
 ```
