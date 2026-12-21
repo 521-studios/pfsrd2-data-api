@@ -132,10 +132,15 @@ data "aws_iam_policy_document" "lambda_assume" {
   }
 }
 
+data "aws_caller_identity" "current" {}
+
+# The deploy role may only create or change this role under 521-infra's
+# runtime boundary.
 resource "aws_iam_role" "lambda" {
-  name               = "${local.name}-${var.env}-lambda"
-  assume_role_policy = data.aws_iam_policy_document.lambda_assume.json
-  tags               = local.tags
+  name                 = "${local.name}-${var.env}-lambda"
+  assume_role_policy   = data.aws_iam_policy_document.lambda_assume.json
+  permissions_boundary = "arn:aws:iam::${data.aws_caller_identity.current.account_id}:policy/${local.name}-${var.env}-runtime-boundary"
+  tags                 = local.tags
 }
 
 resource "aws_iam_role_policy_attachment" "lambda_basic" {
