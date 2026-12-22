@@ -1145,6 +1145,9 @@ components:
           type: string
         last_refreshed:
           type: string
+        last_error:
+          type: string
+          description: The watcher's last failed S3 check or refresh. Absent once one succeeds.
 
     TemplateApplyRequest:
       type: object

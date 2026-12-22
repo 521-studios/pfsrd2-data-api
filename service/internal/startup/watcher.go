@@ -17,8 +17,11 @@ const defaultWatchInterval = 5 * time.Minute
 // fires (a frozen instance barely runs between requests), so each instance
 // served its cold-start DB until AWS recycled it (xapg). Requests nudge
 // instead, and the watcher checks S3 once the wall clock says the interval
-// has passed.
-var nudges = make(chan struct{}, 1)
+// has passed. Each nudge carries a channel the watcher closes when it is
+// done: the request waits for a check it started, because once the request
+// returns Lambda freezes the instance and the check stalls until its
+// timeout (kvkx). Unbuffered, so a watcher that is already busy is skipped.
+var nudges = make(chan chan struct{})
 
 // wallClock drops the monotonic reading, which may not advance while a Lambda
 // instance is frozen.
@@ -29,12 +32,19 @@ func wallClock() time.Time { return time.Now().Round(0) }
 // would block every later check.
 var checkTimeout = 2 * time.Minute
 
-// NudgeWatcher is middleware that tells the watcher a request arrived. It
-// never blocks the request.
+// NudgeWatcher is middleware that tells the watcher a request arrived and,
+// when that starts a check, holds the request until the check is done. A
+// Lambda instance serves one request at a time, so only this request pays:
+// a HEAD every interval, a download when the DB changed.
 func NudgeWatcher(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		done := make(chan struct{})
 		select {
-		case nudges <- struct{}{}:
+		case nudges <- done:
+			select {
+			case <-done:
+			case <-r.Context().Done():
+			}
 		default:
 		}
 		next.ServeHTTP(w, r)
@@ -72,10 +82,11 @@ func StartDBWatcher(ctx context.Context, cfg Config) {
 				return
 			case <-ticker.C:
 				check()
-			case <-nudges:
+			case done := <-nudges:
 				if now().Sub(last) >= interval {
 					check()
 				}
+				close(done)
 			case reply := <-forceRequests:
 				err := forceRefresh(ctx, cfg, &status)
 				publish(status) // before replying, so a caller's next Status() sees the refresh
@@ -94,6 +105,7 @@ func checkAndRefresh(ctx context.Context, cfg Config, status *DBStatus) {
 	s3Etag, err := cfg.S3Client.HeadObject(ctx, s3.DBKey)
 	if err != nil {
 		log.Printf("[watcher] HEAD failed: %v", err)
+		status.LastError = "head: " + err.Error()
 		return
 	}
 	status.S3Etag = s3Etag
@@ -102,14 +114,18 @@ func checkAndRefresh(ctx context.Context, cfg Config, status *DBStatus) {
 	if local == s3Etag {
 		log.Printf("[watcher] DB up to date (etag=%s)", s3Etag)
 		status.UpToDate = true
+		status.LastError = ""
 		return
 	}
 
 	log.Printf("[watcher] DB changed (local=%s s3=%s), refreshing …", local, s3Etag)
+	status.UpToDate = false
 	if err := downloadDB(ctx, cfg.S3Client); err != nil {
 		log.Printf("[watcher] refresh failed: %v", err)
+		status.LastError = "refresh: " + err.Error()
 		return
 	}
+	status.LastError = ""
 	writeEtag(s3Etag)
 	status.LocalEtag = s3Etag
 	status.UpToDate = true

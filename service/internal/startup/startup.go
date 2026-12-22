@@ -52,6 +52,9 @@ type DBStatus struct {
 	UpToDate      bool   `json:"up_to_date"`
 	LastChecked   string `json:"last_checked"`
 	LastRefreshed string `json:"last_refreshed"`
+	// LastError is the watcher's last failed check or refresh; empty once
+	// one succeeds.
+	LastError string `json:"last_error,omitempty"`
 }
 
 // published is the latest status snapshot. Only the current owner writes the
