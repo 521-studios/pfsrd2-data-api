@@ -36,6 +36,10 @@ func TestWatcherStatusAndForceRefreshConcurrently(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	StartDBWatcher(ctx, Config{S3Client: unreachableStore{}})
+	handler := NudgeWatcher(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	nudge := func() {
+		handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/", nil))
+	}
 
 	var wg sync.WaitGroup
 	for i := 0; i < 8; i++ {
@@ -44,6 +48,7 @@ func TestWatcherStatusAndForceRefreshConcurrently(t *testing.T) {
 			defer wg.Done()
 			for j := 0; j < 20; j++ {
 				_ = Status()
+				nudge()
 				if err := ForceRefresh(ctx); !errors.Is(err, errUnreachable) {
 					t.Errorf("ForceRefresh err = %v, want %v", err, errUnreachable)
 				}
@@ -54,6 +59,7 @@ func TestWatcherStatusAndForceRefreshConcurrently(t *testing.T) {
 
 	deadline := time.Now().Add(time.Second)
 	for Status().LastChecked == "" {
+		nudge()
 		if time.Now().After(deadline) {
 			t.Fatal("watcher never published a status")
 		}
@@ -152,7 +158,20 @@ func TestInitDB(t *testing.T) {
 		if err := InitDB(context.Background(), Config{S3Client: unreachableStore{}}); err != nil {
 			t.Fatal(err)
 		}
-		if got := Status(); got.UpToDate || got.LocalEtag != "old-etag" {
+		if got := Status(); got.UpToDate || got.LocalEtag != "old-etag" || !strings.HasPrefix(got.LastError, "head: ") {
+			t.Errorf("status = %+v", got)
+		}
+	})
+	t.Run("download failure serves stale local copy", func(t *testing.T) {
+		useTempPaths(t, "old-etag")
+		store := &fakeStore{etag: "new-etag", getErr: errUnreachable}
+		if err := InitDB(context.Background(), Config{S3Client: store}); err != nil {
+			t.Fatal(err)
+		}
+		if got := readFile(t, dbPath); got != "old" {
+			t.Errorf("db = %q, want old", got)
+		}
+		if got := Status(); got.UpToDate || got.LocalEtag != "old-etag" || !strings.HasPrefix(got.LastError, "refresh: ") {
 			t.Errorf("status = %+v", got)
 		}
 	})
@@ -183,7 +202,7 @@ func TestCheckAndRefresh(t *testing.T) {
 	t.Run("download failure keeps old copy", func(t *testing.T) {
 		useTempPaths(t, "e1")
 		store := &fakeStore{etag: "e2", getErr: errUnreachable}
-		st := DBStatus{LocalEtag: "e1"}
+		st := DBStatus{LocalEtag: "e1", UpToDate: true} // as the last check left it
 		checkAndRefresh(context.Background(), Config{S3Client: store}, &st)
 		if got := readFile(t, dbPath); got != "old" {
 			t.Errorf("db = %q, want old", got)
@@ -191,20 +210,46 @@ func TestCheckAndRefresh(t *testing.T) {
 		if st.UpToDate || st.LocalEtag != "e1" || st.S3Etag != "e2" || st.LastRefreshed != "" {
 			t.Errorf("status = %+v", st)
 		}
+		if !strings.HasPrefix(st.LastError, "refresh: ") {
+			t.Errorf("last_error = %q, want the refresh failure", st.LastError)
+		}
+		// The next check that succeeds clears it.
+		store.getErr, store.body = nil, "new"
+		checkAndRefresh(context.Background(), Config{S3Client: store}, &st)
+		if !st.UpToDate || st.LastError != "" {
+			t.Errorf("after a good refresh: status = %+v", st)
+		}
+		st.LastError = "head: earlier failure"
+		checkAndRefresh(context.Background(), Config{S3Client: store}, &st)
+		if st.LastError != "" {
+			t.Errorf("an up-to-date check left last_error = %q", st.LastError)
+		}
+	})
+	t.Run("HEAD failure is reported", func(t *testing.T) {
+		useTempPaths(t, "e1")
+		st := DBStatus{LocalEtag: "e1"}
+		checkAndRefresh(context.Background(), Config{S3Client: &headCounter{}}, &st)
+		if !strings.HasPrefix(st.LastError, "head: ") {
+			t.Errorf("last_error = %q, want the HEAD failure", st.LastError)
+		}
 	})
 }
 
 func TestForceRefreshDownloadsUnconditionally(t *testing.T) {
 	useTempPaths(t, "e1")
-	store := &fakeStore{etag: "e1", body: "fresh"}
-	var st DBStatus
+	store := &fakeStore{etag: "e1", body: "fresh", getErr: errUnreachable}
+	st := DBStatus{LocalEtag: "e1", UpToDate: true}
+	if err := forceRefresh(context.Background(), Config{S3Client: store}, &st); err == nil || !strings.HasPrefix(st.LastError, "refresh: ") {
+		t.Fatalf("failed refresh: err=%v last_error=%q", err, st.LastError)
+	}
+	store.getErr = nil
 	if err := forceRefresh(context.Background(), Config{S3Client: store}, &st); err != nil {
 		t.Fatal(err)
 	}
 	if store.downloads != 1 || readFile(t, dbPath) != "fresh" {
 		t.Errorf("downloads=%d db=%q", store.downloads, readFile(t, dbPath))
 	}
-	if !st.UpToDate || st.LocalEtag != "e1" {
+	if !st.UpToDate || st.LocalEtag != "e1" || st.LastError != "" {
 		t.Errorf("status = %+v", st)
 	}
 }
@@ -241,9 +286,6 @@ func TestNudgeChecksOnceTheIntervalHasPassed(t *testing.T) {
 	nudge := func() {
 		for i := 0; i < 20; i++ {
 			handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/", nil))
-			for len(nudges) > 0 {
-				time.Sleep(time.Millisecond)
-			}
 		}
 		for i := 0; i < 5; i++ {
 			_ = ForceRefresh(ctx)
@@ -260,6 +302,109 @@ func TestNudgeChecksOnceTheIntervalHasPassed(t *testing.T) {
 	if n := store.heads.Load(); n != 1 {
 		t.Fatalf("heads = %d after the interval passed, want exactly 1", n)
 	}
+}
+
+// gatedStore holds every HEAD until release is closed, and says when one
+// has started.
+type gatedStore struct {
+	started chan struct{}
+	release chan struct{}
+}
+
+func (g *gatedStore) HeadObject(context.Context, string) (string, error) {
+	select {
+	case g.started <- struct{}{}:
+	default:
+	}
+	<-g.release
+	return "", errUnreachable
+}
+
+func (g *gatedStore) GetObject(context.Context, string) (io.ReadCloser, error) {
+	return nil, errUnreachable
+}
+
+// startHeldCheck starts a watcher whose HEAD waits for store.release, sends
+// requests carrying reqCtx until one of them starts a check, and returns once
+// that check is running. served counts requests that reached the handler.
+func startHeldCheck(t *testing.T, reqCtx context.Context) (store *gatedStore, handler http.Handler, served *atomic.Int32) {
+	t.Helper()
+	t.Setenv("WATCHER_INTERVAL", "1h")
+	var clock atomic.Int64
+	clock.Store(time.Date(2026, 12, 22, 0, 0, 0, 0, time.UTC).UnixNano())
+	ctx, cancel := context.WithCancel(context.Background())
+	store = &gatedStore{started: make(chan struct{}, 1), release: make(chan struct{})}
+	t.Cleanup(func() {
+		select {
+		case <-store.release:
+		default:
+			close(store.release)
+		}
+		cancel()
+	})
+	StartDBWatcher(ctx, Config{S3Client: store, now: func() time.Time { return time.Unix(0, clock.Load()) }})
+	clock.Add(int64(time.Hour))
+
+	served = new(atomic.Int32)
+	handler = NudgeWatcher(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { served.Add(1) }))
+	// A watcher left by an earlier test may take a nudge before its cancel
+	// lands; keep sending until this one starts its check.
+	deadline := time.After(5 * time.Second)
+	for {
+		go handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/", nil).WithContext(reqCtx))
+		select {
+		case <-store.started:
+			return store, handler, served
+		case <-time.After(10 * time.Millisecond):
+		case <-deadline:
+			t.Fatal("the watcher never started a check")
+		}
+	}
+}
+
+// Lambda freezes the instance once a request returns, so a check the request
+// started must finish before the request is served (kvkx). Other requests
+// that arrive meanwhile don't wait for it.
+func TestNudgeHoldsTheRequestUntilTheCheckIsDone(t *testing.T) {
+	store, handler, served := startHeldCheck(t, context.Background())
+	before := served.Load()
+	time.Sleep(20 * time.Millisecond)
+	if served.Load() != before {
+		t.Fatal("a request was served while the check it started was still running")
+	}
+
+	busy := make(chan struct{})
+	go func() {
+		handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/", nil))
+		close(busy)
+	}()
+	select {
+	case <-busy:
+	case <-time.After(5 * time.Second):
+		t.Fatal("a request waited on a check another request started")
+	}
+
+	close(store.release)
+	waitFor(t, func() bool { return served.Load() > before+1 })
+}
+
+// A held request whose own context ends is served without waiting further.
+func TestHeldRequestReturnsWhenItsContextEnds(t *testing.T) {
+	reqCtx, cancel := context.WithCancel(context.Background())
+	_, _, served := startHeldCheck(t, reqCtx)
+	before := served.Load()
+	cancel()
+	waitFor(t, func() bool { return served.Load() > before })
+}
+
+func waitFor(t *testing.T, cond func() bool) {
+	t.Helper()
+	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(time.Millisecond) {
+		if cond() {
+			return
+		}
+	}
+	t.Fatal("condition not met within 5s")
 }
 
 func TestWallClockHasNoMonotonicReading(t *testing.T) {
