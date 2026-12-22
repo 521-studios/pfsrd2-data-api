@@ -51,17 +51,19 @@ func NudgeWatcher(next http.Handler) http.Handler {
 	})
 }
 
-// StartDBWatcher starts a background goroutine that periodically checks S3
-// for a new DB version and downloads it if the ETag changed. The goroutine
-// owns the DB status and serves ForceRefresh; it stops when ctx is done.
+// StartDBWatcher starts a background goroutine that checks S3 for a new DB
+// version, at most once per interval and only when a request nudges it, and
+// downloads it if the ETag changed. There is no ticker: on Lambda a tick
+// delivered on thaw would start a check no request waits for (kvkx). The
+// goroutine owns the DB status and serves ForceRefresh; it stops when ctx is
+// done.
 //
-// The check interval defaults to 5m but can be overridden via the
+// The interval defaults to 5m but can be overridden via the
 // WATCHER_INTERVAL environment variable (Go duration string, e.g. "30m").
 func StartDBWatcher(ctx context.Context, cfg Config) {
 	cfg.useDir()
 	interval := watchInterval()
 	log.Printf("[watcher] starting DB watcher (interval=%s)", interval)
-	ticker := time.NewTicker(interval)
 	status := Status()
 	now := cfg.now
 	if now == nil {
@@ -69,7 +71,6 @@ func StartDBWatcher(ctx context.Context, cfg Config) {
 	}
 	last := now() // InitDB just checked
 	go func() {
-		defer ticker.Stop()
 		check := func() {
 			last = now()
 			checkAndRefresh(ctx, cfg, &status)
@@ -80,8 +81,6 @@ func StartDBWatcher(ctx context.Context, cfg Config) {
 			case <-ctx.Done():
 				log.Printf("[watcher] shutting down")
 				return
-			case <-ticker.C:
-				check()
 			case done := <-nudges:
 				if now().Sub(last) >= interval {
 					check()
@@ -125,17 +124,18 @@ func checkAndRefresh(ctx context.Context, cfg Config, status *DBStatus) {
 		status.LastError = "refresh: " + err.Error()
 		return
 	}
-	status.LastError = ""
 	writeEtag(s3Etag)
 	status.LocalEtag = s3Etag
-	status.UpToDate = true
 	status.LastRefreshed = time.Now().UTC().Format(time.RFC3339)
 
 	if err := openAndSet(); err != nil {
 		log.Printf("[watcher] reopen failed after refresh: %v", err)
-	} else {
-		log.Printf("[watcher] DB refreshed (etag=%s)", s3Etag)
+		status.LastError = "reopen: " + err.Error()
+		return
 	}
+	status.UpToDate = true
+	status.LastError = ""
+	log.Printf("[watcher] DB refreshed (etag=%s)", s3Etag)
 }
 
 func watchInterval() time.Duration {

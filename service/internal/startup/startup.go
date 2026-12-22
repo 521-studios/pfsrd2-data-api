@@ -81,6 +81,7 @@ func InitDB(ctx context.Context, cfg Config) error {
 		if _, statErr := os.Stat(dbPath); statErr == nil {
 			log.Printf("[startup] head db failed (%v), using stale local DB", err)
 			status.LocalEtag = readEtag()
+			status.LastError = "head: " + err.Error()
 			return openAndSet()
 		}
 		return fmt.Errorf("head db: %w", err)
@@ -101,6 +102,7 @@ func InitDB(ctx context.Context, cfg Config) error {
 		// If download fails but we have a local copy, use it.
 		if _, statErr := os.Stat(dbPath); statErr == nil {
 			log.Printf("[startup] download failed (%v), using stale local DB", err)
+			status.LastError = "refresh: " + err.Error()
 			return openAndSet()
 		}
 		return fmt.Errorf("download db: %w", err)
@@ -198,6 +200,7 @@ func forceRefresh(ctx context.Context, cfg Config, status *DBStatus) error {
 	defer cancel()
 	log.Printf("[startup] force refresh requested")
 	if err := downloadDB(ctx, cfg.S3Client); err != nil {
+		status.LastError = "refresh: " + err.Error()
 		return err
 	}
 	s3Etag, err := cfg.S3Client.HeadObject(ctx, s3.DBKey)
@@ -211,8 +214,11 @@ func forceRefresh(ctx context.Context, cfg Config, status *DBStatus) error {
 	}
 
 	if err := openAndSet(); err != nil {
+		status.UpToDate = false
+		status.LastError = "reopen: " + err.Error()
 		return fmt.Errorf("reopen after refresh: %w", err)
 	}
+	status.LastError = ""
 	log.Printf("[startup] force refresh done (etag=%s)", s3Etag)
 	return nil
 }

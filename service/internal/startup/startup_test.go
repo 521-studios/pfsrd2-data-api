@@ -36,6 +36,10 @@ func TestWatcherStatusAndForceRefreshConcurrently(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	StartDBWatcher(ctx, Config{S3Client: unreachableStore{}})
+	handler := NudgeWatcher(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	nudge := func() {
+		handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/", nil))
+	}
 
 	var wg sync.WaitGroup
 	for i := 0; i < 8; i++ {
@@ -44,6 +48,7 @@ func TestWatcherStatusAndForceRefreshConcurrently(t *testing.T) {
 			defer wg.Done()
 			for j := 0; j < 20; j++ {
 				_ = Status()
+				nudge()
 				if err := ForceRefresh(ctx); !errors.Is(err, errUnreachable) {
 					t.Errorf("ForceRefresh err = %v, want %v", err, errUnreachable)
 				}
@@ -54,6 +59,7 @@ func TestWatcherStatusAndForceRefreshConcurrently(t *testing.T) {
 
 	deadline := time.Now().Add(time.Second)
 	for Status().LastChecked == "" {
+		nudge()
 		if time.Now().After(deadline) {
 			t.Fatal("watcher never published a status")
 		}
@@ -152,7 +158,7 @@ func TestInitDB(t *testing.T) {
 		if err := InitDB(context.Background(), Config{S3Client: unreachableStore{}}); err != nil {
 			t.Fatal(err)
 		}
-		if got := Status(); got.UpToDate || got.LocalEtag != "old-etag" {
+		if got := Status(); got.UpToDate || got.LocalEtag != "old-etag" || !strings.HasPrefix(got.LastError, "head: ") {
 			t.Errorf("status = %+v", got)
 		}
 	})
@@ -218,15 +224,19 @@ func TestCheckAndRefresh(t *testing.T) {
 
 func TestForceRefreshDownloadsUnconditionally(t *testing.T) {
 	useTempPaths(t, "e1")
-	store := &fakeStore{etag: "e1", body: "fresh"}
-	var st DBStatus
+	store := &fakeStore{etag: "e1", body: "fresh", getErr: errUnreachable}
+	st := DBStatus{LocalEtag: "e1", UpToDate: true}
+	if err := forceRefresh(context.Background(), Config{S3Client: store}, &st); err == nil || !strings.HasPrefix(st.LastError, "refresh: ") {
+		t.Fatalf("failed refresh: err=%v last_error=%q", err, st.LastError)
+	}
+	store.getErr = nil
 	if err := forceRefresh(context.Background(), Config{S3Client: store}, &st); err != nil {
 		t.Fatal(err)
 	}
 	if store.downloads != 1 || readFile(t, dbPath) != "fresh" {
 		t.Errorf("downloads=%d db=%q", store.downloads, readFile(t, dbPath))
 	}
-	if !st.UpToDate || st.LocalEtag != "e1" {
+	if !st.UpToDate || st.LocalEtag != "e1" || st.LastError != "" {
 		t.Errorf("status = %+v", st)
 	}
 }
@@ -301,42 +311,76 @@ func (g *gatedStore) GetObject(context.Context, string) (io.ReadCloser, error) {
 	return nil, errUnreachable
 }
 
-// Lambda freezes the instance once a request returns, so a check the request
-// started must finish before the request is served (kvkx).
-func TestNudgeHoldsTheRequestUntilTheCheckIsDone(t *testing.T) {
+// startHeldCheck starts a watcher whose HEAD waits for store.release, sends
+// requests carrying reqCtx until one of them starts a check, and returns once
+// that check is running. served counts requests that reached the handler.
+func startHeldCheck(t *testing.T, reqCtx context.Context) (store *gatedStore, handler http.Handler, served *atomic.Int32) {
+	t.Helper()
 	t.Setenv("WATCHER_INTERVAL", "1h")
 	var clock atomic.Int64
 	clock.Store(time.Date(2026, 12, 22, 0, 0, 0, 0, time.UTC).UnixNano())
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	store := &gatedStore{started: make(chan struct{}, 1), release: make(chan struct{})}
+	store = &gatedStore{started: make(chan struct{}, 1), release: make(chan struct{})}
+	t.Cleanup(func() {
+		select {
+		case <-store.release:
+		default:
+			close(store.release)
+		}
+		cancel()
+	})
 	StartDBWatcher(ctx, Config{S3Client: store, now: func() time.Time { return time.Unix(0, clock.Load()) }})
 	clock.Add(int64(time.Hour))
 
-	var served atomic.Int32
-	handler := NudgeWatcher(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { served.Add(1) }))
-	request := func() {
-		handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/", nil))
-	}
+	served = new(atomic.Int32)
+	handler = NudgeWatcher(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { served.Add(1) }))
 	// A watcher left by an earlier test may take a nudge before its cancel
 	// lands; keep sending until this one starts its check.
 	deadline := time.After(5 * time.Second)
-	for started := false; !started; {
-		go request()
+	for {
+		go handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/", nil).WithContext(reqCtx))
 		select {
 		case <-store.started:
-			started = true
+			return store, handler, served
 		case <-time.After(10 * time.Millisecond):
 		case <-deadline:
 			t.Fatal("the watcher never started a check")
 		}
 	}
+}
+
+// Lambda freezes the instance once a request returns, so a check the request
+// started must finish before the request is served (kvkx). Other requests
+// that arrive meanwhile don't wait for it.
+func TestNudgeHoldsTheRequestUntilTheCheckIsDone(t *testing.T) {
+	store, handler, served := startHeldCheck(t, context.Background())
 	before := served.Load()
 	time.Sleep(20 * time.Millisecond)
 	if served.Load() != before {
 		t.Fatal("a request was served while the check it started was still running")
 	}
+
+	busy := make(chan struct{})
+	go func() {
+		handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/", nil))
+		close(busy)
+	}()
+	select {
+	case <-busy:
+	case <-time.After(5 * time.Second):
+		t.Fatal("a request waited on a check another request started")
+	}
+
 	close(store.release)
+	waitFor(t, func() bool { return served.Load() > before+1 })
+}
+
+// A held request whose own context ends is served without waiting further.
+func TestHeldRequestReturnsWhenItsContextEnds(t *testing.T) {
+	reqCtx, cancel := context.WithCancel(context.Background())
+	_, _, served := startHeldCheck(t, reqCtx)
+	before := served.Load()
+	cancel()
 	waitFor(t, func() bool { return served.Load() > before })
 }
 
