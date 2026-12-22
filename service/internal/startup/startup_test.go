@@ -162,6 +162,19 @@ func TestInitDB(t *testing.T) {
 			t.Errorf("status = %+v", got)
 		}
 	})
+	t.Run("download failure serves stale local copy", func(t *testing.T) {
+		useTempPaths(t, "old-etag")
+		store := &fakeStore{etag: "new-etag", getErr: errUnreachable}
+		if err := InitDB(context.Background(), Config{S3Client: store}); err != nil {
+			t.Fatal(err)
+		}
+		if got := readFile(t, dbPath); got != "old" {
+			t.Errorf("db = %q, want old", got)
+		}
+		if got := Status(); got.UpToDate || got.LocalEtag != "old-etag" || !strings.HasPrefix(got.LastError, "refresh: ") {
+			t.Errorf("status = %+v", got)
+		}
+	})
 }
 
 func TestCheckAndRefresh(t *testing.T) {
