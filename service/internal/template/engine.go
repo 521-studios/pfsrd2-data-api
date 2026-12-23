@@ -1476,6 +1476,12 @@ func applyReplaceHighestWith(rv ResolvedValue, eff Effect) error {
 	}
 
 	if m := eff.ItemMap(); maxIdx >= 0 && m != nil {
+		// Already that movement type: nothing changes, and rebuilding would
+		// drop fields the engine doesn't know (Monster Lab's lab_id).
+		old := arr[maxIdx].(map[string]any)
+		if omt, _ := old["movement_type"].(string); omt != "" && strings.EqualFold(omt, fmt.Sprint(m["movement_type"])) {
+			return nil
+		}
 		// Replace the highest speed with the new item, preserving the value
 		newItem := deepCopy(m).(map[string]any)
 		newItem["value"] = maxVal
