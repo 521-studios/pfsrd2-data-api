@@ -144,3 +144,46 @@ func TestApply_KeepsForeignFields_Inline(t *testing.T) {
 		}
 	}
 }
+
+// TestReplaceHighestWith_KeepOrRebuild covers both sides of the same-type
+// guard: a matching type (any case) is kept, anything else is rebuilt.
+func TestReplaceHighestWith_KeepOrRebuild(t *testing.T) {
+	for _, tc := range []struct {
+		name, highestType string
+		kept              bool
+	}{
+		{"same type", "fly", true},
+		{"same type, other case", "Fly", true},
+		{"other type", "walk", false},
+		{"no type", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			highest := map[string]any{"name": "60 feet", "value": 60.0, "lab_id": "x"}
+			if tc.highestType != "" {
+				highest["movement_type"] = tc.highestType
+			}
+			creature := map[string]any{"stat_block": map[string]any{
+				"offense": map[string]any{"speed": map[string]any{"movement": []any{
+					highest,
+					map[string]any{"movement_type": "swim", "name": "swim 20 feet", "value": 20.0},
+				}}},
+			}}
+			tmpl := TemplateJSON{MonsterTemplate: MonsterTemplate{Changes: []Change{{
+				ChangeCategory: "speed",
+				Effects: []Effect{{Target: "$.offense.speed.movement", Operation: "replace_highest_with",
+					Item: map[string]any{"movement_type": "fly"}}},
+			}}}}
+			res, err := Apply(creature, tmpl)
+			if err != nil {
+				t.Fatalf("Apply: %v", err)
+			}
+			got := res.Creature["stat_block"].(map[string]any)["offense"].(map[string]any)["speed"].(map[string]any)["movement"].([]any)[0].(map[string]any)
+			if _, has := got["lab_id"]; has != tc.kept {
+				t.Errorf("kept = %v, want %v (entry %v)", has, tc.kept, got)
+			}
+			if !tc.kept && (got["movement_type"] != "fly" || got["name"] != "fly 60 feet" || got["value"] != 60.0) {
+				t.Errorf("rebuilt entry = %v, want fly 60 feet", got)
+			}
+		})
+	}
+}

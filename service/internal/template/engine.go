@@ -1475,25 +1475,30 @@ func applyReplaceHighestWith(rv ResolvedValue, eff Effect) error {
 		}
 	}
 
-	if m := eff.ItemMap(); maxIdx >= 0 && m != nil {
-		// Already that movement type: nothing changes, and rebuilding would
-		// drop fields the engine doesn't know (Monster Lab's lab_id).
-		old := arr[maxIdx].(map[string]any)
-		if omt, _ := old["movement_type"].(string); omt != "" && strings.EqualFold(omt, fmt.Sprint(m["movement_type"])) {
-			return nil
-		}
-		// Replace the highest speed with the new item, preserving the value
-		newItem := deepCopy(m).(map[string]any)
-		newItem["value"] = maxVal
-		// Generate the name field (e.g., "fly 35 feet")
-		if mt, ok := newItem["movement_type"].(string); ok {
-			newItem["name"] = fmt.Sprintf("%s %d feet", mt, int(maxVal))
-		}
-		arr[maxIdx] = newItem
-		rv.Set(arr)
+	m := eff.ItemMap()
+	// Already that movement type: nothing changes, and rebuilding would
+	// drop fields the engine doesn't know (Monster Lab's lab_id).
+	if maxIdx < 0 || m == nil || sameMovementType(arr[maxIdx].(map[string]any), m) {
+		return nil
 	}
-
+	// Replace the highest speed with the new item, preserving the value
+	newItem := deepCopy(m).(map[string]any)
+	newItem["value"] = maxVal
+	// Generate the name field (e.g., "fly 35 feet")
+	if mt, ok := newItem["movement_type"].(string); ok {
+		newItem["name"] = fmt.Sprintf("%s %d feet", mt, int(maxVal))
+	}
+	arr[maxIdx] = newItem
+	rv.Set(arr)
 	return nil
+}
+
+// sameMovementType reports whether two speed entries share a non-empty
+// movement_type (case-insensitive).
+func sameMovementType(a, b map[string]any) bool {
+	at, _ := a["movement_type"].(string)
+	bt, _ := b["movement_type"].(string)
+	return at != "" && strings.EqualFold(at, bt)
 }
 
 // diceFormula matches "NdX" with an optional flat modifier, e.g. "2d8+9".
