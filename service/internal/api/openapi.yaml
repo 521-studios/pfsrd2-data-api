@@ -460,6 +460,8 @@ paths:
               schema: {}
         "404":
           $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/Error"
 
   /entries/{gameID}/eligible:
     get:
@@ -1372,7 +1374,8 @@ components:
       required: [applied_patches, selections, applied_selections]
       properties:
         applied_patches:
-          type: array
+          description: null when the template changed nothing
+          type: [array, "null"]
           items:
             $ref: "#/components/schemas/PatchGroup"
         selections:

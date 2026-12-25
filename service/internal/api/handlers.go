@@ -801,7 +801,11 @@ func (h *handler) getEntryFull(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s3Key := versionedKey(w, r, entry, "version", r.URL.Query().Get("version"))
+	s3Key, err := versionedKey(w, r, entry, "version", r.URL.Query().Get("version"))
+	if err != nil {
+		internalError(w, r, "handler", err)
+		return
+	}
 
 	body, err := h.cfg.S3Client.GetObjectBytes(r.Context(), s3Key)
 	if err != nil {
@@ -883,12 +887,8 @@ func (h *handler) dbRefresh(w http.ResponseWriter, r *http.Request) {
 
 func (h *handler) applyTemplateByID(w http.ResponseWriter, r *http.Request) {
 	monsterGameID := urlParam(r, "monsterGameID")
-	templateGameID := urlParam(r, "templateGameID")
 
-	d := db.Global()
-
-	// Look up monster entry
-	monsterEntry, err := db.GetByGameID(r.Context(), d, monsterGameID)
+	monsterEntry, err := db.GetByGameID(r.Context(), db.Global(), monsterGameID)
 	if err != nil {
 		internalError(w, r, "handler", err)
 		return
@@ -898,22 +898,11 @@ func (h *handler) applyTemplateByID(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Look up template entry, preferring the creature's edition
-	tmplEntry, err := resolveTemplateEntry(r.Context(), d, templateGameID, monsterEntry.Edition)
+	monsterS3Key, err := versionedKey(w, r, monsterEntry, "monster_version", r.URL.Query().Get("monster_version"))
 	if err != nil {
 		internalError(w, r, "handler", err)
 		return
 	}
-	if tmplEntry == nil {
-		jsonError(w, "template not found", http.StatusNotFound)
-		return
-	}
-
-	// Resolve S3 keys, honouring optional version query params
-	monsterS3Key := versionedKey(w, r, monsterEntry, "monster_version", r.URL.Query().Get("monster_version"))
-	tmplS3Key := versionedKey(w, r, tmplEntry, "template_version", r.URL.Query().Get("template_version"))
-
-	// Fetch JSON from S3
 	creatureBytes, err := h.cfg.S3Client.GetObjectBytes(r.Context(), monsterS3Key)
 	if err != nil {
 		if isNotFound(err) {
@@ -923,24 +912,13 @@ func (h *handler) applyTemplateByID(w http.ResponseWriter, r *http.Request) {
 		internalError(w, r, "handler", err)
 		return
 	}
-	tmplBytes, err := h.cfg.S3Client.GetObjectBytes(r.Context(), tmplS3Key)
-	if err != nil {
-		if isNotFound(err) {
-			jsonError(w, "template JSON not found in S3", http.StatusNotFound)
-			return
-		}
-		internalError(w, r, "handler", err)
-		return
-	}
-
 	var creature map[string]any
 	if err := json.Unmarshal(creatureBytes, &creature); err != nil {
 		jsonError(w, "invalid creature JSON", http.StatusInternalServerError)
 		return
 	}
-	var tmpl template.TemplateJSON
-	if err := json.Unmarshal(tmplBytes, &tmpl); err != nil {
-		jsonError(w, "invalid template JSON", http.StatusInternalServerError)
+	tmpl, err := h.fetchTemplateFromS3(w, r, urlParam(r, "templateGameID"), r.URL.Query().Get("template_version"), monsterEntry.Edition)
+	if err != nil {
 		return
 	}
 
@@ -1121,7 +1099,11 @@ func (h *handler) fetchTemplateFromS3(w http.ResponseWriter, r *http.Request, ga
 		return tmpl, fmt.Errorf("template not found: %s", gameID)
 	}
 
-	s3Key := versionedKey(w, r, tmplEntry, "template_version", wantVersion)
+	s3Key, err := versionedKey(w, r, tmplEntry, "template_version", wantVersion)
+	if err != nil {
+		internalError(w, r, "handler", err)
+		return tmpl, err
+	}
 
 	tmplBytes, err := h.cfg.S3Client.GetObjectBytes(r.Context(), s3Key)
 	if err != nil {
@@ -1153,21 +1135,21 @@ const versionFallbackHeader = "X-Version-Fallback"
 
 // versionedKey returns the S3 key of entry's want schema version. A version that
 // doesn't exist gets the current one, reported in versionFallbackHeader under param.
-func versionedKey(w http.ResponseWriter, r *http.Request, entry *db.Entry, param, want string) string {
+func versionedKey(w http.ResponseWriter, r *http.Request, entry *db.Entry, param, want string) (string, error) {
 	if want == "" || want == entry.CurrentSchemaVersion {
-		return entry.S3Key
+		return entry.S3Key, nil
 	}
 	versions, err := db.GetVersions(r.Context(), db.Global(), entry.GameID)
 	if err != nil {
-		slog.WarnContext(r.Context(), "failed to fetch entry versions", "game_id", entry.GameID, "err", err)
+		return "", err
 	}
 	for _, v := range versions {
 		if v.SchemaVersion == want {
-			return v.S3Key
+			return v.S3Key, nil
 		}
 	}
 	w.Header().Add(versionFallbackHeader, param+"="+entry.CurrentSchemaVersion)
-	return entry.S3Key
+	return entry.S3Key, nil
 }
 
 // ---------------------------------------------------------------------------
@@ -1211,7 +1193,11 @@ func (h *handler) resolvedCreature(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, "creature not found: "+gameID, http.StatusNotFound)
 		return
 	}
-	key := versionedKey(w, r, entry, "version", r.URL.Query().Get("version"))
+	key, err := versionedKey(w, r, entry, "version", r.URL.Query().Get("version"))
+	if err != nil {
+		internalError(w, r, "resolved: creature versions", err)
+		return
+	}
 	var creature map[string]any
 	if status, err := h.fetchJSON(r, key, &creature); err != nil {
 		jsonError(w, "creature JSON unavailable", status)

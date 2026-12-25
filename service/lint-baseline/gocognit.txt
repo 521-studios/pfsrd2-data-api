@@ -5,7 +5,6 @@
 11 template effectsFromOption internal/template/engine.go
 11 template resolveAtIndex internal/template/conditional.go
 12 eligibility SpellFits internal/eligibility/eligibility.go
-13 api (*handler).applyTemplateByID internal/api/handlers.go
 13 eligibility BuildRunes internal/eligibility/response.go
 13 template applyAddStrike internal/template/engine.go
 13 template lowestMeleeStrike internal/template/engine.go
