@@ -124,7 +124,9 @@ type SearchParams struct {
 	// edition (or edition-less), plus other-edition entries with no
 	// same-edition counterpart via alternates or curated equivalents —
 	// so unpaired content (BotD wight, jiang-shi) still lists, while
-	// paired content never double-lists.
+	// paired content never double-lists. An equivalent counts only when its
+	// type is in Types: a template must not vanish in favour of a family this
+	// search can't return (e58k). Applying it still uses the family's rules.
 	ApplicableTo string
 }
 
@@ -266,22 +268,23 @@ func Search(ctx context.Context, db *sql.DB, p SearchParams) (*SearchResult, err
 	}
 	if p.ApplicableTo != "" {
 		equivClause := ""
+		var equivArgs []any
 		if hasTable(ctx, db, "equivalents") {
 			// JOIN entries so a dangling curated row (typo'd game_id)
 			// can never suppress an entry whose counterpart doesn't exist
-			equivClause = " AND NOT EXISTS (SELECT 1 FROM equivalents q" +
-				" JOIN entries qe ON qe.game_id = q.equivalent_game_id" +
-				" WHERE q.game_id = e.game_id AND q.equivalent_edition = ?)"
+			// (e here is the equivalent, so addTypeFilter tests its type).
+			var qConds []string
+			qConds, equivArgs = addTypeFilter([]string{"q.equivalent_edition = ?"}, []any{p.ApplicableTo}, p.Types)
+			equivClause = " AND e.game_id NOT IN (SELECT q.game_id FROM equivalents q" +
+				" JOIN entries e ON e.game_id = q.equivalent_game_id" +
+				" WHERE " + strings.Join(qConds, " AND ") + ")"
 		}
 		cond := "(e.edition = ? OR e.edition IS NULL OR (" +
 			"NOT EXISTS (SELECT 1 FROM alternates a" +
 			" WHERE a.game_id = e.game_id AND a.alternate_type = ?)" +
 			equivClause + "))"
 		conds = append(conds, cond)
-		args = append(args, p.ApplicableTo, p.ApplicableTo)
-		if equivClause != "" {
-			args = append(args, p.ApplicableTo)
-		}
+		args = append(append(args, p.ApplicableTo, p.ApplicableTo), equivArgs...)
 	}
 	// traits (AND, case-insensitive) + item_category/item_subcategory/complexity
 	conds, args = addAttrFilters(conds, args, p.Traits, p.Category, p.Subcategory, p.Complexity)
