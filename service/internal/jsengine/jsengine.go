@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/dop251/goja"
+
+	"github.com/521studios/pfsrd2-data-api/internal/template"
 )
 
 //go:embed engine.js
@@ -45,9 +47,6 @@ func newRuntime() *goja.Runtime {
 	return vm
 }
 
-// ErrBadSelection marks an answer the template can't take: the caller's mistake.
-var ErrBadSelection = errors.New("bad selection")
-
 const call = `(creature, template, selections, resolve, warn) =>
 	JSON.stringify(Engine.applyTemplateResult(JSON.parse(creature), JSON.parse(template), JSON.parse(selections), {
 		resolveSpell: (id) => { const s = resolve(id); return s === '' ? undefined : JSON.parse(s); },
@@ -61,7 +60,7 @@ const call = `(creature, template, selections, resolve, warn) =>
 //
 // Every call gets a fresh runtime (about 1 ms): templates can come from the
 // request body, so nothing one leaves behind may reach the next request.
-func Apply(ctx context.Context, creature, template, selections []byte, findSpell SpellFinder) (out []byte, warnings []string, err error) {
+func Apply(ctx context.Context, creature, tmpl, selections []byte, findSpell SpellFinder) (out []byte, warnings []string, err error) {
 	// A bug in the JS path must not take down a request Go has already answered.
 	defer func() {
 		if r := recover(); r != nil {
@@ -89,29 +88,32 @@ func Apply(ctx context.Context, creature, template, selections []byte, findSpell
 
 	warn := func(m string) { warnings = append(warnings, m) }
 
-	v, err := apply(goja.Undefined(), vm.ToValue(string(creature)), vm.ToValue(string(template)),
+	v, err := apply(goja.Undefined(), vm.ToValue(string(creature)), vm.ToValue(string(tmpl)),
 		vm.ToValue(string(selections)), vm.ToValue(spellJSON(ctx, findSpell)), vm.ToValue(warn))
 	if err != nil {
-		if isBadSelection(err) {
-			err = fmt.Errorf("%w: %w", ErrBadSelection, err)
+		if msg, ok := badSelection(err); ok {
+			return nil, warnings, fmt.Errorf("%w: %s", template.ErrBadSelection, msg)
 		}
 		return nil, warnings, fmt.Errorf("js engine: %w", err)
 	}
 	return []byte(v.String()), warnings, nil
 }
 
-// isBadSelection reports whether the engine threw an error with code "bad_selection".
-func isBadSelection(err error) bool {
+// badSelection is the engine's message when it threw an error with code
+// "bad_selection": the caller's mistake, so the caller gets to read it.
+func badSelection(err error) (msg string, ok bool) {
 	var ex *goja.Exception
 	if !errors.As(err, &ex) {
-		return false
+		return "", false
 	}
 	thrown, ok := ex.Value().(*goja.Object)
 	if !ok {
-		return false
+		return "", false
 	}
-	code := thrown.Get("code")
-	return code != nil && code.String() == "bad_selection"
+	if code := thrown.Get("code"); code == nil || code.String() != "bad_selection" {
+		return "", false
+	}
+	return strings.TrimPrefix(thrown.Get("message").String(), "bad selection: "), true
 }
 
 // spellJSON is findSpell for the JS side: the spell as JSON, or "" for none.

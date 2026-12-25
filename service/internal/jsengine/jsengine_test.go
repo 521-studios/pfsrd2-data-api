@@ -113,14 +113,14 @@ func TestSpellResolver(t *testing.T) {
 	if err != nil || !strings.Contains(out, `"gust of wind"`) || strings.Contains(out, `"fear"`) {
 		t.Errorf("swap: %s, %v", out, err)
 	}
-	if _, err := apply(func(context.Context, string) (map[string]any, error) { return nil, nil }); !errors.Is(err, ErrBadSelection) {
-		t.Errorf("a missing spell: err = %v, want ErrBadSelection", err)
+	if _, err := apply(func(context.Context, string) (map[string]any, error) { return nil, nil }); !errors.Is(err, template.ErrBadSelection) || strings.Contains(err.Error(), "engine.js") {
+		t.Errorf("a missing spell: err = %v, want ErrBadSelection without a stack", err)
 	}
 	if _, err := apply(nil); err == nil {
 		t.Error("a swap without a resolver was accepted")
 	}
 	boom := errors.New("s3 is down")
-	if _, err := apply(func(context.Context, string) (map[string]any, error) { return nil, boom }); err == nil || errors.Is(err, ErrBadSelection) || !errors.Is(err, boom) {
+	if _, err := apply(func(context.Context, string) (map[string]any, error) { return nil, boom }); err == nil || errors.Is(err, template.ErrBadSelection) || !errors.Is(err, boom) {
 		t.Errorf("err = %v, want the resolver's", err)
 	}
 }

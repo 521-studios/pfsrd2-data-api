@@ -1,21 +1,17 @@
 package template
 
 import (
-	"errors"
 	"fmt"
 	"regexp"
 	"strings"
 )
 
-// SpellResolver fetches a full entry document by game_id. The API layer
+// SpellResolver fetches a full entry document by game_id; nil, nil means there
+// is none, a caller mistake (400). An error is infrastructure (DB/S3/parse) and
+// surfaces as an internal error, never a client-blaming bad selection. The API layer
 // injects a DB+S3-backed implementation; tests inject fixtures. Spell swaps
 // require it — without a resolver they are rejected as bad selections.
 type SpellResolver func(gameID string) (map[string]any, error)
-
-// ErrSpellNotFound marks a game_id with no entry — a caller mistake (400).
-// Any other resolver error is infrastructure (DB/S3/parse) and surfaces as
-// an internal error, never a client-blaming bad selection.
-var ErrSpellNotFound = errors.New("spell not found")
 
 // SpellSwap is the client's answer to a replace-action spell selection:
 // which creature spell to remove and which spell (by game_id) replaces it.
@@ -64,9 +60,6 @@ func spellSwapEffects(statBlock map[string]any, ref selectRef, swaps []SpellSwap
 
 		doc, err := resolve(sw.ReplacementGameID)
 		if err != nil {
-			if errors.Is(err, ErrSpellNotFound) {
-				return nil, fmt.Errorf("%w: replacement spell %q not found", ErrBadSelection, sw.ReplacementGameID)
-			}
 			return nil, fmt.Errorf("resolve replacement spell %q: %w", sw.ReplacementGameID, err)
 		}
 		if doc == nil {

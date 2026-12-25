@@ -86,7 +86,7 @@ func diffResult(goRes *template.ApplyResult, jsRes []byte) (jsondiff.Patch, erro
 
 func logComparison(ctx context.Context, goErr, jsErr error, diff jsondiff.Patch, attrs []any) {
 	sameErr := (goErr == nil) == (jsErr == nil) &&
-		errors.Is(goErr, template.ErrBadSelection) == errors.Is(jsErr, jsengine.ErrBadSelection)
+		errors.Is(goErr, template.ErrBadSelection) == errors.Is(jsErr, template.ErrBadSelection)
 	if sameErr && len(diff) == 0 {
 		slog.InfoContext(ctx, "template engines match", attrs...)
 		return

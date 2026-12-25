@@ -2,7 +2,6 @@ package template
 
 import (
 	"errors"
-	"fmt"
 	"strings"
 	"testing"
 )
@@ -89,10 +88,7 @@ func fakeResolver(t *testing.T) SpellResolver {
 		},
 	}
 	return func(gameID string) (map[string]any, error) {
-		if d, ok := docs[gameID]; ok {
-			return d, nil
-		}
-		return nil, fmt.Errorf("%w: no doc for %s", ErrSpellNotFound, gameID)
+		return docs[gameID], nil
 	}
 }
 
@@ -272,7 +268,7 @@ func TestSpellSwapInfraErrorIsNotBadSelection(t *testing.T) {
 		t.Errorf("infra error must not be ErrBadSelection (would 400), got %v", err)
 	}
 	notFound := SpellResolver(func(string) (map[string]any, error) {
-		return nil, fmt.Errorf("%w: no entry", ErrSpellNotFound)
+		return nil, nil
 	})
 	_, err = spellSwapEffects(swapCreatureSB(), swapRef(), []SpellSwap{{From: "bane", ReplacementGameID: "gid-x"}}, notFound)
 	if err == nil || !errors.Is(err, ErrBadSelection) {
