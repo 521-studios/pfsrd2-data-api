@@ -644,8 +644,12 @@ func GetAlternate(ctx context.Context, db *sql.DB, e *Entry, wantEdition string)
 
 // GetEquivalent returns the entry's curated cross-type edition equivalent
 // (e.g. Book of the Dead vampire template <-> Monster Core vampire family),
-// or nil. Used as an edition-resolution fallback after alternates.
+// or nil. Used as an edition-resolution fallback after alternates. Older
+// indexes have no equivalents table.
 func GetEquivalent(ctx context.Context, db *sql.DB, e *Entry, wantEdition string) (*Entry, error) {
+	if !hasTable(ctx, db, "equivalents") {
+		return nil, nil
+	}
 	return getLinked(ctx, db, e, `SELECT equivalent_{key} FROM equivalents WHERE {key} = ? AND equivalent_edition = ?`, wantEdition)
 }
 

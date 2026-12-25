@@ -1663,6 +1663,13 @@ func TestResolveTemplateEntryEquivalentFallback(t *testing.T) {
 	if entry == nil || entry.GameID != "botd-wight-tmpl" {
 		t.Fatalf("expected unpaired template to stay itself, got %+v", entry)
 	}
+
+	// An older index without the table: the template applies as is.
+	mustExec(t, d, `DROP TABLE equivalents`)
+	entry, err = resolveTemplateEntry(httptest.NewRequest("GET", "/", nil), "botd-vampire-tmpl", &rem)
+	if err != nil || entry == nil || entry.GameID != "botd-vampire-tmpl" {
+		t.Fatalf("without equivalents: got %+v, %v", entry, err)
+	}
 }
 
 func TestListApplicableTo(t *testing.T) {

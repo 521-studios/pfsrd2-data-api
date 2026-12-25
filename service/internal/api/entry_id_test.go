@@ -76,6 +76,7 @@ func entryIDRouter(t *testing.T) http.Handler {
 			('shared', 'feats', '`+eid(901)+`', 'game_id'), ('shared', 'spells', '`+eid(902)+`', 'game_id'),
 			-- The feat was once an action, so ?type=actions finds it under its old id.
 			('moved', 'actions', '`+eid(901)+`', 'moved'),
+			('twotypes', 'actions', '`+eid(901)+`', 'moved'), ('twotypes', 'feats', '`+eid(901)+`', 'moved'),
 			('`+retiredID+`', 'feats', '`+retiredID+`', 'retired'), ('lastgone', 'feats', '`+retiredID+`', 'retired'),
 			('`+mergedID+`', 'actions', '`+eid(902)+`', 'merged'), ('`+mergedGoneID+`', 'feats', '`+retiredID+`', 'merged'),
 			-- A live entry wins over a gone one that sorts later.
@@ -230,16 +231,38 @@ func TestSearchRoutesMatchAcrossIndexShapes(t *testing.T) {
 	}
 }
 
+// The typeahead lists each of the entries that share a game_id.
+func TestUnifiedSuggestKeepsSharedGameID(t *testing.T) {
+	r := entryIDRouter(t)
+	mustExec(t, db.Global(), `
+		INSERT INTO entries_fts(entries_fts) VALUES('rebuild');
+		INSERT INTO entries_trigram(entries_trigram) VALUES('rebuild')`)
+	w := do(r, "GET", "/api/pfsrd2/search/suggest/unified?q=shared", "")
+	for _, want := range []string{eid(901), eid(902)} {
+		if !strings.Contains(w.Body.String(), want) {
+			t.Errorf("want %s in %d %s", want, w.Code, w.Body)
+		}
+	}
+}
+
+func TestSpellSwapToRetiredSpellIsBadRequest(t *testing.T) {
+	w := httptest.NewRecorder()
+	entryIDRouter(t).ServeHTTP(w, swapRequest(t, retiredID))
+	if w.Code != http.StatusBadRequest {
+		t.Errorf("want 400, got %d %s", w.Code, w.Body)
+	}
+}
+
 func TestResolveRefs(t *testing.T) {
 	r := entryIDRouter(t)
 	w := do(r, "POST", "/api/pfsrd2/resolve", `{"refs":[{"game_id":"Monsters:100"},{"game_id":"shared"},
-		{"game_id":"shared","type":"feats"},{"game_id":"nope"},{"game_id":"lastgone"},{"game_id":"half"}]}`)
+		{"game_id":"shared","type":"feats"},{"game_id":"nope"},{"game_id":"lastgone"},{"game_id":"half"},{"game_id":"twotypes"}]}`)
 	want := `[{"game_id":"Monsters:100","entry_id":"` + rowID(t, "Monsters:100") + `"},` +
 		`{"game_id":"shared","entry_id":null,"candidates":[{"entry_id":"` + eid(902) + `","type":"spells","name":"Shared Spell"},` +
 		`{"entry_id":"` + eid(901) + `","type":"feats","name":"Shared Feat"}]},` +
 		`{"game_id":"shared","type":"feats","entry_id":"` + eid(901) + `"},` +
 		`{"game_id":"nope","entry_id":null},{"game_id":"lastgone","entry_id":null,"gone":true},` +
-		`{"game_id":"half","entry_id":"` + eid(901) + `"}]`
+		`{"game_id":"half","entry_id":"` + eid(901) + `"},{"game_id":"twotypes","entry_id":"` + eid(901) + `"}]`
 	if got := strings.TrimSpace(w.Body.String()); w.Code != 200 || got != want {
 		t.Errorf("got %d %s\nwant %s", w.Code, got, want)
 	}
