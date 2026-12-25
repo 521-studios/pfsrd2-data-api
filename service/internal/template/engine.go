@@ -8,7 +8,6 @@ import (
 	"math"
 	"reflect"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -841,21 +840,28 @@ func (b *textBatch) add(statBlock map[string]any, target string, rv ResolvedValu
 	if oldVal == newVal {
 		return
 	}
+	old := formatNum(oldVal)
 	for _, m := range collectAncestorMaps(statBlock, target, rv.Parent) {
-		for key, val := range m {
-			if _, ok := val.(string); !ok || !displayTextKeys[key] && !(rv.Key == "dc" && dcTextKeys[key]) {
+		for key := range m {
+			if !displayTextKeys[key] && (rv.Key != "dc" || !dcTextKeys[key]) {
 				continue
 			}
-			i := slices.IndexFunc(*b, func(e textEdit) bool { return e.key == key && sameMap(e.m, m) })
-			if i < 0 {
-				i = len(*b)
-				*b = append(*b, textEdit{m, key, map[string]string{}})
-			}
-			if old := formatNum(oldVal); (*b)[i].news[old] == "" {
-				(*b)[i].news[old] = formatNum(newVal)
+			if news := b.news(m, key); news[old] == "" {
+				news[old] = formatNum(newVal)
 			}
 		}
 	}
+}
+
+// news returns the rewrites queued for m[key].
+func (b *textBatch) news(m map[string]any, key string) map[string]string {
+	for _, e := range *b {
+		if e.key == key && sameMap(e.m, m) {
+			return e.news
+		}
+	}
+	*b = append(*b, textEdit{m, key, map[string]string{}})
+	return (*b)[len(*b)-1].news
 }
 
 func (b textBatch) flush() {
