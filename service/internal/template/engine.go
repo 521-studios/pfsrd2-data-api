@@ -587,6 +587,9 @@ func applySingleEffect(statBlock map[string]any, eff Effect, arrayIdx int) error
 // applyOperation performs the actual mutation on a resolved value.
 // statBlock and texts are for operations that need to update ancestor text fields.
 func applyOperation(statBlock map[string]any, rv ResolvedValue, eff Effect, texts *textBatch) error {
+	if rv.Key == "dc" && isFlatCheck(rv.Parent) {
+		return nil
+	}
 	switch eff.Operation {
 	case "adjustment":
 		return applyAdjustment(statBlock, rv, eff, texts)
@@ -619,6 +622,13 @@ func applyOperation(statBlock map[string]any, rv ResolvedValue, eff Effect, text
 	default:
 		return fmt.Errorf("unsupported operation: %s", eff.Operation)
 	}
+}
+
+// isFlatCheck reports whether a saving_throw entry is a flat check, whose DC is
+// fixed: it isn't one of the creature's DCs, so no template moves it.
+func isFlatCheck(entry any) bool {
+	m, _ := entry.(map[string]any)
+	return m["save_type"] == "Flat Check"
 }
 
 // applyRaiseTo replaces a number only when the new value is higher, so a
