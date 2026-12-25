@@ -1636,7 +1636,7 @@ func TestResolveTemplateEntryEquivalentFallback(t *testing.T) {
 	// Remastered creature + legacy BotD vampire template -> resolves to the
 	// remastered Monster Core vampire FAMILY via the curated equivalent.
 	rem := "remastered"
-	entry, err := resolveTemplateEntry(context.Background(), d, "botd-vampire-tmpl", &rem)
+	entry, err := resolveTemplateEntry(httptest.NewRequest("GET", "/", nil), "botd-vampire-tmpl", &rem)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1646,7 +1646,7 @@ func TestResolveTemplateEntryEquivalentFallback(t *testing.T) {
 
 	// Reverse: legacy creature + remastered family -> BotD template.
 	leg := "legacy"
-	entry, err = resolveTemplateEntry(context.Background(), d, "mc-vampire-fam", &leg)
+	entry, err = resolveTemplateEntry(httptest.NewRequest("GET", "/", nil), "mc-vampire-fam", &leg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1656,12 +1656,19 @@ func TestResolveTemplateEntryEquivalentFallback(t *testing.T) {
 
 	// Unpaired: legacy wight template + remastered creature -> stays itself
 	// (documented apply-as-is behavior).
-	entry, err = resolveTemplateEntry(context.Background(), d, "botd-wight-tmpl", &rem)
+	entry, err = resolveTemplateEntry(httptest.NewRequest("GET", "/", nil), "botd-wight-tmpl", &rem)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if entry == nil || entry.GameID != "botd-wight-tmpl" {
 		t.Fatalf("expected unpaired template to stay itself, got %+v", entry)
+	}
+
+	// An older index without the table: the template applies as is.
+	mustExec(t, d, `DROP TABLE equivalents`)
+	entry, err = resolveTemplateEntry(httptest.NewRequest("GET", "/", nil), "botd-vampire-tmpl", &rem)
+	if err != nil || entry == nil || entry.GameID != "botd-vampire-tmpl" {
+		t.Fatalf("without equivalents: got %+v, %v", entry, err)
 	}
 }
 

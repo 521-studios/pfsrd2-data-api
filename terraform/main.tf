@@ -188,6 +188,20 @@ resource "aws_cloudwatch_log_group" "api" {
   tags              = local.tags
 }
 
+# Counts lookups by a deprecated id (game_id and older) instead of entry_id. The
+# aliases can go once this has been zero for 30 days, longer than the logs are
+# kept. The log line's caller says which app.
+resource "aws_cloudwatch_log_metric_filter" "alias_lookups" {
+  name           = "${aws_lambda_function.api.function_name}-alias-lookups"
+  log_group_name = aws_cloudwatch_log_group.api.name
+  pattern        = "\"INFO alias lookup\""
+  metric_transformation {
+    name      = "AliasLookups"
+    namespace = "pfsrd2-data-api/${var.env}"
+    value     = "1"
+  }
+}
+
 # ---------------------------------------------------------------------------
 # Lambda Function URL — CloudFront uses this as the API origin via OAC
 # ---------------------------------------------------------------------------

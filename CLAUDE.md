@@ -36,11 +36,13 @@ Public-facing DNS, CloudFront distributions, and ACM certs are owned by `infra-f
 | `s3_bucket_arn` | Data bucket ARN |
 | `indexer_iam_policy_arn` | IAM policy for pfsrd2-parser to write to S3 |
 
-## Game IDs
+## Entry IDs and game IDs
 
-The `game_id` is an MD5 hash of `"{source_name}: {page}: {name}"` — a content-addressable identifier tied to the published citation, not any particular data source. Any parser processing the same source material produces the same game_id, enabling reconciliation across sources (AoN HTML, direct PDF parsing, etc.).
+Every entry has an `entry_id`, a permanent random UUID (design: `521-architect/docs/architecture/entry-ids.md`). `game_id` is the citation hash, MD5 of `"{source_name}: {page}: {name}"`: it is for reconciling sources, and several entries can share one (a feat and the spell it grants).
 
-All API lookups use game_id, not aonid (which is Archives of Nethys-specific).
+- Every route that takes an id takes either (`internal/api/lookup.go`). Any id but the entry's own `entry_id` is a deprecated alias from the index's `entry_aliases`: the answer carries `Deprecation: true` and a canonical `Link`, and the lookup is logged as `alias lookup`, which terraform counts as the `AliasLookups` metric. A retired id is a 410.
+- `?type=` picks one entry of a shared game_id. Without it the type that sorts last is served; that becomes a 409 only after every app has backfilled (quck.6).
+- The code reads both index shapes: the older one, keyed by game_id, has no entry ids, so none of the above applies to it and `entry_id` is left out. `{key}` in a query is the shape's key column (`internal/db/db.go`, `keyedBy`).
 
 ## Key endpoints
 
@@ -54,7 +56,8 @@ GET /types
 GET /sources
 GET /{type}?source=Bestiary&edition=legacy
 GET /{type}/{schema_version}/{book}/{filename}
-GET /entries/{game_id}
+GET /entries/{id}?type=feats            → id is an entry_id or a deprecated alias (game_id); ?type= picks one of several entries sharing a game_id
+POST /resolve  {"refs":[{"game_id","type"?}]}  → [{game_id, type?, entry_id | null, candidates?, gone?}] in order; at most 500 refs; 503 until the index has entry ids
 GET /entries/{game_id}/full?version=1.3   → a version the entry doesn't have serves the current one, with header X-Version-Fallback: version=<served> (also on /creatures/{id}/resolved and, as monster_version/template_version, the template apply routes)
 GET /entries/by-aonid/{game-obj}/{aonid}   → resolve a stat-block link; one match = /entries/{game_id} shape, several (e.g. a reprinted trait) → {"matches":[{entry,versions},...]}; unindexed game-obj → 404; non-integer aonid → 400
 GET /entries/{item_game_id}/eligible                         → grouped runes/materials/spell-holder options for an item (materials carry grade_prices from the index's material_use_grades)

@@ -3,7 +3,6 @@ package api
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -25,6 +24,7 @@ import (
 	"github.com/521studios/pfsrd2-data-api/internal/defects"
 	"github.com/521studios/pfsrd2-data-api/internal/eligibility"
 	"github.com/521studios/pfsrd2-data-api/internal/itemapply"
+	"github.com/521studios/pfsrd2-data-api/internal/jsengine"
 	"github.com/521studios/pfsrd2-data-api/internal/s3"
 	"github.com/521studios/pfsrd2-data-api/internal/startup"
 	"github.com/521studios/pfsrd2-data-api/internal/template"
@@ -125,6 +125,7 @@ func NewRouter(cfg Config) *chi.Mux {
 		r.Post("/templates/apply", h.applyTemplateInline)
 		r.Get("/creatures/{gameID}/resolved", h.resolvedCreature)
 		r.Get("/openapi.yaml", serveSpec)
+		r.Post("/resolve", h.resolveRefs)
 
 		// /{type} — paginated list
 		// /{type}/{schema_version}/{book}/{filename} — full JSON from S3
@@ -406,18 +407,12 @@ func (h *handler) getFullJSON(w http.ResponseWriter, r *http.Request) {
 // ---------------------------------------------------------------------------
 
 func (h *handler) getEntry(w http.ResponseWriter, r *http.Request) {
-	gameID := urlParam(r, "gameID")
-	entry, err := db.GetByGameID(r.Context(), db.Global(), gameID)
-	if err != nil {
-		internalError(w, r, "handler", err)
-		return
-	}
+	entry := pathEntry(w, r, "gameID", "not found")
 	if entry == nil {
-		jsonError(w, "not found", http.StatusNotFound)
 		return
 	}
 	// Include available versions (log but don't fail if lookup errors)
-	versions, err := db.GetVersions(r.Context(), db.Global(), entry.GameID)
+	versions, err := db.GetVersions(r.Context(), db.Global(), entry)
 	if err != nil {
 		slog.WarnContext(r.Context(), "failed to fetch entry versions", "game_id", entry.GameID, "err", err)
 	}
@@ -448,7 +443,7 @@ func (h *handler) getEntriesByAonID(w http.ResponseWriter, r *http.Request) {
 	}
 	matches := make([]map[string]any, len(entries))
 	for i := range entries {
-		versions, err := db.GetVersions(r.Context(), db.Global(), entries[i].GameID)
+		versions, err := db.GetVersions(r.Context(), db.Global(), &entries[i])
 		if err != nil {
 			slog.WarnContext(r.Context(), "failed to fetch entry versions", "game_id", entries[i].GameID, "err", err)
 		}
@@ -466,14 +461,8 @@ func (h *handler) getEntriesByAonID(w http.ResponseWriter, r *http.Request) {
 // ---------------------------------------------------------------------------
 
 func (h *handler) getEntryEligible(w http.ResponseWriter, r *http.Request) {
-	gameID := urlParam(r, "gameID")
-	entry, err := db.GetByGameID(r.Context(), db.Global(), gameID)
-	if err != nil {
-		internalError(w, r, "handler", err)
-		return
-	}
+	entry := pathEntry(w, r, "gameID", "not found")
 	if entry == nil {
-		jsonError(w, "not found", http.StatusNotFound)
 		return
 	}
 	facts, err := eligibility.FactsFor(entry.Type, entry.Name, entry.Attrs)
@@ -487,7 +476,7 @@ func (h *handler) getEntryEligible(w http.ResponseWriter, r *http.Request) {
 	}
 
 	resp := eligibility.Response{
-		Item:      eligibility.ItemRef{GameID: entry.GameID, Name: entry.Name, Type: entry.Type, Host: facts.Host},
+		Item:      eligibility.ItemRef{EntryID: entry.EntryID, GameID: entry.GameID, Name: entry.Name, Type: entry.Type, Host: facts.Host},
 		Runes:     eligibility.RuneGroups{Fundamental: []eligibility.RuneCandidate{}, Property: []eligibility.RuneCandidate{}},
 		Materials: []eligibility.MaterialCandidate{},
 		Spells:    eligibility.SpellsFor(entry.Attrs),
@@ -558,24 +547,17 @@ func (h *handler) applyToItemPost(w http.ResponseWriter, r *http.Request) {
 }
 
 // loadApplyEntries resolves the item + effect index entries shared by both apply
-// forms; it writes the 404/500 response and returns ok=false on failure.
+// forms; it writes the 404/410/500 response and returns ok=false on failure.
 func (h *handler) loadApplyEntries(w http.ResponseWriter, r *http.Request) (item, effect *db.Entry, ok bool) {
-	d := db.Global()
-	itemEntry, err := db.GetByGameID(r.Context(), d, urlParam(r, "itemGameID"))
-	if err != nil {
-		internalError(w, r, "handler", err)
+	item = pathEntry(w, r, "itemGameID", "not found")
+	if item == nil {
 		return nil, nil, false
 	}
-	effectEntry, err := db.GetByGameID(r.Context(), d, urlParam(r, "effectGameID"))
-	if err != nil {
-		internalError(w, r, "handler", err)
+	effect, err := findEntry(r, urlParam(r, "effectGameID"), "")
+	if !entryFound(w, r, effect, err, "not found") {
 		return nil, nil, false
 	}
-	if itemEntry == nil || effectEntry == nil {
-		jsonError(w, "not found", http.StatusNotFound)
-		return nil, nil, false
-	}
-	return itemEntry, effectEntry, true
+	return item, effect, true
 }
 
 // dispatchApply applies the effect to itemDoc and writes the uniform result. itemDoc
@@ -780,7 +762,7 @@ func int64Deref(p *int64) int {
 func toCandidates(entries []db.Entry) []eligibility.Candidate {
 	out := make([]eligibility.Candidate, len(entries))
 	for i, e := range entries {
-		out[i] = eligibility.Candidate{GameID: e.GameID, Name: e.Name, Attrs: e.Attrs}
+		out[i] = eligibility.Candidate{EntryID: e.EntryID, GameID: e.GameID, Name: e.Name, Attrs: e.Attrs}
 	}
 	return out
 }
@@ -790,14 +772,8 @@ func toCandidates(entries []db.Entry) []eligibility.Candidate {
 // ---------------------------------------------------------------------------
 
 func (h *handler) getEntryFull(w http.ResponseWriter, r *http.Request) {
-	gameID := urlParam(r, "gameID")
-	entry, err := db.GetByGameID(r.Context(), db.Global(), gameID)
-	if err != nil {
-		internalError(w, r, "handler", err)
-		return
-	}
+	entry := pathEntry(w, r, "gameID", "not found")
 	if entry == nil {
-		jsonError(w, "not found", http.StatusNotFound)
 		return
 	}
 
@@ -886,15 +862,8 @@ func (h *handler) dbRefresh(w http.ResponseWriter, r *http.Request) {
 // ---------------------------------------------------------------------------
 
 func (h *handler) applyTemplateByID(w http.ResponseWriter, r *http.Request) {
-	monsterGameID := urlParam(r, "monsterGameID")
-
-	monsterEntry, err := db.GetByGameID(r.Context(), db.Global(), monsterGameID)
-	if err != nil {
-		internalError(w, r, "handler", err)
-		return
-	}
+	monsterEntry := pathEntry(w, r, "monsterGameID", "monster not found")
 	if monsterEntry == nil {
-		jsonError(w, "monster not found", http.StatusNotFound)
 		return
 	}
 
@@ -967,14 +936,27 @@ func (h *handler) applyTemplateInline(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Spell-swap selections resolve their replacement spells server-side.
-	findSpell := func(ctx context.Context, gameID string) (map[string]any, error) {
-		entry, err := db.GetByGameID(ctx, db.Global(), gameID)
+	resp, err := h.applyTemplate(r.Context(), body.Creature, tmpl, body.Selections, h.spellFinder(r))
+	if err != nil {
+		if errors.Is(err, template.ErrBadSelection) {
+			jsonError(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		internalError(w, r, "handler", err)
+		return
+	}
+	writeTemplateResult(w, resp)
+}
+
+// spellFinder loads the replacement spells that spell-swap selections name.
+func (h *handler) spellFinder(r *http.Request) jsengine.SpellFinder {
+	return func(ctx context.Context, gameID string) (map[string]any, error) {
+		entry, err := findEntry(r.WithContext(ctx), gameID, "")
+		if errors.Is(err, db.ErrGone) || (entry == nil && err == nil) {
+			return nil, nil // both engines call it a bad selection
+		}
 		if err != nil {
 			return nil, err
-		}
-		if entry == nil {
-			return nil, nil // both engines call it a bad selection
 		}
 		raw, err := h.cfg.S3Client.GetObjectBytes(ctx, entry.S3Key)
 		if err != nil {
@@ -986,17 +968,6 @@ func (h *handler) applyTemplateInline(w http.ResponseWriter, r *http.Request) {
 		}
 		return doc, nil
 	}
-
-	resp, err := h.applyTemplate(r.Context(), body.Creature, tmpl, body.Selections, findSpell)
-	if err != nil {
-		if errors.Is(err, template.ErrBadSelection) {
-			jsonError(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-		internalError(w, r, "handler", err)
-		return
-	}
-	writeTemplateResult(w, resp)
 }
 
 // ---------------------------------------------------------------------------
@@ -1031,72 +1002,39 @@ func (h *handler) reportDefect(w http.ResponseWriter, r *http.Request) {
 	jsonOK(w, map[string]any{"id": report.ID, "status": report.Status})
 }
 
-// resolveTemplateEntry looks up a template by game_id, and if the creature has
-// a different edition, tries to find the same-edition alternate via the
-// alternates table. Returns the best-match template entry.
-func resolveTemplateEntry(ctx context.Context, d *sql.DB, templateGameID string, creatureEdition *string) (*db.Entry, error) {
-	tmplEntry, err := db.GetByGameID(ctx, d, templateGameID)
-	if err != nil {
+// resolveTemplateEntry looks up a template by id, and if the creature has a
+// different edition, tries to find its counterpart in that edition. Returns the
+// best-match template entry.
+func resolveTemplateEntry(r *http.Request, id string, creatureEdition *string) (*db.Entry, error) {
+	tmplEntry, err := findEntry(r, id, "")
+	if tmplEntry == nil || err != nil {
 		return nil, err
 	}
-	if tmplEntry == nil {
-		return nil, nil
+	if creatureEdition == nil || tmplEntry.Edition == nil || *creatureEdition == *tmplEntry.Edition {
+		return tmplEntry, nil
 	}
-
-	// If creature has an edition and the template is a different edition,
-	// try to find the alternate template for the creature's edition.
-	if creatureEdition != nil && tmplEntry.Edition != nil &&
-		*creatureEdition != *tmplEntry.Edition {
-		altGameID, err := db.GetAlternateGameID(ctx, d, tmplEntry.GameID, *creatureEdition)
-		if err != nil {
-			return nil, err
-		}
-		if altGameID != "" {
-			altEntry, err := db.GetByGameID(ctx, d, altGameID)
-			if err != nil {
-				return nil, err
-			}
-			if altEntry != nil {
-				return altEntry, nil
-			}
-		}
-		// No same-type alternate: the rules carrier may have changed TYPE
-		// across editions (BotD vampire template <-> Monster Core vampire
-		// family) — try the curated equivalents.
-		equivGameID, err := db.GetEquivalentGameID(ctx, d, tmplEntry.GameID, *creatureEdition)
-		if err != nil {
-			return nil, err
-		}
-		if equivGameID != "" {
-			equivEntry, err := db.GetByGameID(ctx, d, equivGameID)
-			if err != nil {
-				return nil, err
-			}
-			if equivEntry != nil {
-				return equivEntry, nil
-			}
-		}
+	alt, err := db.GetAlternate(r.Context(), db.Global(), tmplEntry, *creatureEdition)
+	if alt != nil || err != nil {
+		return alt, err
 	}
-
+	// No same-type alternate: the rules carrier may have changed TYPE
+	// across editions (BotD vampire template <-> Monster Core vampire
+	// family) — try the curated equivalents.
+	equiv, err := db.GetEquivalent(r.Context(), db.Global(), tmplEntry, *creatureEdition)
+	if equiv != nil || err != nil {
+		return equiv, err
+	}
 	return tmplEntry, nil
 }
 
-// fetchTemplateFromS3 looks up a template by game_id (with edition resolution),
+// fetchTemplateFromS3 looks up a template by id (with edition resolution),
 // fetches its JSON from S3, and returns the parsed template. On error it writes
 // the HTTP response and returns a non-nil error so the caller can return.
-func (h *handler) fetchTemplateFromS3(w http.ResponseWriter, r *http.Request, gameID, wantVersion string, creatureEdition *string) (template.TemplateJSON, error) {
+func (h *handler) fetchTemplateFromS3(w http.ResponseWriter, r *http.Request, id, wantVersion string, creatureEdition *string) (template.TemplateJSON, error) {
 	var tmpl template.TemplateJSON
-	d := db.Global()
-
-	tmplEntry, err := resolveTemplateEntry(r.Context(), d, gameID, creatureEdition)
-	if err != nil {
-		internalError(w, r, "handler", err)
-		return tmpl, err
-	}
-	if tmplEntry == nil {
-		slog.WarnContext(r.Context(), "template not found", "game_id", gameID)
-		jsonError(w, "template not found", http.StatusNotFound)
-		return tmpl, fmt.Errorf("template not found: %s", gameID)
+	tmplEntry, err := resolveTemplateEntry(r, id, creatureEdition)
+	if !entryFound(w, r, tmplEntry, err, "template not found") {
+		return tmpl, fmt.Errorf("template not found: %s", id)
 	}
 
 	s3Key, err := versionedKey(w, r, tmplEntry, "template_version", wantVersion)
@@ -1139,7 +1077,7 @@ func versionedKey(w http.ResponseWriter, r *http.Request, entry *db.Entry, param
 	if want == "" || want == entry.CurrentSchemaVersion {
 		return entry.S3Key, nil
 	}
-	versions, err := db.GetVersions(r.Context(), db.Global(), entry.GameID)
+	versions, err := db.GetVersions(r.Context(), db.Global(), entry)
 	if err != nil {
 		return "", err
 	}
@@ -1159,6 +1097,7 @@ func versionedKey(w http.ResponseWriter, r *http.Request, entry *db.Entry, param
 // resolvedCreatureResponse is the server-authoritative summary of a creature
 // with its templates applied (lets-roll ImportFromEb resolves max HP from it).
 type resolvedCreatureResponse struct {
+	EntryID     string             `json:"entry_id,omitempty"`
 	GameID      string             `json:"game_id"`
 	Version     string             `json:"version,omitempty"`
 	Name        string             `json:"name"`
@@ -1171,26 +1110,21 @@ type resolvedCreatureResponse struct {
 }
 
 type resolvedTemplate struct {
-	GameID string `json:"game_id"`
-	Name   string `json:"name"`
+	EntryID string `json:"entry_id,omitempty"`
+	GameID  string `json:"game_id"`
+	Name    string `json:"name"`
 }
 
 // resolvedCreature applies the template query params, in order, to the base
 // creature and returns its name, level and max HP. Templates apply with their
 // default selections: a content_ref's modifications carry none.
 func (h *handler) resolvedCreature(w http.ResponseWriter, r *http.Request) {
-	gameID := urlParam(r, "gameID")
 	if n := len(r.URL.Query()["template"]); n > maxResolvedTemplates {
 		jsonError(w, fmt.Sprintf("at most %d templates", maxResolvedTemplates), http.StatusBadRequest)
 		return
 	}
-	entry, err := db.GetByGameID(r.Context(), db.Global(), gameID)
-	if err != nil {
-		internalError(w, r, "resolved: creature lookup", err)
-		return
-	}
+	entry := pathEntry(w, r, "gameID", "creature not found: "+urlParam(r, "gameID"))
 	if entry == nil {
-		jsonError(w, "creature not found: "+gameID, http.StatusNotFound)
 		return
 	}
 	key, err := versionedKey(w, r, entry, "version", r.URL.Query().Get("version"))
@@ -1213,6 +1147,7 @@ func (h *handler) resolvedCreature(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	resp := summarizeCreature(creature, entry.Name)
+	resp.EntryID = entry.EntryID
 	resp.GameID, resp.Version, resp.Templates = entry.GameID, schemaVersionOfKey(key), applied
 	if entry.Edition != nil {
 		resp.Edition = *entry.Edition
@@ -1262,7 +1197,7 @@ func (h *handler) applyTemplateChain(r *http.Request, entry *db.Entry, creature 
 			return nil, nil, http.StatusUnprocessableEntity, fmt.Errorf("template %s could not be applied", tid)
 		}
 		creature = res.Creature
-		applied = append(applied, resolvedTemplate{GameID: tmplEntry.GameID, Name: tmplEntry.Name})
+		applied = append(applied, resolvedTemplate{EntryID: tmplEntry.EntryID, GameID: tmplEntry.GameID, Name: tmplEntry.Name})
 	}
 	return creature, applied, 0, nil
 }
@@ -1271,7 +1206,10 @@ func (h *handler) applyTemplateChain(r *http.Request, entry *db.Entry, creature 
 // its JSON, refusing ids that aren't monster templates or families.
 func (h *handler) loadTemplate(r *http.Request, tid string, edition *string) (*db.Entry, template.TemplateJSON, int, error) {
 	var tmpl template.TemplateJSON
-	tmplEntry, err := resolveTemplateEntry(r.Context(), db.Global(), tid, edition)
+	tmplEntry, err := resolveTemplateEntry(r, tid, edition)
+	if errors.Is(err, db.ErrGone) {
+		return nil, tmpl, http.StatusGone, fmt.Errorf("template is gone: %s", tid)
+	}
 	if err != nil {
 		slog.ErrorContext(r.Context(), "resolved: template lookup", "template", tid, "err", err)
 		return nil, tmpl, http.StatusInternalServerError, errors.New("internal error")
