@@ -452,6 +452,9 @@ paths:
       responses:
         "200":
           description: Raw JSON content from S3
+          headers:
+            X-Version-Fallback:
+              $ref: "#/components/headers/VersionFallback"
           content:
             application/json:
               schema: {}
@@ -733,7 +736,9 @@ paths:
         "200":
           $ref: "#/components/responses/TemplateApplyResult"
         "400":
-          description: Invalid request (missing creature or template)
+          description: |
+            Invalid request: an unreadable body, no creature or template, or a bad
+            selection (an unknown or repeated id, or an answer the choice doesn't allow)
           content:
             application/json:
               schema:
@@ -777,6 +782,9 @@ paths:
       responses:
         "200":
           description: Resolved creature summary
+          headers:
+            X-Version-Fallback:
+              $ref: "#/components/headers/VersionFallback"
           content:
             application/json:
               schema:
@@ -1169,6 +1177,60 @@ components:
         template:
           description: Inline template JSON (used instead of template_game_id)
           $ref: "#/components/schemas/MonsterTemplate"
+        selections:
+          description: |
+            Answers to the template's choices, at most one per choice. Apply once
+            without them to get the choices (`selections` in the patch document),
+            then apply again to the same creature with the answers. An unanswered
+            choice takes its option marked `default: true`, or is left out.
+          type: array
+          items:
+            $ref: "#/components/schemas/SelectionAnswer"
+
+    SelectionAnswer:
+      type: object
+      required: [id]
+      properties:
+        id:
+          description: |
+            The choice's `id` from the patch document. It is a position in this version
+            of the template, so store `template_version` with it.
+          type: string
+          example: c0/e4
+        option_indices:
+          description: |
+            Zero-based indices into the choice's `selection.options`, at most
+            `selection.max` of them
+          type: array
+          items:
+            type: integer
+        skill:
+          description: |
+            The skill, for a choice whose `selection.action` is `choose_skill`.
+            `option_indices` may be left out when it has one option.
+          type: string
+          example: Legal Lore
+        spell_swaps:
+          description: |
+            Spells to replace, for a choice whose `selection.action` is `replace`. The
+            new spell needs the trait in `selection.constraint` and the old one's rank;
+            a cantrip replaces only a cantrip.
+          type: array
+          items:
+            type: object
+            required: [from, replacement_game_id]
+            properties:
+              from:
+                description: Name of the creature's spell to replace
+                type: string
+              replacement_game_id:
+                description: Game ID of the new spell
+                type: string
+        effects:
+          description: Extra effects to apply with this choice, in the template's own format
+          type: array
+          items:
+            type: object
 
     MonsterTemplate:
       type: object
@@ -1307,16 +1369,50 @@ components:
     PatchDocument:
       description: Grouped RFC 6902 patches produced by applying a template
       type: object
-      required: [applied_patches, selections]
+      required: [applied_patches, selections, applied_selections]
       properties:
         applied_patches:
           type: array
           items:
             $ref: "#/components/schemas/PatchGroup"
         selections:
-          description: Placeholder for future template selections (always empty for Elite/Weak)
+          description: Every choice the template offers, answered or not (empty when it has none)
           type: array
-          items: {}
+          items:
+            $ref: "#/components/schemas/TemplateSelection"
+        applied_selections:
+          description: |
+            Ids of the choices that changed the creature, defaults included
+          type: array
+          items:
+            type: string
+
+    TemplateSelection:
+      type: object
+      required: [id, change_category, target, selection]
+      properties:
+        id:
+          description: Pass this back in the request's `selections`
+          type: string
+          example: c0/e4
+        change_category:
+          type: string
+        target:
+          description: JSONPath of what the choice changes
+          type: string
+        conditional:
+          description: |
+            Condition the creature must meet, as a JSONPath comparison. The API doesn't
+            check it before applying an answer.
+          type: string
+        selection:
+          description: |
+            The choice as the template states it. Commonly `description`, `min`, `max`,
+            `options` (an option may carry `default: true`), and for some choices
+            `action` (`choose_skill`, `replace` or `remove`) and `constraint`. A choice
+            with no options, and no `replace` with a `constraint`, is one the API can't
+            apply: show its description.
+          type: object
 
     PatchGroup:
       type: object
@@ -1328,6 +1424,9 @@ components:
         description:
           type: string
           example: "Increase the creature's AC, attack modifiers, DCs, saving throws, Perception, and skill modifiers by 2."
+        selection_id:
+          description: Set when the group applies a choice; the choice's id
+          type: string
         operations:
           type: array
           items:
@@ -1467,6 +1566,16 @@ components:
                 type: string
                 enum: [buckler, shield, tower_shield]
 
+  headers:
+    VersionFallback:
+      description: |
+        Sent only when a requested schema version doesn't exist for the entry, so the
+        current version was served instead. One value per parameter that fell back:
+        its name and the version served.
+      schema:
+        type: string
+      example: "template_version=1.0"
+
   parameters:
     Traits:
       name: traits
@@ -1573,6 +1682,9 @@ components:
         Multipart response with two JSON parts:
         - **patches** — the patch document with grouped RFC 6902 operations
         - **creature** — the full modified creature JSON
+      headers:
+        X-Version-Fallback:
+          $ref: "#/components/headers/VersionFallback"
       content:
         multipart/mixed:
           schema:
@@ -1600,7 +1712,8 @@ components:
                     ]
                   }
                 ],
-                "selections": []
+                "selections": [],
+                "applied_selections": []
               }
 
               Part 2 (Content-Disposition: inline; name="creature"):

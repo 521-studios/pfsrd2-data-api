@@ -55,7 +55,7 @@ GET /sources
 GET /{type}?source=Bestiary&edition=legacy
 GET /{type}/{schema_version}/{book}/{filename}
 GET /entries/{game_id}
-GET /entries/{game_id}/full?version=1.3
+GET /entries/{game_id}/full?version=1.3   → a version the entry doesn't have serves the current one, with header X-Version-Fallback: version=<served> (also on /creatures/{id}/resolved and, as monster_version/template_version, the template apply routes)
 GET /entries/by-aonid/{game-obj}/{aonid}   → resolve a stat-block link; one match = /entries/{game_id} shape, several (e.g. a reprinted trait) → {"matches":[{entry,versions},...]}; unindexed game-obj → 404; non-integer aonid → 400
 GET /entries/{item_game_id}/eligible                         → grouped runes/materials/spell-holder options for an item (materials carry grade_prices from the index's material_use_grades)
 GET /entries/{item_game_id}/apply/{effect_game_id}?grade=N   → apply a rune/material/spell to the base item → {item, applied, patches}. A rune raises level/adds price; a fundamental rune in a filled slot upgrades it (charged the difference). Materials: grade=low|standard|high[&form=F][&price=add|replace] raises level to the grade's and adds (default) or replaces the price; every applied rune (property runes included) is recorded in item.stat_block.runes[{name,level,price,form}] and raises the item's level / adds its price
