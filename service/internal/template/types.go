@@ -101,8 +101,8 @@ func (e Effect) ItemString() string {
 // ApplyResult is returned by the Apply function. The API layer writes the
 // PatchDoc and Creature as separate parts in a multipart MIME response.
 type ApplyResult struct {
-	PatchDoc PatchDocument
-	Creature map[string]any
+	PatchDoc PatchDocument  `json:"patch_doc"` // the names 521-engine gives its result
+	Creature map[string]any `json:"creature"`
 }
 
 // PatchDocument is the first MIME part: grouped RFC 6902 patches + selections.

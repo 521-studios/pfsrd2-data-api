@@ -2,7 +2,9 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -91,21 +93,34 @@ func TestTemplateEnginesDiffer(t *testing.T) {
 		t.Fatalf("Go's result must be served: %v, %v", res, err)
 	}
 	for _, want := range []string{"template engines differ", `"template_id":"tid"`,
-		`{"op":"replace","path":"/stat_block/creature_type/level","go":"6","js":"5"}`} {
+		`{"op":"replace","path":"/creature/stat_block/creature_type/level","go":"6","js":"5"}`} {
 		if !strings.Contains(logs.String(), want) {
 			t.Errorf("log lacks %s: %s", want, logs)
 		}
 	}
-	goGroups := len(res.PatchDoc.AppliedPatches)
 
 	h.cfg.JSTemplates = true
 	res, err = h.applyTemplate(t.Context(), minimalCreature(), tmpl, nil, nil)
-	if err != nil || levelOf(res.Creature) != float64(5) {
-		t.Fatalf("the JS result must be served: %v, %v", res, err)
+	if err != nil || levelOf(res.Creature) != float64(5) || len(res.PatchDoc.AppliedPatches) != 0 {
+		t.Fatalf("the JS creature and its own patches must be served: %+v, %v", res, err)
 	}
-	groups := res.PatchDoc.AppliedPatches
-	if len(groups) != goGroups+1 || groups[goGroups].ChangeCategory != "engine_difference" {
-		t.Errorf("the patches must explain the difference: %+v", groups)
+}
+
+// A difference only in the patch document is logged too.
+func TestPatchDocumentIsCompared(t *testing.T) {
+	logs := captureLogs(t)
+	raw, _ := json.Marshal(minimalEliteTemplate())
+	tmpl := decodeTemplate(t, minimalEliteTemplate())
+	tmpl.Raw = bytes.Replace(raw, []byte(`"change_category":"`), []byte(`"change_category":"js_`), 1)
+	if bytes.Equal(raw, tmpl.Raw) {
+		t.Fatal("the template has no change_category to alter")
+	}
+	h := &handler{cfg: Config{CompareTemplates: true}}
+	if _, err := h.applyTemplate(t.Context(), minimalCreature(), tmpl, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(logs.String(), `"path":"/patch_doc/applied_patches/0/change_category"`) || strings.Contains(logs.String(), `"path":"/creature`) {
+		t.Errorf("want only a patch document difference: %s", logs)
 	}
 }
 
@@ -184,8 +199,40 @@ func TestJSServesSelections(t *testing.T) {
 
 	w = httptest.NewRecorder()
 	r.ServeHTTP(w, swapRequest(t, "no-such-spell"))
-	if w.Code != http.StatusBadRequest {
-		t.Errorf("a bad selection: code %d, want 400: %s", w.Code, w.Body)
+	if w.Code != http.StatusBadRequest || strings.Contains(logs.String(), "template engines differ") {
+		t.Errorf("a bad selection: code %d, want 400 from both engines: %s\n%s", w.Code, w.Body, logs)
+	}
+}
+
+// The engines differ when only one of them blames the caller, and a request that
+// only the serving JS engine refuses is still a 400.
+func TestBadSelectionFromOneEngine(t *testing.T) {
+	bad := []template.SelectionChoice{{ID: "c9/e9"}}
+	logs := captureLogs(t)
+	tmpl := decodeTemplate(t, minimalEliteTemplate())
+	tmpl.Raw = json.RawMessage(`not json`)
+	h := &handler{cfg: Config{JSTemplates: true}}
+	if _, err := h.applyTemplate(t.Context(), minimalCreature(), tmpl, bad, nil); !errors.Is(err, template.ErrBadSelection) {
+		t.Errorf("err = %v, want Go's ErrBadSelection", err)
+	}
+	if !strings.Contains(logs.String(), "template engines differ") {
+		t.Errorf("a bad selection matched an engine failure: %s", logs)
+	}
+
+	var body struct {
+		Creature   map[string]any             `json:"creature"`
+		Template   template.TemplateJSON      `json:"template"`
+		Selections []template.SelectionChoice `json:"selections"`
+	}
+	if err := json.NewDecoder(swapRequest(t, "gust").Body).Decode(&body); err != nil {
+		t.Fatal(err)
+	}
+	body.Template.Raw = json.RawMessage(`{"monster_template":{"changes":[]}}`)
+	gust := func(context.Context, string) (map[string]any, error) {
+		return map[string]any{"name": "Gust of Wind", "spell": map[string]any{"rank": 1, "traits": []any{map[string]any{"name": "Air"}}}}, nil
+	}
+	if _, err := h.applyTemplate(t.Context(), body.Creature, body.Template, body.Selections, gust); !errors.Is(err, template.ErrBadSelection) {
+		t.Errorf("err = %v, want the JS engine's ErrBadSelection", err)
 	}
 }
 

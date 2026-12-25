@@ -22,7 +22,7 @@ func TestCommitIsAGitCommit(t *testing.T) {
 	}
 }
 
-// Every golden pair gives the same creature from both engines.
+// Every golden pair gives the same creature and patch document from both engines.
 func TestMatchesGoOnGoldenPairs(t *testing.T) {
 	dirs, _ := filepath.Glob("../template/testdata/golden/*")
 	if len(dirs) == 0 {
@@ -43,7 +43,7 @@ func TestMatchesGoOnGoldenPairs(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			wantJSON, _ := json.Marshal(want.Creature)
+			wantJSON, _ := json.Marshal(want)
 			selections, _ := json.Marshal(c.Selections)
 			got, _, err := Apply(t.Context(), creatureJSON, tmplJSON, selections, nil)
 			if err != nil {
@@ -113,14 +113,14 @@ func TestSpellResolver(t *testing.T) {
 	if err != nil || !strings.Contains(out, `"gust of wind"`) || strings.Contains(out, `"fear"`) {
 		t.Errorf("swap: %s, %v", out, err)
 	}
-	if _, err := apply(func(context.Context, string) (map[string]any, error) { return nil, nil }); err == nil {
-		t.Error("a missing spell was accepted")
+	if _, err := apply(func(context.Context, string) (map[string]any, error) { return nil, nil }); !errors.Is(err, template.ErrBadSelection) || strings.Contains(err.Error(), "engine.js") {
+		t.Errorf("a missing spell: err = %v, want ErrBadSelection without a stack", err)
 	}
 	if _, err := apply(nil); err == nil {
 		t.Error("a swap without a resolver was accepted")
 	}
 	boom := errors.New("s3 is down")
-	if _, err := apply(func(context.Context, string) (map[string]any, error) { return nil, boom }); err == nil || !strings.Contains(err.Error(), boom.Error()) {
+	if _, err := apply(func(context.Context, string) (map[string]any, error) { return nil, boom }); err == nil || errors.Is(err, template.ErrBadSelection) || !errors.Is(err, boom) {
 		t.Errorf("err = %v, want the resolver's", err)
 	}
 }

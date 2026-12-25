@@ -1010,7 +1010,7 @@ func (h *handler) applyTemplateInline(w http.ResponseWriter, r *http.Request) {
 			return nil, err
 		}
 		if entry == nil {
-			return nil, fmt.Errorf("%w: no entry for game_id %q", template.ErrSpellNotFound, gameID)
+			return nil, nil // both engines call it a bad selection
 		}
 		raw, err := h.cfg.S3Client.GetObjectBytes(ctx, entry.S3Key)
 		if err != nil {
