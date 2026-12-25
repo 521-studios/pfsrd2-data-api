@@ -1,4 +1,4 @@
-// 521-engine commit 5681a7440b39e2e6adbb16d754d6ec1cf8afe968
+// 521-engine commit 2ae0e1b1888e792219b57a7b9f5143a44627fe09
 // 521-engine for goja: go run . bundle <root> in 521-engine/goja wrote this; don't edit it by hand.
 'use strict';
 const { DAG } = (() => {
@@ -2285,12 +2285,43 @@ function ancestorsOf(statBlock, path, parent) {
   return found;
 }
 
+// The outcome fields, where a changed dc is rewritten only where it follows "DC ".
+const DC_TEXT_KEYS = ['effect', 'success', 'failure', 'critical_success', 'critical_failure'];
+// The rewrites waiting for the end of the effect group being applied: map -> key -> old -> new. Done together, so a
+// number one rewrite writes is never rewritten again by the next (two saves 2 apart under +2).
+let pendingText = null;
 function updateSiblingText(statBlock, target, rv, oldVal, newVal) {
   if (oldVal === newVal) return;
-  const pattern = new RegExp(`(^|[^\\d])${escapeRegExp(formatNum(oldVal))}($|[^\\d])`, 'g');
+  const keys = segmentsOf(target).at(-1) === 'dc' ? [...DISPLAY_TEXT_KEYS, ...DC_TEXT_KEYS] : DISPLAY_TEXT_KEYS;
   for (const m of ancestorsOf(statBlock, target, rv.parent)) {
-    for (const key of DISPLAY_TEXT_KEYS) {
-      if (typeof m[key] === 'string') m[key] = m[key].replace(pattern, `$1${formatNum(newVal)}$2`);
+    if (!pendingText.has(m)) pendingText.set(m, new Map());
+    const byKey = pendingText.get(m);
+    for (const key of keys) {
+      if (typeof m[key] !== 'string') continue;
+      if (!byKey.has(key)) byKey.set(key, new Map());
+      const olds = byKey.get(key);
+      if (!olds.has(formatNum(oldVal))) olds.set(formatNum(oldVal), formatNum(newVal));
+    }
+  }
+}
+function withTextBatch(fn) {
+  pendingText = new Map();
+  try {
+    fn();
+  } finally {
+    flushText();
+  }
+}
+function flushText() {
+  const batch = pendingText;
+  pendingText = null;
+  for (const [m, byKey] of batch) {
+    for (const [key, olds] of byKey) {
+      if (typeof m[key] !== 'string') continue;
+      const lead = DC_TEXT_KEYS.includes(key) ? '(DC )' : '(^|[^\\d])';
+      // (?!\d), not a consumed boundary, so "27/29" still finds the 29.
+      const pattern = new RegExp(`${lead}(${[...olds.keys()].map(escapeRegExp).join('|')})(?!\\d)`, 'g');
+      m[key] = m[key].replace(pattern, (_, a, n) => `${a}${olds.get(n)}`);
     }
   }
 }
@@ -2668,7 +2699,7 @@ function applySingleEffect(statBlock, effect) {
   let resolved = resolvePath(statBlock, eff.target);
   if (resolved.length === 0 && (eff.operation === 'add_item' || eff.operation === 'set_tradition_skill')) resolved = resolveOrCreate(statBlock, eff.target);
   if (resolved.length === 0 && !CREATES.has(eff.operation)) warn(`${eff.operation}: ${eff.target} resolves to nothing on this creature`);
-  for (const rv of resolved) applyOperation(statBlock, rv, eff);
+  withTextBatch(() => { for (const rv of resolved) applyOperation(statBlock, rv, eff); });
 }
 
 // A wildcard target: each element takes every effect whose conditional holds there (adding), or the first.
@@ -2681,14 +2712,16 @@ function applyWildcardEffects(statBlock, effects) {
   }
   if (resolved.length === 0 && !CREATES.has(operation)) warn(`${operation}: ${target} resolves to nothing on this creature`);
   const accumulating = ACCUMULATING.has(operation);
-  for (const rv of resolved) {
-    for (const eff of effects) {
-      if (!evaluateConditional(statBlock, eff.conditional, rv.index)) continue;
-      const computed = withComputedValue(statBlock, eff);
-      if (computed !== undefined) applyOperation(statBlock, rv, computed);
-      if (!accumulating) break;
+  withTextBatch(() => {
+    for (const rv of resolved) {
+      for (const eff of effects) {
+        if (!evaluateConditional(statBlock, eff.conditional, rv.index)) continue;
+        const computed = withComputedValue(statBlock, eff);
+        if (computed !== undefined) applyOperation(statBlock, rv, computed);
+        if (!accumulating) break;
+      }
     }
-  }
+  });
   // A list made for the effects but left empty goes again.
   for (const rv of resolved) {
     const v = get(rv);
