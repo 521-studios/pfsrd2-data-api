@@ -94,43 +94,76 @@ const (
 	swapSelection = `[{"id":"c0/e0","spell_swaps":[{"from":"fear","replacement_game_id":"gust"}]}]`
 )
 
+func gust() map[string]any {
+	return map[string]any{"name": "Gust of Wind", "aonid": 152,
+		"spell": map[string]any{"rank": 1, "traits": []any{map[string]any{"name": "Air"}}}}
+}
+
 func TestSpellResolver(t *testing.T) {
-	apply := func(resolve func(string) (map[string]any, error)) (string, error) {
+	apply := func(resolve SpellFinder) (string, error) {
 		out, _, err := Apply(t.Context(), []byte(swapCreature), []byte(swapTemplate), []byte(swapSelection), resolve)
 		return string(out), err
 	}
-	out, err := apply(func(id string) (map[string]any, error) {
+	out, err := apply(func(_ context.Context, id string) (map[string]any, error) {
 		if id != "gust" {
 			t.Errorf("resolver asked for %q", id)
 		}
-		return map[string]any{"name": "Gust of Wind", "aonid": 152,
-			"spell": map[string]any{"rank": 1, "traits": []any{map[string]any{"name": "Air"}}}}, nil
+		return gust(), nil
 	})
 	if err != nil || !strings.Contains(out, `"gust of wind"`) || strings.Contains(out, `"fear"`) {
 		t.Errorf("swap: %s, %v", out, err)
 	}
-	if _, err := apply(func(string) (map[string]any, error) { return nil, nil }); err == nil {
+	if _, err := apply(func(context.Context, string) (map[string]any, error) { return nil, nil }); err == nil {
 		t.Error("a missing spell was accepted")
 	}
 	if _, err := apply(nil); err == nil {
 		t.Error("a swap without a resolver was accepted")
 	}
 	boom := errors.New("s3 is down")
-	if _, err := apply(func(string) (map[string]any, error) { return nil, boom }); err == nil || !strings.Contains(err.Error(), boom.Error()) {
+	if _, err := apply(func(context.Context, string) (map[string]any, error) { return nil, boom }); err == nil || !strings.Contains(err.Error(), boom.Error()) {
 		t.Errorf("err = %v, want the resolver's", err)
 	}
 }
 
-// A cancelled request (or the 5 s timeout, which cancels the same way) stops the engine.
-func TestCancelStopsTheEngine(t *testing.T) {
-	ctx, cancel := context.WithCancel(t.Context())
-	_, _, err := Apply(ctx, []byte(swapCreature), []byte(swapTemplate), []byte(swapSelection), func(string) (map[string]any, error) {
-		cancel()
-		time.Sleep(100 * time.Millisecond) // let the interrupt land before the engine runs on
-		return map[string]any{"name": "Gust of Wind", "aonid": 152,
-			"spell": map[string]any{"rank": 1, "traits": []any{map[string]any{"name": "Air"}}}}, nil
-	})
-	if err == nil || !strings.Contains(err.Error(), context.Canceled.Error()) {
-		t.Errorf("err = %v, want context canceled", err)
+// The timeout ends a spell lookup the engine is waiting on, and then the engine.
+func TestTimeout(t *testing.T) {
+	prev := timeout
+	timeout = 50 * time.Millisecond
+	t.Cleanup(func() { timeout = prev })
+	for name, find := range map[string]SpellFinder{
+		"in the lookup": func(ctx context.Context, _ string) (map[string]any, error) {
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(2 * time.Second):
+				t.Error("the timeout did not reach the lookup")
+				return nil, nil
+			}
+		},
+		"in the engine": func(context.Context, string) (map[string]any, error) {
+			time.Sleep(200 * time.Millisecond)
+			return gust(), nil
+		},
+	} {
+		_, _, err := Apply(t.Context(), []byte(swapCreature), []byte(swapTemplate), []byte(swapSelection), find)
+		if err == nil || !strings.Contains(err.Error(), context.DeadlineExceeded.Error()) {
+			t.Errorf("%s: err = %v, want deadline exceeded", name, err)
+		}
+	}
+}
+
+func TestPanicIsAnError(t *testing.T) {
+	_, _, err := Apply(t.Context(), []byte(swapCreature), []byte(swapTemplate), []byte(swapSelection),
+		func(context.Context, string) (map[string]any, error) { panic("boom") })
+	if err == nil || !strings.Contains(err.Error(), "boom") {
+		t.Errorf("err = %v, want the panic", err)
+	}
+}
+
+// Bounded here as well as by maxCallStack, so a missing limit fails instead of eating memory.
+func TestRunawayRecursionIsAnError(t *testing.T) {
+	_, err := newRuntime().RunString(`let n = 0; (function f() { if (++n > 20000) return; f(); })()`)
+	if err == nil {
+		t.Error("20,000 nested calls were allowed")
 	}
 }

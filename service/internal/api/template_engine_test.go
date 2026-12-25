@@ -3,10 +3,14 @@ package api
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"log/slog"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/wI2L/jsondiff"
 
 	"github.com/521studios/pfsrd2-data-api/internal/template"
 )
@@ -126,5 +130,67 @@ func TestJSEngineFailure(t *testing.T) {
 func TestClip(t *testing.T) {
 	if got := clip(strings.Repeat("é", 600)); len([]rune(got)) != 501 {
 		t.Errorf("clip kept %d runes", len([]rune(got)))
+	}
+}
+
+// The two GET routes compare too, and /resolved does it once per template.
+func TestGetRoutesCompare(t *testing.T) {
+	setupTestDB(t)
+	creature, _ := json.Marshal(minimalCreature())
+	tmpl, _ := json.Marshal(minimalEliteTemplate())
+	r := NewRouter(Config{CompareTemplates: true, S3Client: &mockS3{objects: map[string][]byte{
+		"json/monsters/1.3/bestiary/adult_red_dragon.json":   creature,
+		"json/monster_templates/1.0/monster_core/elite.json": tmpl,
+	}}})
+	for url, want := range map[string]int{
+		"/api/pfsrd2/templates/Monsters:100/apply/MonsterTemplates:22":                                          1,
+		"/api/pfsrd2/creatures/Monsters:100/resolved?template=MonsterTemplates:22&template=MonsterTemplates:22": 2,
+	} {
+		logs := captureLogs(t)
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest("GET", url, nil))
+		if got := strings.Count(logs.String(), "template engines match"); w.Code != http.StatusOK || got != want {
+			t.Errorf("%s: code %d, %d comparisons, want %d", url, w.Code, got, want)
+		}
+	}
+}
+
+func swapRequest(t *testing.T, replacement string) *http.Request {
+	t.Helper()
+	body := fmt.Sprintf(`{
+		"creature": {"name":"Sylph","stat_block":{"offense":{"offensive_actions":[{"spells":{"spell_list":[
+			{"level":1,"spells":[{"name":"fear"}]}]}}]}}},
+		"template": {"name":"Air","monster_template":{"changes":[{"change_category":"spells","text":"x","effects":[
+			{"operation":"select","target":"$.offense.offensive_actions[*].spells.spell_list[*].spells",
+			 "selection":{"type":"select","action":"replace","constraint":"air"}}]}]}},
+		"selections": [{"id":"c0/e0","spell_swaps":[{"from":"fear","replacement_game_id":%q}]}]}`, replacement)
+	return httptest.NewRequest("POST", "/api/pfsrd2/templates/apply", strings.NewReader(body))
+}
+
+// Selections and the spell lookup reach the JS engine, and Go's 400s survive when JS serves.
+func TestJSServesSelections(t *testing.T) {
+	setupTestDB(t)
+	insertEntry(t, "gust", "spells", "Gust of Wind", "json/spells/1.3/b/gust.json", "remastered", `{}`)
+	r := NewRouter(Config{JSTemplates: true, S3Client: &mockS3{objects: map[string][]byte{
+		"json/spells/1.3/b/gust.json": []byte(`{"name":"Gust of Wind","aonid":152,"spell":{"rank":1,"traits":[{"name":"Air"}]}}`),
+	}}})
+	logs := captureLogs(t)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, swapRequest(t, "gust"))
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"name":"gust of wind"`) ||
+		!strings.Contains(logs.String(), "template engines match") {
+		t.Errorf("code %d: %s\n%s", w.Code, w.Body, logs)
+	}
+
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, swapRequest(t, "no-such-spell"))
+	if w.Code != http.StatusBadRequest {
+		t.Errorf("a bad selection: code %d, want 400: %s", w.Code, w.Body)
+	}
+}
+
+func TestDescribeDiffIsCapped(t *testing.T) {
+	if got := len(describeDiff(make(jsondiff.Patch, 30))); got != 25 {
+		t.Errorf("logged %d differences, want 25", got)
 	}
 }

@@ -1004,15 +1004,15 @@ func (h *handler) applyTemplateInline(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Spell-swap selections resolve their replacement spells server-side.
-	resolver := template.SpellResolver(func(gameID string) (map[string]any, error) {
-		entry, err := db.GetByGameID(r.Context(), db.Global(), gameID)
+	findSpell := func(ctx context.Context, gameID string) (map[string]any, error) {
+		entry, err := db.GetByGameID(ctx, db.Global(), gameID)
 		if err != nil {
 			return nil, err
 		}
 		if entry == nil {
 			return nil, fmt.Errorf("%w: no entry for game_id %q", template.ErrSpellNotFound, gameID)
 		}
-		raw, err := h.cfg.S3Client.GetObjectBytes(r.Context(), entry.S3Key)
+		raw, err := h.cfg.S3Client.GetObjectBytes(ctx, entry.S3Key)
 		if err != nil {
 			return nil, err
 		}
@@ -1021,9 +1021,9 @@ func (h *handler) applyTemplateInline(w http.ResponseWriter, r *http.Request) {
 			return nil, err
 		}
 		return doc, nil
-	})
+	}
 
-	resp, err := h.applyTemplate(r.Context(), body.Creature, tmpl, body.Selections, resolver)
+	resp, err := h.applyTemplate(r.Context(), body.Creature, tmpl, body.Selections, findSpell)
 	if err != nil {
 		if errors.Is(err, template.ErrBadSelection) {
 			jsonError(w, err.Error(), http.StatusBadRequest)

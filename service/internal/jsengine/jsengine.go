@@ -28,13 +28,22 @@ var program = sync.OnceValues(func() (*goja.Program, error) {
 	return goja.Compile("engine.js", source, false)
 })
 
-const (
-	// timeout stops a template that never finishes; a normal one takes milliseconds.
-	timeout = 5 * time.Second
-	// maxCallStack turns runaway recursion into a JS error. goja's default is
-	// no limit, and a Go stack overflow kills the process.
-	maxCallStack = 10_000
-)
+// timeout stops a template that never finishes; a normal one takes milliseconds.
+// Tests shorten it.
+var timeout = 5 * time.Second
+
+// maxCallStack turns runaway recursion into a JS error. goja's default is
+// no limit, so the recursion would take all the memory there is.
+const maxCallStack = 10_000
+
+// SpellFinder returns a spell document by game_id; nil, nil means there is none.
+type SpellFinder func(ctx context.Context, gameID string) (map[string]any, error)
+
+func newRuntime() *goja.Runtime {
+	vm := goja.New()
+	vm.SetMaxCallStackSize(maxCallStack)
+	return vm
+}
 
 const call = `(creature, template, selections, resolve, warn) =>
 	JSON.stringify(Engine.applyTemplate(JSON.parse(creature), JSON.parse(template), JSON.parse(selections), {
@@ -43,13 +52,12 @@ const call = `(creature, template, selections, resolve, warn) =>
 	}))`
 
 // Apply returns the creature document with the template applied, and what the
-// engine warned about. The arguments are JSON documents. resolve finds a
-// swapped-in spell by game_id; nil, nil means there is none, and resolve may be
-// nil when no selection swaps a spell.
+// engine warned about. The arguments are JSON documents. findSpell may
+// be nil when no selection swaps a spell; its context ends with the timeout.
 //
 // Every call gets a fresh runtime (about 1 ms): templates can come from the
 // request body, so nothing one leaves behind may reach the next request.
-func Apply(ctx context.Context, creature, template, selections []byte, resolve func(string) (map[string]any, error)) (out []byte, warnings []string, err error) {
+func Apply(ctx context.Context, creature, template, selections []byte, findSpell SpellFinder) (out []byte, warnings []string, err error) {
 	// A bug in the JS path must not take down a request Go has already answered.
 	defer func() {
 		if r := recover(); r != nil {
@@ -61,8 +69,7 @@ func Apply(ctx context.Context, creature, template, selections []byte, resolve f
 		return nil, nil, fmt.Errorf("compile engine.js: %w", err)
 	}
 
-	vm := goja.New()
-	vm.SetMaxCallStackSize(maxCallStack)
+	vm := newRuntime()
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	defer context.AfterFunc(ctx, func() { vm.Interrupt(ctx.Err()) })()
@@ -79,21 +86,21 @@ func Apply(ctx context.Context, creature, template, selections []byte, resolve f
 	warn := func(m string) { warnings = append(warnings, m) }
 
 	v, err := apply(goja.Undefined(), vm.ToValue(string(creature)), vm.ToValue(string(template)),
-		vm.ToValue(string(selections)), vm.ToValue(spellJSON(resolve)), vm.ToValue(warn))
+		vm.ToValue(string(selections)), vm.ToValue(spellJSON(ctx, findSpell)), vm.ToValue(warn))
 	if err != nil {
 		return nil, warnings, fmt.Errorf("js engine: %w", err)
 	}
 	return []byte(v.String()), warnings, nil
 }
 
-// spellJSON is resolve for the JS side: the spell as JSON, or "" for none.
+// spellJSON is findSpell for the JS side: the spell as JSON, or "" for none.
 // goja turns a returned Go error into a JS exception.
-func spellJSON(resolve func(string) (map[string]any, error)) func(string) (string, error) {
+func spellJSON(ctx context.Context, findSpell SpellFinder) func(string) (string, error) {
 	return func(id string) (string, error) {
-		if resolve == nil {
+		if findSpell == nil {
 			return "", errors.New("no spell resolver")
 		}
-		doc, err := resolve(id)
+		doc, err := findSpell(ctx, id)
 		if err != nil || doc == nil {
 			return "", err
 		}

@@ -33,7 +33,11 @@ func ParseTemplateEngine(v string) (js bool, err error) {
 // always add up to the creature sent.
 // ponytail: this needs Go in every JS request; removing Go needs the JS engine
 // to return patch groups and the selections list itself.
-func (h *handler) applyTemplate(ctx context.Context, creature map[string]any, tmpl template.TemplateJSON, selections []template.SelectionChoice, resolver template.SpellResolver) (*template.ApplyResult, error) {
+func (h *handler) applyTemplate(ctx context.Context, creature map[string]any, tmpl template.TemplateJSON, selections []template.SelectionChoice, findSpell jsengine.SpellFinder) (*template.ApplyResult, error) {
+	var resolver template.SpellResolver
+	if findSpell != nil {
+		resolver = func(gameID string) (map[string]any, error) { return findSpell(ctx, gameID) }
+	}
 	start := time.Now()
 	goRes, goErr := template.ApplyWithSelectionsResolver(creature, tmpl, selections, resolver)
 	if !h.cfg.JSTemplates && !h.cfg.CompareTemplates {
@@ -42,7 +46,7 @@ func (h *handler) applyTemplate(ctx context.Context, creature map[string]any, tm
 	goTime := time.Since(start)
 
 	start = time.Now()
-	jsRes, warnings, jsErr := runJSEngine(ctx, creature, tmpl, selections, resolver)
+	jsRes, warnings, jsErr := runJSEngine(ctx, creature, tmpl, selections, findSpell)
 	jsTime := time.Since(start)
 
 	var diff jsondiff.Patch
@@ -86,7 +90,7 @@ func logComparison(ctx context.Context, goErr, jsErr error, diff jsondiff.Patch,
 		"diff_count", len(diff), "diff", describeDiff(diff))...)
 }
 
-func runJSEngine(ctx context.Context, creature map[string]any, tmpl template.TemplateJSON, selections []template.SelectionChoice, resolver template.SpellResolver) ([]byte, []string, error) {
+func runJSEngine(ctx context.Context, creature map[string]any, tmpl template.TemplateJSON, selections []template.SelectionChoice, findSpell jsengine.SpellFinder) ([]byte, []string, error) {
 	creatureJSON, err := json.Marshal(creature)
 	if err != nil {
 		return nil, nil, err
@@ -95,7 +99,7 @@ func runJSEngine(ctx context.Context, creature map[string]any, tmpl template.Tem
 	if err != nil {
 		return nil, nil, err
 	}
-	return jsengine.Apply(ctx, creatureJSON, tmpl.Raw, selectionsJSON, resolver)
+	return jsengine.Apply(ctx, creatureJSON, tmpl.Raw, selectionsJSON, findSpell)
 }
 
 // withJSCreature is goRes with the JS engine's creature, plus the patch group
