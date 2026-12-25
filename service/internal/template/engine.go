@@ -843,25 +843,25 @@ func (b *textBatch) add(statBlock map[string]any, target string, rv ResolvedValu
 	old := formatNum(oldVal)
 	for _, m := range collectAncestorMaps(statBlock, target, rv.Parent) {
 		for key := range m {
-			if !displayTextKeys[key] && (rv.Key != "dc" || !dcTextKeys[key]) {
-				continue
-			}
-			if news := b.news(m, key); news[old] == "" {
-				news[old] = formatNum(newVal)
+			if displayTextKeys[key] || rv.Key == "dc" && dcTextKeys[key] {
+				b.queue(m, key, old, formatNum(newVal))
 			}
 		}
 	}
 }
 
-// news returns the rewrites queued for m[key].
-func (b *textBatch) news(m map[string]any, key string) map[string]string {
+// queue adds old → new to the rewrites of m[key]. The first new value for an
+// old one wins.
+func (b *textBatch) queue(m map[string]any, key, old, new string) {
 	for _, e := range *b {
 		if e.key == key && sameMap(e.m, m) {
-			return e.news
+			if _, ok := e.news[old]; !ok {
+				e.news[old] = new
+			}
+			return
 		}
 	}
-	*b = append(*b, textEdit{m, key, map[string]string{}})
-	return (*b)[len(*b)-1].news
+	*b = append(*b, textEdit{m, key, map[string]string{old: new}})
 }
 
 func (b textBatch) flush() {
