@@ -466,12 +466,12 @@ func TestSuggest_PrefixMatchFirst(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// GetByGameID tests
+// GetEntry tests
 // ---------------------------------------------------------------------------
 
-func TestGetByGameID_Found(t *testing.T) {
+func TestGetEntry_Found(t *testing.T) {
 	db := testDB(t)
-	entry, err := GetByGameID(context.Background(), db, "Monsters:100")
+	entry, err := GetEntry(context.Background(), db, "Monsters:100", "")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -486,9 +486,9 @@ func TestGetByGameID_Found(t *testing.T) {
 	}
 }
 
-func TestGetByGameID_NotFound(t *testing.T) {
+func TestGetEntry_NotFound(t *testing.T) {
 	db := testDB(t)
-	entry, err := GetByGameID(context.Background(), db, "Monsters:99999")
+	entry, err := GetEntry(context.Background(), db, "Monsters:99999", "")
 	if err != nil {
 		t.Fatalf("expected nil error for missing entry, got: %v", err)
 	}
@@ -498,53 +498,53 @@ func TestGetByGameID_NotFound(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// GetAlternateGameID tests
+// GetAlternate tests
 // ---------------------------------------------------------------------------
 
-func TestGetAlternateGameID_Found(t *testing.T) {
+func TestGetAlternate_Found(t *testing.T) {
 	db := testDB(t)
 	// Orc Brute (400, legacy) → alternate remastered is Orc Scrapper (404)
-	altID, err := GetAlternateGameID(context.Background(), db, "Monsters:400", "remastered")
+	alt, err := GetAlternate(context.Background(), db, &Entry{GameID: "Monsters:400"}, "remastered")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if altID != "Monsters:404" {
-		t.Errorf("expected Monsters:404, got %q", altID)
+	if alt == nil || alt.GameID != "Monsters:404" {
+		t.Errorf("expected Monsters:404, got %+v", alt)
 	}
 }
 
-func TestGetAlternateGameID_NotFound(t *testing.T) {
+func TestGetAlternate_NotFound(t *testing.T) {
 	db := testDB(t)
 	// Adult Red Dragon has no alternates
-	altID, err := GetAlternateGameID(context.Background(), db, "Monsters:100", "legacy")
+	alt, err := GetAlternate(context.Background(), db, &Entry{GameID: "Monsters:100"}, "legacy")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if altID != "" {
-		t.Errorf("expected empty string, got %q", altID)
+	if alt != nil {
+		t.Errorf("expected none, got %+v", alt)
 	}
 }
 
-func TestGetAlternateGameID_WrongEdition(t *testing.T) {
+func TestGetAlternate_WrongEdition(t *testing.T) {
 	db := testDB(t)
 	// Orc Brute (400) has a remastered alternate but not a legacy one
-	altID, err := GetAlternateGameID(context.Background(), db, "Monsters:400", "legacy")
+	alt, err := GetAlternate(context.Background(), db, &Entry{GameID: "Monsters:400"}, "legacy")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if altID != "" {
-		t.Errorf("expected empty string for wrong edition, got %q", altID)
+	if alt != nil {
+		t.Errorf("expected none for wrong edition, got %+v", alt)
 	}
 }
 
-func TestGetAlternateGameID_NonexistentEntry(t *testing.T) {
+func TestGetAlternate_NonexistentEntry(t *testing.T) {
 	db := testDB(t)
-	altID, err := GetAlternateGameID(context.Background(), db, "Monsters:99999", "remastered")
+	alt, err := GetAlternate(context.Background(), db, &Entry{GameID: "Monsters:99999"}, "remastered")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if altID != "" {
-		t.Errorf("expected empty string for nonexistent entry, got %q", altID)
+	if alt != nil {
+		t.Errorf("expected none for nonexistent entry, got %+v", alt)
 	}
 }
 
@@ -1098,7 +1098,7 @@ func TestList_WithEditionFilter(t *testing.T) {
 
 func TestGetVersions_Found(t *testing.T) {
 	db := testDB(t)
-	versions, err := GetVersions(context.Background(), db, "Monsters:100")
+	versions, err := GetVersions(context.Background(), db, &Entry{GameID: "Monsters:100"})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -1116,7 +1116,7 @@ func TestGetVersions_Found(t *testing.T) {
 
 func TestGetVersions_NotFound(t *testing.T) {
 	db := testDB(t)
-	versions, err := GetVersions(context.Background(), db, "Monsters:99999")
+	versions, err := GetVersions(context.Background(), db, &Entry{GameID: "Monsters:99999"})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -1128,7 +1128,7 @@ func TestGetVersions_NotFound(t *testing.T) {
 func TestGetVersions_SingleVersion(t *testing.T) {
 	db := testDB(t)
 	// Young Blue Dragon only has 1.3
-	versions, err := GetVersions(context.Background(), db, "Monsters:102")
+	versions, err := GetVersions(context.Background(), db, &Entry{GameID: "Monsters:102"})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}

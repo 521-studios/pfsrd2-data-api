@@ -16,10 +16,11 @@ type Response struct {
 // ItemRef identifies the item the eligibility was computed for. Host is "" when the
 // item is not a rune/material host (e.g. a consumable or a spell holder).
 type ItemRef struct {
-	GameID string `json:"game_id"`
-	Name   string `json:"name"`
-	Type   string `json:"type"`
-	Host   string `json:"host,omitempty"`
+	EntryID string `json:"entry_id,omitempty"`
+	GameID  string `json:"game_id"`
+	Name    string `json:"name"`
+	Type    string `json:"type"`
+	Host    string `json:"host,omitempty"`
 }
 
 // RuneGroups splits the eligible runes by form (fundamental potency/striking/…
@@ -31,15 +32,17 @@ type RuneGroups struct {
 
 // RuneCandidate is one eligible rune with the grades needed to render + pick one.
 type RuneCandidate struct {
-	GameID string  `json:"game_id"`
-	Name   string  `json:"name"`
-	Slot   string  `json:"slot"`
-	Grades []Grade `json:"grades"`
+	EntryID string  `json:"entry_id,omitempty"`
+	GameID  string  `json:"game_id"`
+	Name    string  `json:"name"`
+	Slot    string  `json:"slot"`
+	Grades  []Grade `json:"grades"`
 }
 
 // MaterialCandidate is one material the item can be made of, with its grade caps
 // (the consumer applies max_rune_level once a grade is chosen).
 type MaterialCandidate struct {
+	EntryID      string          `json:"entry_id,omitempty"`
 	GameID       string          `json:"game_id"`
 	Name         string          `json:"name"`
 	Precious     bool            `json:"precious"`
@@ -80,12 +83,13 @@ type SpellOptions struct {
 	HasConstraintText bool     `json:"has_constraint_text,omitempty"`
 }
 
-// Candidate is the minimal shape the handler passes in: a game_id, name and the
+// Candidate is the minimal shape the handler passes in: ids, name and the
 // raw index attrs, for both rune and material candidates.
 type Candidate struct {
-	GameID string
-	Name   string
-	Attrs  json.RawMessage
+	EntryID string
+	GameID  string
+	Name    string
+	Attrs   json.RawMessage
 }
 
 // BuildRunes filters rune candidates to those eligible for the item and groups them
@@ -112,7 +116,7 @@ func BuildRunes(candidates []Candidate, f ItemFacts) RuneGroups {
 			}
 			grades[i] = g
 		}
-		rc := RuneCandidate{GameID: c.GameID, Name: c.Name, Slot: r.Slot, Grades: grades}
+		rc := RuneCandidate{EntryID: c.EntryID, GameID: c.GameID, Name: c.Name, Slot: r.Slot, Grades: grades}
 		if r.Form == "property" {
 			groups.Property = append(groups.Property, rc)
 		} else {
@@ -141,7 +145,7 @@ func BuildMaterials(candidates []Candidate) []MaterialCandidate {
 			continue
 		}
 		out = append(out, MaterialCandidate{
-			GameID: c.GameID, Name: c.Name, Precious: m.Precious,
+			EntryID: c.EntryID, GameID: c.GameID, Name: c.Name, Precious: m.Precious,
 			Grades: m.Grades, GrantsTraits: m.GrantsTraits, GradePrices: m.GradePrices,
 		})
 	}

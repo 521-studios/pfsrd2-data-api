@@ -1636,7 +1636,7 @@ func TestResolveTemplateEntryEquivalentFallback(t *testing.T) {
 	// Remastered creature + legacy BotD vampire template -> resolves to the
 	// remastered Monster Core vampire FAMILY via the curated equivalent.
 	rem := "remastered"
-	entry, err := resolveTemplateEntry(context.Background(), d, "botd-vampire-tmpl", &rem)
+	entry, err := resolveTemplateEntry(httptest.NewRequest("GET", "/", nil), "botd-vampire-tmpl", &rem)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1646,7 +1646,7 @@ func TestResolveTemplateEntryEquivalentFallback(t *testing.T) {
 
 	// Reverse: legacy creature + remastered family -> BotD template.
 	leg := "legacy"
-	entry, err = resolveTemplateEntry(context.Background(), d, "mc-vampire-fam", &leg)
+	entry, err = resolveTemplateEntry(httptest.NewRequest("GET", "/", nil), "mc-vampire-fam", &leg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1656,7 +1656,7 @@ func TestResolveTemplateEntryEquivalentFallback(t *testing.T) {
 
 	// Unpaired: legacy wight template + remastered creature -> stays itself
 	// (documented apply-as-is behavior).
-	entry, err = resolveTemplateEntry(context.Background(), d, "botd-wight-tmpl", &rem)
+	entry, err = resolveTemplateEntry(httptest.NewRequest("GET", "/", nil), "botd-wight-tmpl", &rem)
 	if err != nil {
 		t.Fatal(err)
 	}

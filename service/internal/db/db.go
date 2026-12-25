@@ -11,9 +11,11 @@
 package db
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"slices"
@@ -67,9 +69,59 @@ func Global() *sql.DB {
 // Data types
 // ---------------------------------------------------------------------------
 
+// keyedBy fills the placeholders in a query for the index's shape. Indexes built
+// before entry ids key every table on game_id; newer ones key on entry_id and
+// may have several entries with one game_id. {key} is the key column, and
+// {entry_id} (with or without a table alias) selects the entry_id, "" if there is none.
+//
+// ponytail: drop the game_id shape once production serves an entry_id index.
+var (
+	keyedByEntryID = strings.NewReplacer("{key}", "entry_id",
+		"{entry_id}", "entry_id", "{e.entry_id}", "e.entry_id", "{a2.entry_id}", "a2.entry_id")
+	keyedByGameID = strings.NewReplacer("{key}", "game_id",
+		"{entry_id}", "''", "{e.entry_id}", "''", "{a2.entry_id}", "''")
+)
+
+// HasEntryIDs reports whether the index carries entry_ids.
+func HasEntryIDs(ctx context.Context, db *sql.DB) (bool, error) {
+	var n int
+	if err := db.QueryRowContext(ctx,
+		"SELECT COUNT(*) FROM pragma_table_info('entries') WHERE name = 'entry_id'").Scan(&n); err != nil {
+		return false, fmt.Errorf("index shape: %w", err)
+	}
+	return n > 0, nil
+}
+
+func keyedBy(ctx context.Context, db *sql.DB) (*strings.Replacer, error) {
+	has, err := HasEntryIDs(ctx, db)
+	if has {
+		return keyedByEntryID, err
+	}
+	return keyedByGameID, err
+}
+
+// queryKeyed runs a query with placeholders filled for the index's shape.
+func queryKeyed(ctx context.Context, db *sql.DB, query string, args ...any) (*sql.Rows, error) {
+	keyed, err := keyedBy(ctx, db)
+	if err != nil {
+		return nil, err
+	}
+	return db.QueryContext(ctx, keyed.Replace(query), args...)
+}
+
+// scanKeyed is queryKeyed for a single row, read into dest.
+func scanKeyed(ctx context.Context, db *sql.DB, query string, args []any, dest ...any) error {
+	keyed, err := keyedBy(ctx, db)
+	if err != nil {
+		return err
+	}
+	return db.QueryRowContext(ctx, keyed.Replace(query), args...).Scan(dest...)
+}
+
 // Entry is a single row from the entries table, with attrs decoded.
 type Entry struct {
 	ID                   int64           `json:"id"`
+	EntryID              string          `json:"entry_id,omitempty"` // "" on an index without entry ids
 	GameID               string          `json:"game_id"`
 	AonID                *int64          `json:"aonid,omitempty"`
 	Type                 string          `json:"type"`
@@ -86,8 +138,12 @@ type Entry struct {
 	IndexedAt            string          `json:"indexed_at"`
 }
 
-// EntryVersion represents a (game_id, schema_version) pair from S3.
+// key is the value the index's other tables know the entry by.
+func (e *Entry) key() string { return cmp.Or(e.EntryID, e.GameID) }
+
+// EntryVersion is one schema version of an entry in S3.
 type EntryVersion struct {
+	EntryID       string `json:"entry_id,omitempty"`
 	GameID        string `json:"game_id"`
 	SchemaVersion string `json:"schema_version"`
 	S3Key         string `json:"s3_key"`
@@ -146,7 +202,7 @@ func sourceCond(ctx context.Context, db *sql.DB, source string) (string, []any) 
 	if !hasTable(ctx, db, "entry_sources") {
 		return "e.source = ?", []any{source}
 	}
-	return "(e.source = ? OR e.game_id IN (SELECT game_id FROM entry_sources WHERE source = ?))",
+	return "(e.source = ? OR e.{key} IN (SELECT {key} FROM entry_sources WHERE source = ?))",
 		[]any{source, source}
 }
 
@@ -275,13 +331,13 @@ func Search(ctx context.Context, db *sql.DB, p SearchParams) (*SearchResult, err
 			// (e here is the equivalent, so addTypeFilter tests its type).
 			var qConds []string
 			qConds, equivArgs = addTypeFilter([]string{"q.equivalent_edition = ?"}, []any{p.ApplicableTo}, p.Types)
-			equivClause = " AND e.game_id NOT IN (SELECT q.game_id FROM equivalents q" +
-				" JOIN entries e ON e.game_id = q.equivalent_game_id" +
+			equivClause = " AND e.{key} NOT IN (SELECT q.{key} FROM equivalents q" +
+				" JOIN entries e ON e.{key} = q.equivalent_{key}" +
 				" WHERE " + strings.Join(qConds, " AND ") + ")"
 		}
 		cond := "(e.edition = ? OR e.edition IS NULL OR (" +
 			"NOT EXISTS (SELECT 1 FROM alternates a" +
-			" WHERE a.game_id = e.game_id AND a.alternate_type = ?)" +
+			" WHERE a.{key} = e.{key} AND a.alternate_type = ?)" +
 			equivClause + "))"
 		conds = append(conds, cond)
 		args = append(append(args, p.ApplicableTo, p.ApplicableTo), equivArgs...)
@@ -309,14 +365,14 @@ func Search(ctx context.Context, db *sql.DB, p SearchParams) (*SearchResult, err
 	// Count query
 	countSQL := fmt.Sprintf("SELECT COUNT(*) FROM entries e WHERE %s", where)
 	var total int
-	if err := db.QueryRowContext(ctx, countSQL, args...).Scan(&total); err != nil {
+	if err := scanKeyed(ctx, db, countSQL, args, &total); err != nil {
 		return nil, fmt.Errorf("count: %w", err)
 	}
 
 	ftsJoin, orderBy := searchOrder(p)
 
 	dataSQL := fmt.Sprintf(`
-		SELECT e.id, e.game_id, e.aonid, e.type, e.name,
+		SELECT e.id, {e.entry_id}, e.game_id, e.aonid, e.type, e.name,
 		       e.current_schema_version, e.base_path, e.s3_key,
 		       e.level, e.source, e.source_page, e.edition,
 		       e.image_s3_key, e.attrs, e.indexed_at
@@ -328,7 +384,7 @@ func Search(ctx context.Context, db *sql.DB, p SearchParams) (*SearchResult, err
 	`, ftsJoin, where, orderBy)
 	dataArgs := append(args, p.Limit, p.Offset)
 
-	rows, err := db.QueryContext(ctx, dataSQL, dataArgs...)
+	rows, err := queryKeyed(ctx, db, dataSQL, dataArgs...)
 	if err != nil {
 		return nil, fmt.Errorf("query: %w", err)
 	}
@@ -377,13 +433,98 @@ func List(ctx context.Context, db *sql.DB, p ListParams) (*SearchResult, error) 
 // Get
 // ---------------------------------------------------------------------------
 
-// GetByGameID fetches a single entry by game_id.
-func GetByGameID(ctx context.Context, db *sql.DB, gameID string) (*Entry, error) {
-	e, err := getEntryExact(ctx, db, gameID)
+// ErrGone means an id belonged to an entry that no longer exists.
+var ErrGone = errors.New("entry is gone")
+
+// GetEntry finds the entry an id names: its entry_id, or any id entry_aliases
+// knows (a game_id, a moved or pre-md5 id, a merged entry's id). typ, when set,
+// is the type the entry had under a non-UUID id. Several matches answer with
+// the type that sorts last, which is the record served when game_id was unique.
+// It returns nil for an unknown id and ErrGone for a retired one.
+func GetEntry(ctx context.Context, db *sql.DB, id, typ string) (*Entry, error) {
+	e, err := getByKey(ctx, db, id)
 	if e != nil || err != nil {
 		return e, err
 	}
-	canonical, err := aliasTarget(ctx, db, gameID)
+	has, err := HasEntryIDs(ctx, db)
+	if !has || err != nil {
+		return nil, err
+	}
+	if isUUID(id) {
+		typ = ""
+	}
+	matches, err := Resolve(ctx, db, id, typ)
+	if len(matches) == 0 || err != nil {
+		return nil, err
+	}
+	return getByKey(ctx, db, matches[0].EntryID)
+}
+
+func isUUID(id string) bool {
+	return len(id) == 36 && id[8] == '-' && id[13] == '-' && id[18] == '-' && id[23] == '-'
+}
+
+// Candidate is a live entry that an alias names.
+type Candidate struct {
+	EntryID string `json:"entry_id"`
+	Type    string `json:"type"`
+	Name    string `json:"name"`
+}
+
+// Resolve returns the live entries an alias names, the one GetEntry serves
+// first: none for an unknown alias, ErrGone when all of them are gone. typ
+// limits it to entries that had that type under the alias. The index must have
+// entry ids.
+func Resolve(ctx context.Context, db *sql.DB, alias, typ string) ([]Candidate, error) {
+	rows, err := db.QueryContext(ctx, `
+		SELECT a.entry_id, e.type, e.name
+		FROM entry_aliases a LEFT JOIN entries e ON e.entry_id = a.entry_id
+		WHERE a.alias = ? AND (? = '' OR a.type = ?)
+		ORDER BY a.kind = 'game_id' DESC, e.type DESC
+	`, alias, typ, typ)
+	if err != nil {
+		return nil, fmt.Errorf("resolve alias: %w", err)
+	}
+	defer rows.Close()
+	live, gone, err := scanCandidates(rows)
+	if err != nil {
+		return nil, fmt.Errorf("resolve alias: %w", err)
+	}
+	if len(live) == 0 && gone {
+		return nil, ErrGone
+	}
+	return live, nil
+}
+
+// scanCandidates reads Resolve's rows. gone means some row's entry is not in
+// the index.
+func scanCandidates(rows *sql.Rows) (live []Candidate, gone bool, err error) {
+	for rows.Next() {
+		var c Candidate
+		var entryType, name *string
+		if err := rows.Scan(&c.EntryID, &entryType, &name); err != nil {
+			return nil, false, err
+		}
+		if entryType == nil {
+			gone = true
+			continue
+		}
+		c.Type, c.Name = *entryType, deref(name)
+		if !slices.Contains(live, c) { // one entry can have an alias under two types
+			live = append(live, c)
+		}
+	}
+	return live, gone, rows.Err()
+}
+
+// getByKey fetches the entry with a key, as other tables hold it. An index
+// without entry ids also follows game_id_aliases.
+func getByKey(ctx context.Context, db *sql.DB, key string) (*Entry, error) {
+	e, err := getEntryExact(ctx, db, key)
+	if e != nil || err != nil {
+		return e, err
+	}
+	canonical, err := aliasTarget(ctx, db, key)
 	if canonical == "" || err != nil {
 		return nil, err
 	}
@@ -393,7 +534,7 @@ func GetByGameID(ctx context.Context, db *sql.DB, gameID string) (*Entry, error)
 // aliasTarget maps a retired id (a pre-md5 fallback like "Monsters:232") to
 // its canonical game_id, or "" when it isn't an alias. Stored refs in
 // lets-roll and EB keep the old ids forever, so aliases must resolve
-// directly. A DB built before the aliases table existed has no aliases.
+// directly. Only an index without entry ids has this table.
 func aliasTarget(ctx context.Context, db *sql.DB, alias string) (string, error) {
 	var canonical string
 	err := db.QueryRowContext(ctx, `SELECT game_id FROM game_id_aliases WHERE alias = ?`, alias).Scan(&canonical)
@@ -408,8 +549,12 @@ func aliasTarget(ctx context.Context, db *sql.DB, alias string) (string, error) 
 	return canonical, nil
 }
 
-func getEntryExact(ctx context.Context, db *sql.DB, gameID string) (*Entry, error) {
-	e, err := scanEntry(db.QueryRowContext(ctx, entryCols+` FROM entries WHERE game_id = ?`, gameID))
+func getEntryExact(ctx context.Context, db *sql.DB, key string) (*Entry, error) {
+	keyed, err := keyedBy(ctx, db)
+	if err != nil {
+		return nil, err
+	}
+	e, err := scanEntry(db.QueryRowContext(ctx, keyed.Replace(entryCols+` FROM entries WHERE {key} = ?`), key))
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -419,7 +564,7 @@ func getEntryExact(ctx context.Context, db *sql.DB, gameID string) (*Entry, erro
 	return &e, nil
 }
 
-const entryCols = `SELECT id, game_id, aonid, type, name, current_schema_version, base_path, s3_key,
+const entryCols = `SELECT id, {entry_id}, game_id, aonid, type, name, current_schema_version, base_path, s3_key,
 	level, source, source_page, edition, image_s3_key, attrs, indexed_at`
 
 // scanEntry reads one entryCols row (a *sql.Row or *sql.Rows).
@@ -427,7 +572,7 @@ func scanEntry(row interface{ Scan(...any) error }) (Entry, error) {
 	var e Entry
 	var attrsStr string
 	err := row.Scan(
-		&e.ID, &e.GameID, &e.AonID, &e.Type, &e.Name,
+		&e.ID, &e.EntryID, &e.GameID, &e.AonID, &e.Type, &e.Name,
 		&e.CurrentSchemaVersion, &e.BasePath, &e.S3Key,
 		&e.Level, &e.Source, &e.SourcePage, &e.Edition,
 		&e.ImageS3Key, &attrsStr, &e.IndexedAt,
@@ -439,7 +584,7 @@ func scanEntry(row interface{ Scan(...any) error }) (Entry, error) {
 // GetByAonID returns every entry with the given AoN game-obj and id: usually
 // one, several for e.g. a reprinted trait.
 func GetByAonID(ctx context.Context, db *sql.DB, gameObj string, aonid int64) ([]Entry, error) {
-	rows, err := db.QueryContext(ctx, entryCols+` FROM entries WHERE game_obj = ? AND aonid = ? ORDER BY game_id`, gameObj, aonid)
+	rows, err := queryKeyed(ctx, db, entryCols+` FROM entries WHERE game_obj = ? AND aonid = ? ORDER BY game_id, type`, gameObj, aonid)
 	if err != nil {
 		return nil, fmt.Errorf("entries by aonid: %w", err)
 	}
@@ -461,7 +606,7 @@ func EquipmentByAttr(ctx context.Context, db *sql.DB, attrPath, value, edition s
 		q += ` AND (edition = ? OR edition IS NULL OR edition = '')`
 		args = append(args, edition)
 	}
-	rows, err := db.QueryContext(ctx, q, args...)
+	rows, err := queryKeyed(ctx, db, q, args...)
 	if err != nil {
 		return nil, fmt.Errorf("equipment by attr: %w", err)
 	}
@@ -469,21 +614,21 @@ func EquipmentByAttr(ctx context.Context, db *sql.DB, attrPath, value, edition s
 	return scanEntries(rows)
 }
 
-// GetVersions returns all known schema versions for a game_id.
-func GetVersions(ctx context.Context, db *sql.DB, gameID string) ([]EntryVersion, error) {
-	rows, err := db.QueryContext(ctx, `
-		SELECT game_id, schema_version, s3_key
-		FROM entry_versions WHERE game_id = ?
+// GetVersions returns all known schema versions of an entry.
+func GetVersions(ctx context.Context, db *sql.DB, e *Entry) ([]EntryVersion, error) {
+	rows, err := queryKeyed(ctx, db, `
+		SELECT schema_version, s3_key
+		FROM entry_versions WHERE {key} = ?
 		ORDER BY schema_version
-	`, gameID)
+	`, e.key())
 	if err != nil {
 		return nil, fmt.Errorf("query entry_versions: %w", err)
 	}
 	defer rows.Close()
 	var versions []EntryVersion
 	for rows.Next() {
-		var v EntryVersion
-		if err := rows.Scan(&v.GameID, &v.SchemaVersion, &v.S3Key); err != nil {
+		v := EntryVersion{EntryID: e.EntryID, GameID: e.GameID}
+		if err := rows.Scan(&v.SchemaVersion, &v.S3Key); err != nil {
 			return nil, fmt.Errorf("scan entry_version: %w", err)
 		}
 		versions = append(versions, v)
@@ -491,44 +636,30 @@ func GetVersions(ctx context.Context, db *sql.DB, gameID string) ([]EntryVersion
 	return versions, rows.Err()
 }
 
-// GetAlternateGameID looks up the alternate edition of an entry. For example,
-// given a remastered template's game_id and edition "legacy", it returns the
-// legacy version's game_id (if one exists).
-func GetAlternateGameID(ctx context.Context, db *sql.DB, gameID, wantEdition string) (string, error) {
-	var altGameID string
-	err := db.QueryRowContext(ctx, `
-		SELECT alternate_game_id FROM alternates
-		WHERE game_id = ? AND alternate_type = ?
-	`, gameID, wantEdition).Scan(&altGameID)
-	if err == sql.ErrNoRows {
-		return "", nil
-	}
-	if err != nil {
-		return "", fmt.Errorf("get alternate: %w", err)
-	}
-	return altGameID, nil
+// GetAlternate returns the entry's counterpart in another edition, or nil. For
+// example, a remastered template and edition "legacy" give the legacy template.
+func GetAlternate(ctx context.Context, db *sql.DB, e *Entry, wantEdition string) (*Entry, error) {
+	return getLinked(ctx, db, e, `SELECT alternate_{key} FROM alternates WHERE {key} = ? AND alternate_type = ?`, wantEdition)
 }
 
-// GetEquivalentGameID looks up the curated cross-type edition equivalent
-// (e.g. Book of the Dead vampire template <-> Monster Core vampire family).
-// Used as an edition-resolution fallback after alternates. Returns "" when
-// no equivalent exists — including on older index DBs without the table.
-func GetEquivalentGameID(ctx context.Context, db *sql.DB, gameID, wantEdition string) (string, error) {
-	var equivGameID string
-	err := db.QueryRowContext(ctx, `
-		SELECT equivalent_game_id FROM equivalents
-		WHERE game_id = ? AND equivalent_edition = ?
-	`, gameID, wantEdition).Scan(&equivGameID)
+// GetEquivalent returns the entry's curated cross-type edition equivalent
+// (e.g. Book of the Dead vampire template <-> Monster Core vampire family),
+// or nil. Used as an edition-resolution fallback after alternates.
+func GetEquivalent(ctx context.Context, db *sql.DB, e *Entry, wantEdition string) (*Entry, error) {
+	return getLinked(ctx, db, e, `SELECT equivalent_{key} FROM equivalents WHERE {key} = ? AND equivalent_edition = ?`, wantEdition)
+}
+
+// getLinked follows a link table from e to the entry of the wanted edition.
+func getLinked(ctx context.Context, db *sql.DB, e *Entry, query, wantEdition string) (*Entry, error) {
+	var key string
+	err := scanKeyed(ctx, db, query, []any{e.key(), wantEdition}, &key)
 	if err == sql.ErrNoRows {
-		return "", nil
+		return nil, nil
 	}
 	if err != nil {
-		if strings.Contains(err.Error(), "no such table") {
-			return "", nil
-		}
-		return "", fmt.Errorf("get equivalent: %w", err)
+		return nil, fmt.Errorf("get linked entry: %w", err)
 	}
-	return equivGameID, nil
+	return getByKey(ctx, db, key)
 }
 
 // ---------------------------------------------------------------------------
@@ -746,6 +877,7 @@ func SuggestTraits(ctx context.Context, db *sql.DB, p TraitSuggestParams) ([]str
 
 // Suggestion is a minimal entry for typeahead results.
 type Suggestion struct {
+	EntryID         string  `json:"entry_id,omitempty"`
 	GameID          string  `json:"game_id"`
 	Name            string  `json:"name"`
 	Type            string  `json:"type"`
@@ -810,7 +942,7 @@ func suggestShortQuery(ctx context.Context, db *sql.DB, p SuggestParams, query s
 
 	if p.Version != "" {
 		conds = append(conds,
-			"EXISTS (SELECT 1 FROM entry_versions ev WHERE ev.game_id = e.game_id AND ev.schema_version = ?)")
+			"EXISTS (SELECT 1 FROM entry_versions ev WHERE ev.{key} = e.{key} AND ev.schema_version = ?)")
 		args = append(args, p.Version)
 	}
 
@@ -819,7 +951,7 @@ func suggestShortQuery(ctx context.Context, db *sql.DB, p SuggestParams, query s
 
 	where := strings.Join(conds, " AND ")
 	sqlQuery := fmt.Sprintf(`
-		SELECT e.game_id, e.name, e.type, e.level, e.image_s3_key,
+		SELECT {e.entry_id}, e.game_id, e.name, e.type, e.level, e.image_s3_key,
 		       json_extract(e.attrs,'$.item_category'), json_extract(e.attrs,'$.item_subcategory')
 		FROM entries e
 		WHERE %s
@@ -828,7 +960,7 @@ func suggestShortQuery(ctx context.Context, db *sql.DB, p SuggestParams, query s
 	`, where)
 	args = append(args, p.Limit)
 
-	rows, err := db.QueryContext(ctx, sqlQuery, args...)
+	rows, err := queryKeyed(ctx, db, sqlQuery, args...)
 	if err != nil {
 		return nil, fmt.Errorf("suggest short query: %w", err)
 	}
@@ -837,7 +969,7 @@ func suggestShortQuery(ctx context.Context, db *sql.DB, p SuggestParams, query s
 	results := make([]Suggestion, 0, p.Limit)
 	for rows.Next() {
 		var s Suggestion
-		if err := rows.Scan(&s.GameID, &s.Name, &s.Type, &s.Level, &s.ImageS3Key, &s.ItemCategory, &s.ItemSubcategory); err != nil {
+		if err := rows.Scan(&s.EntryID, &s.GameID, &s.Name, &s.Type, &s.Level, &s.ImageS3Key, &s.ItemCategory, &s.ItemSubcategory); err != nil {
 			return nil, fmt.Errorf("scan suggestion: %w", err)
 		}
 		results = append(results, s)
@@ -911,7 +1043,7 @@ func addTypeVersionFilters(conds []string, args []any, types []string, version s
 	conds, args = addTypeFilter(conds, args, types)
 	if version != "" {
 		conds = append(conds,
-			"EXISTS (SELECT 1 FROM entry_versions ev WHERE ev.game_id = e.game_id AND ev.schema_version = ?)")
+			"EXISTS (SELECT 1 FROM entry_versions ev WHERE ev.{key} = e.{key} AND ev.schema_version = ?)")
 		args = append(args, version)
 	}
 	return conds, args
@@ -949,7 +1081,7 @@ func Suggest(ctx context.Context, db *sql.DB, p SuggestParams) ([]Suggestion, er
 	where := strings.Join(conds, " AND ")
 
 	query := fmt.Sprintf(`
-		SELECT e.game_id, e.name, e.type, e.level, e.image_s3_key,
+		SELECT {e.entry_id}, e.game_id, e.name, e.type, e.level, e.image_s3_key,
 		       json_extract(e.attrs,'$.item_category'), json_extract(e.attrs,'$.item_subcategory')
 		FROM entries e
 		WHERE %s
@@ -958,7 +1090,7 @@ func Suggest(ctx context.Context, db *sql.DB, p SuggestParams) ([]Suggestion, er
 	`, where, nameKey)
 	args = append(args, strings.ToLower(trimmed)+"%", p.Limit)
 
-	rows, err := db.QueryContext(ctx, query, args...)
+	rows, err := queryKeyed(ctx, db, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("suggest: %w", err)
 	}
@@ -967,7 +1099,7 @@ func Suggest(ctx context.Context, db *sql.DB, p SuggestParams) ([]Suggestion, er
 	results := make([]Suggestion, 0, p.Limit)
 	for rows.Next() {
 		var s Suggestion
-		if err := rows.Scan(&s.GameID, &s.Name, &s.Type, &s.Level, &s.ImageS3Key, &s.ItemCategory, &s.ItemSubcategory); err != nil {
+		if err := rows.Scan(&s.EntryID, &s.GameID, &s.Name, &s.Type, &s.Level, &s.ImageS3Key, &s.ItemCategory, &s.ItemSubcategory); err != nil {
 			return nil, fmt.Errorf("scan suggestion: %w", err)
 		}
 		results = append(results, s)
@@ -982,6 +1114,7 @@ func Suggest(ctx context.Context, db *sql.DB, p SuggestParams) ([]Suggestion, er
 // UnifiedSuggestion is a typeahead result that includes the entry's edition
 // and optionally its cross-edition alternate.
 type UnifiedSuggestion struct {
+	EntryID         string          `json:"entry_id,omitempty"`
 	GameID          string          `json:"game_id"`
 	Name            string          `json:"name"`
 	Type            string          `json:"type"`
@@ -1009,6 +1142,8 @@ type UnifiedSuggestion struct {
 	// ("Healing Potion (Lesser)") rather than its own name.
 	MatchedVariant *string `json:"matched_variant,omitempty"`
 }
+
+func (s *UnifiedSuggestion) key() string { return cmp.Or(s.EntryID, s.GameID) }
 
 // UnifiedSuggestParams for GET /search/suggest/unified.
 type UnifiedSuggestParams struct {
@@ -1073,7 +1208,7 @@ func SuggestUnified(ctx context.Context, db *sql.DB, p UnifiedSuggestParams) ([]
 	where := strings.Join(conds, " AND ")
 
 	query := fmt.Sprintf(`
-		SELECT e.game_id, e.name, e.type, e.level, e.edition, e.image_s3_key,
+		SELECT {e.entry_id}, e.game_id, e.name, e.type, e.level, e.edition, e.image_s3_key,
 		       json_extract(e.attrs,'$.item_category'), json_extract(e.attrs,'$.item_subcategory'),
 		       json_extract(e.attrs,'$.price'), json_extract(e.attrs,'$.price_cp'),
 		       json_extract(e.attrs,'$.bulk'), json_extract(e.attrs,'$.traits'),
@@ -1081,7 +1216,7 @@ func SuggestUnified(ctx context.Context, db *sql.DB, p UnifiedSuggestParams) ([]
 		       json_extract(e.attrs,'$.price_max'), json_extract(e.attrs,'$.price_max_cp'),
 		       json_extract(e.attrs,'$.level_min'), json_extract(e.attrs,'$.level_max'),
 		       json_extract(e.attrs,'$.save_dc'), json_extract(e.attrs,'$.save_type'),
-		       a2.game_id, a2.name, a2.type, a2.level, a2.edition, a2.image_s3_key,
+		       {a2.entry_id}, a2.game_id, a2.name, a2.type, a2.level, a2.edition, a2.image_s3_key,
 		       json_extract(a2.attrs,'$.price'), json_extract(a2.attrs,'$.price_cp'),
 		       json_extract(a2.attrs,'$.bulk'), json_extract(a2.attrs,'$.traits'),
 		       json_extract(a2.attrs,'$.price_min'), json_extract(a2.attrs,'$.price_min_cp'),
@@ -1090,15 +1225,15 @@ func SuggestUnified(ctx context.Context, db *sql.DB, p UnifiedSuggestParams) ([]
 		       json_extract(a2.attrs,'$.save_dc'), json_extract(a2.attrs,'$.save_type'),
 		       %s
 		FROM entries e
-		LEFT JOIN alternates alt ON alt.game_id = e.game_id
-		LEFT JOIN entries a2 ON a2.game_id = alt.alternate_game_id
+		LEFT JOIN alternates alt ON alt.{key} = e.{key}
+		LEFT JOIN entries a2 ON a2.{key} = alt.alternate_{key}
 		WHERE %s
 		ORDER BY CASE WHEN %s LIKE ? THEN 0 ELSE 1 END, e.name ASC
 		LIMIT ?
 	`, matchedExpr, where, nameKey)
 	args = append(append(matchedArgs, args...), strings.ToLower(trimmed)+"%", p.Limit*2)
 
-	rows, err := db.QueryContext(ctx, query, args...)
+	rows, err := queryKeyed(ctx, db, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("suggest unified: %w", err)
 	}
@@ -1143,9 +1278,9 @@ func variantMatch(words, nameConds []string, nameArgs []any) (cond, matchedExpr 
 		args = append(args, "%"+strings.ToLower(w)+"%")
 	}
 	vExpr := strings.Join(vConds, " AND ")
-	cond = fmt.Sprintf("(%s OR e.game_id IN (SELECT v.game_id FROM entry_variants v WHERE %s))", nameExpr, vExpr)
+	cond = fmt.Sprintf("(%s OR e.{key} IN (SELECT v.{key} FROM entry_variants v WHERE %s))", nameExpr, vExpr)
 	matchedExpr = fmt.Sprintf(`CASE WHEN %s THEN NULL ELSE
-		(SELECT v.name FROM entry_variants v WHERE v.game_id = e.game_id AND %s
+		(SELECT v.name FROM entry_variants v WHERE v.{key} = e.{key} AND %s
 		 ORDER BY length(v.name), v.name LIMIT 1) END`, nameExpr, vExpr)
 	return cond, matchedExpr, args
 }
@@ -1162,15 +1297,15 @@ func scanUnifiedRows(rows *sql.Rows) ([]unifiedRawRow, error) {
 	for rows.Next() {
 		var s UnifiedSuggestion
 		var alt UnifiedSuggestion
-		var altGameID, altName, altType *string
+		var altEntryID, altGameID, altName, altType *string
 		var traits, altTraits []byte
 
 		if err := rows.Scan(
-			&s.GameID, &s.Name, &s.Type, &s.Level, &s.Edition, &s.ImageS3Key,
+			&s.EntryID, &s.GameID, &s.Name, &s.Type, &s.Level, &s.Edition, &s.ImageS3Key,
 			&s.ItemCategory, &s.ItemSubcategory,
 			&s.Price, &s.PriceCp, &s.Bulk, &traits,
 			&s.PriceMin, &s.PriceMinCp, &s.PriceMax, &s.PriceMaxCp, &s.LevelMin, &s.LevelMax, &s.SaveDC, &s.SaveType,
-			&altGameID, &altName, &altType, &alt.Level, &alt.Edition, &alt.ImageS3Key,
+			&altEntryID, &altGameID, &altName, &altType, &alt.Level, &alt.Edition, &alt.ImageS3Key,
 			&alt.Price, &alt.PriceCp, &alt.Bulk, &altTraits,
 			&alt.PriceMin, &alt.PriceMinCp, &alt.PriceMax, &alt.PriceMaxCp, &alt.LevelMin, &alt.LevelMax, &alt.SaveDC, &alt.SaveType,
 			&s.MatchedVariant,
@@ -1181,6 +1316,7 @@ func scanUnifiedRows(rows *sql.Rows) ([]unifiedRawRow, error) {
 		s.Traits = traits
 		r := unifiedRawRow{primary: s}
 		if altGameID != nil {
+			alt.EntryID = deref(altEntryID)
 			alt.GameID, alt.Name, alt.Type = *altGameID, deref(altName), deref(altType)
 			alt.Traits = altTraits
 			r.alternate = &alt
@@ -1199,30 +1335,30 @@ func scanUnifiedRows(rows *sql.Rows) ([]unifiedRawRow, error) {
 func deduplicateUnified(rawRows []unifiedRawRow, limit int) []UnifiedSuggestion {
 	matched := map[string]UnifiedSuggestion{}
 	for _, r := range rawRows {
-		matched[r.primary.GameID] = r.primary
+		matched[r.primary.key()] = r.primary
 	}
 
 	seen := map[string]bool{}
 	results := make([]UnifiedSuggestion, 0, limit)
 
 	for _, r := range rawRows {
-		if seen[r.primary.GameID] {
+		if seen[r.primary.key()] {
 			continue
 		}
 
 		s := r.primary
 		alt := r.alternate
 
-		if alt != nil && seen[alt.GameID] {
+		if alt != nil && seen[alt.key()] {
 			continue
 		}
 
 		if alt != nil {
 			s = pairAlternate(s, *alt, matched)
-			seen[alt.GameID] = true
+			seen[alt.key()] = true
 		}
 
-		seen[s.GameID] = true
+		seen[s.key()] = true
 		results = append(results, s)
 		if len(results) >= limit {
 			break
@@ -1236,7 +1372,7 @@ func deduplicateUnified(rawRows []unifiedRawRow, limit int) []UnifiedSuggestion 
 // swapped for its own matched row when it has one (a JOINed alternate carries no
 // category or matched_variant).
 func pairAlternate(s, alt UnifiedSuggestion, matched map[string]UnifiedSuggestion) UnifiedSuggestion {
-	if full, ok := matched[alt.GameID]; ok {
+	if full, ok := matched[alt.key()]; ok {
 		alt = full
 	}
 	if s.Edition != nil && *s.Edition == "legacy" && alt.Edition != nil && *alt.Edition == "remastered" {
