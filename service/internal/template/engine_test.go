@@ -1021,3 +1021,40 @@ func TestSelectionsMaxAndBareOptions(t *testing.T) {
 		t.Fatalf("empty choice must not echo as applied: %v", res.PatchDoc.AppliedSelections)
 	}
 }
+
+// Metal's versatile P/S choice targets every Strike's traits; leaving it
+// unanswered used to delete a printed empty list (481v).
+func TestUnansweredSelect_KeepsEmptyList(t *testing.T) {
+	attack := map[string]any{"name": "fist", "traits": []any{}}
+	creature := map[string]any{"stat_block": map[string]any{
+		"offense": map[string]any{"offensive_actions": []any{map[string]any{"attack": attack}}},
+	}}
+	tmpl := TemplateJSON{MonsterTemplate: MonsterTemplate{Changes: []Change{{
+		ChangeCategory: "strikes",
+		Effects: []Effect{{
+			Target: "$.offense.offensive_actions[*].attack.traits", Operation: "select",
+			Selection: map[string]any{"min": 1.0, "max": 1.0, "options": []any{
+				map[string]any{"name": "versatile P"}, map[string]any{"name": "versatile S"},
+			}},
+		}},
+	}}}}
+
+	traits := func(chosen []SelectionChoice) any {
+		t.Helper()
+		res, err := ApplyWithSelections(creature, tmpl, chosen)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(res.PatchDoc.Selections) != 1 {
+			t.Errorf("selections = %v, want the one choice offered", res.PatchDoc.Selections)
+		}
+		actions := getStatBlockValue(t, res.Creature, "offense", "offensive_actions").([]any)
+		return actions[0].(map[string]any)["attack"].(map[string]any)["traits"]
+	}
+	if got, ok := traits(nil).([]any); !ok || len(got) != 0 {
+		t.Errorf("unanswered: traits = %#v, want the empty list kept", traits(nil))
+	}
+	if got, _ := traits([]SelectionChoice{{ID: "c0/e0", OptionIndices: []int{1}}}).([]any); len(got) != 1 {
+		t.Errorf("answered: traits = %v, want versatile S", got)
+	}
+}

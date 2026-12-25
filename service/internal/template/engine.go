@@ -321,6 +321,11 @@ func groupEffects(effects []Effect) [][]Effect {
 	var groups [][]Effect
 	seen := map[string]int{} // "target\x00operation" → index in groups
 	for _, eff := range effects {
+		// A select is applied only once answered (applySelections). Grouping it
+		// would let the wildcard cleanup delete printed empty lists.
+		if eff.Operation == "select" {
+			continue
+		}
 		key := eff.Target + "\x00" + eff.Operation
 		if idx, ok := seen[key]; ok {
 			groups[idx] = append(groups[idx], eff)
@@ -603,8 +608,6 @@ func applyOperation(statBlock map[string]any, rv ResolvedValue, eff Effect) erro
 		return applyRaiseTo(statBlock, rv, eff)
 	case "set_tradition_skill":
 		return applySetTraditionSkill(statBlock, rv, eff)
-	case "select":
-		return nil
 	case "no_op":
 		return nil
 	default:
