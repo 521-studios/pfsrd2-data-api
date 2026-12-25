@@ -766,6 +766,25 @@ type SuggestParams struct {
 	Limit       int      // hard cap at 15
 }
 
+// Names are stored with either ' or ’, and phones type ’ by default, so the
+// suggest searches match both: queries are folded to ', and names are compared
+// through nameKey (LIKE) or trigramQuery (trigram index).
+var foldApostrophes = strings.NewReplacer("’", "'", "‘", "'").Replace
+
+const (
+	nameKey        = "REPLACE(LOWER(e.name), '’', '''')"
+	variantNameKey = "REPLACE(LOWER(v.name), '’', '''')"
+)
+
+// trigramQuery is the trigram MATCH for a folded word, with either apostrophe.
+func trigramQuery(word string) string {
+	q := ftsString(word)
+	if strings.Contains(word, "'") {
+		q += " OR " + ftsString(strings.ReplaceAll(word, "'", "’"))
+	}
+	return q
+}
+
 // suggestShortQuery handles queries where all words are < 3 chars (too short for trigrams).
 // Falls back to an exact name match so creatures like "I" can still be found.
 func suggestShortQuery(ctx context.Context, db *sql.DB, p SuggestParams, query string) ([]Suggestion, error) {
@@ -774,7 +793,7 @@ func suggestShortQuery(ctx context.Context, db *sql.DB, p SuggestParams, query s
 	}
 
 	args := []any{}
-	conds := []string{"LOWER(e.name) = ?"}
+	conds := []string{nameKey + " = ?"}
 	args = append(args, strings.ToLower(query))
 
 	if len(p.Types) > 0 {
@@ -870,16 +889,15 @@ func wordMatchConds(word string, isComplete bool) (conds []string, args []any) {
 	if len(word) >= 3 {
 		conds = append(conds,
 			"e.id IN (SELECT rowid FROM entries_trigram WHERE name MATCH ?)")
-		args = append(args, ftsString(word))
+		args = append(args, trigramQuery(word))
 	}
 
 	if isComplete {
-		lowerWord := strings.ToLower(word)
-		conds = append(conds,
-			"(LOWER(e.name) LIKE ? OR LOWER(e.name) LIKE ? OR LOWER(e.name) LIKE ? OR LOWER(e.name) = ?)")
-		args = append(args, lowerWord+" %", "% "+lowerWord+" %", "% "+lowerWord, lowerWord)
+		// Padding the name with spaces lets one LIKE find the word anywhere in it.
+		conds = append(conds, "' ' || "+nameKey+" || ' ' LIKE ?")
+		args = append(args, "% "+strings.ToLower(word)+" %")
 	} else if len(word) < 3 {
-		conds = append(conds, "LOWER(e.name) LIKE ?")
+		conds = append(conds, nameKey+" LIKE ?")
 		args = append(args, "%"+strings.ToLower(word)+"%")
 	}
 	return conds, args
@@ -898,6 +916,7 @@ func addTypeVersionFilters(conds []string, args []any, types []string, version s
 
 // Suggest runs a trigram substring search, returning minimal results for typeahead.
 func Suggest(ctx context.Context, db *sql.DB, p SuggestParams) ([]Suggestion, error) {
+	p.Q = foldApostrophes(p.Q)
 	trimmed := strings.TrimRight(p.Q, " ")
 	hasTrailingSpace := len(p.Q) > len(trimmed)
 	words := strings.Fields(trimmed)
@@ -931,9 +950,9 @@ func Suggest(ctx context.Context, db *sql.DB, p SuggestParams) ([]Suggestion, er
 		       json_extract(e.attrs,'$.item_category'), json_extract(e.attrs,'$.item_subcategory')
 		FROM entries e
 		WHERE %s
-		ORDER BY CASE WHEN LOWER(e.name) LIKE ? THEN 0 ELSE 1 END, e.name ASC
+		ORDER BY CASE WHEN %s LIKE ? THEN 0 ELSE 1 END, e.name ASC
 		LIMIT ?
-	`, where)
+	`, where, nameKey)
 	args = append(args, strings.ToLower(trimmed)+"%", p.Limit)
 
 	rows, err := db.QueryContext(ctx, query, args...)
@@ -1011,6 +1030,7 @@ func SuggestUnified(ctx context.Context, db *sql.DB, p UnifiedSuggestParams) ([]
 		p.Limit = 15
 	}
 
+	p.Q = foldApostrophes(p.Q)
 	trimmed := strings.TrimRight(p.Q, " ")
 	hasTrailingSpace := len(p.Q) > len(trimmed)
 	words := strings.Fields(trimmed)
@@ -1070,9 +1090,9 @@ func SuggestUnified(ctx context.Context, db *sql.DB, p UnifiedSuggestParams) ([]
 		LEFT JOIN alternates alt ON alt.game_id = e.game_id
 		LEFT JOIN entries a2 ON a2.game_id = alt.alternate_game_id
 		WHERE %s
-		ORDER BY CASE WHEN LOWER(e.name) LIKE ? THEN 0 ELSE 1 END, e.name ASC
+		ORDER BY CASE WHEN %s LIKE ? THEN 0 ELSE 1 END, e.name ASC
 		LIMIT ?
-	`, matchedExpr, where)
+	`, matchedExpr, where, nameKey)
 	args = append(append(matchedArgs, args...), strings.ToLower(trimmed)+"%", p.Limit*2)
 
 	rows, err := db.QueryContext(ctx, query, args...)
@@ -1101,7 +1121,7 @@ func buildUnifiedMatchConds(words []string, hasTrailingSpace bool, trimmed strin
 	}
 
 	if !hasTrigram {
-		return []string{"LOWER(e.name) LIKE ?"},
+		return []string{nameKey + " LIKE ?"},
 			[]any{"%" + strings.ToLower(trimmed) + "%"}
 	}
 	return buildWordMatchConds(words, hasTrailingSpace)
@@ -1116,7 +1136,7 @@ func variantMatch(words, nameConds []string, nameArgs []any) (cond, matchedExpr 
 	vConds := make([]string, len(words))
 	args = append([]any{}, nameArgs...)
 	for i, w := range words {
-		vConds[i] = "LOWER(v.name) LIKE ?"
+		vConds[i] = variantNameKey + " LIKE ?"
 		args = append(args, "%"+strings.ToLower(w)+"%")
 	}
 	vExpr := strings.Join(vConds, " AND ")
