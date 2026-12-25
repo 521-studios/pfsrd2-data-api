@@ -74,7 +74,8 @@ jobs:
         run: |
           tofu apply -auto-approve -input=false \
             -var="env=staging" \
-            -var="app_domain=staging.lets-roll.org"
+            -var="app_domain=staging.lets-roll.org" \
+            -var="template_engine=js"
 
       - name: Update Lambda code
         working-directory: terraform

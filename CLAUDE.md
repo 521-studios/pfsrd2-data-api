@@ -15,7 +15,7 @@ docker compose up
 - **Lambda** (`service/main.go`): cold start downloads SQLite DB from S3, serves via chi router
 - **Local dev** (`service/cmd/local/main.go`): same code, plain net/http, Air hot-reload
 - **DB watcher**: a goroutine checks the S3 ETag at most once per `WATCHER_INTERVAL` (default 5m) and refreshes if it changed. There is no ticker: each request nudges the watcher, and the request that starts a check waits for it, since Lambda freezes the instance once the request returns (xapg, kvkx). /db/status `last_error` shows a failed check or refresh
-- **Template engine**: monster templates run in Go (`internal/template`) or in 521-engine's JS (`internal/jsengine`, goja), by `TEMPLATE_ENGINE=go|js` (terraform `template_engine`, default go). Staging and local dev run both and log `template engines match` or `template engines differ`. `internal/jsengine/engine.js` is vendored: update it only with `service/scripts/vendor-engine.sh` (its first line names the 521-engine commit). Rune/material/spell applies stay in Go
+- **Template engine**: monster templates run in Go (`internal/template`) or in 521-engine's JS (`internal/jsengine`, goja), by `TEMPLATE_ENGINE=go|js` (terraform `template_engine`, default go; `deploy.yml` sets js for staging). Staging and local dev run both and log `template engines match` or `template engines differ`. `internal/jsengine/engine.js` is vendored: update it only with `service/scripts/vendor-engine.sh` (its first line names the 521-engine commit). Rune/material/spell applies stay in Go
 - **Indexer**: Python in `pfsrd2-parser/pfsrd2/indexer/` — builds the DB and uploads to S3
 
 ## Terraform Ownership
