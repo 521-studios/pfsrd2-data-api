@@ -893,10 +893,9 @@ func wordMatchConds(word string, isComplete bool) (conds []string, args []any) {
 	}
 
 	if isComplete {
-		lowerWord := strings.ToLower(word)
-		conds = append(conds,
-			"("+nameKey+" LIKE ? OR "+nameKey+" LIKE ? OR "+nameKey+" LIKE ? OR "+nameKey+" = ?)")
-		args = append(args, lowerWord+" %", "% "+lowerWord+" %", "% "+lowerWord, lowerWord)
+		// Padding the name with spaces lets one LIKE find the word anywhere in it.
+		conds = append(conds, "' ' || "+nameKey+" || ' ' LIKE ?")
+		args = append(args, "% "+strings.ToLower(word)+" %")
 	} else if len(word) < 3 {
 		conds = append(conds, nameKey+" LIKE ?")
 		args = append(args, "%"+strings.ToLower(word)+"%")

@@ -1871,6 +1871,32 @@ func TestSuggest_EitherApostrophe(t *testing.T) {
 	}
 }
 
+// A finished word matches wherever it sits in the name, but not inside another.
+func TestSuggest_CompleteWordAnyPosition(t *testing.T) {
+	db := testDB(t)
+	if _, err := db.Exec(`INSERT INTO entries(game_id, type, name, current_schema_version, base_path, s3_key, source, search_text) VALUES
+			('t:first','feats','Zeno’s Claim','1.4','a','a','x',''),
+			('t:middle','feats','A Zeno’s Tale','1.4','b','b','x',''),
+			('t:last','feats','Claim of Zeno’s','1.4','c','c','x',''),
+			('t:only','feats','Zeno’s','1.4','d','d','x',''),
+			('t:inside','feats','Ozeno’s Claim','1.4','e','e','x','');
+		INSERT INTO entries_trigram(entries_trigram) VALUES('rebuild')`); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	sg, err := Suggest(context.Background(), db, SuggestParams{Q: "zeno's "})
+	if err != nil {
+		t.Fatalf("suggest: %v", err)
+	}
+	var got []string
+	for _, s := range sg {
+		got = append(got, s.GameID)
+	}
+	slices.Sort(got)
+	if want := []string{"t:first", "t:last", "t:middle", "t:only"}; !slices.Equal(got, want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
+}
+
 // gql1.9: the book prints "Frost Rune"; the index (following AoN) names it
 // "Frost". "rune" also matches any Runes-category item, in both suggest paths.
 func TestSuggest_PrintedRuneName(t *testing.T) {
