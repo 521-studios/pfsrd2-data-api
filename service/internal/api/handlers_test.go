@@ -1740,28 +1740,37 @@ func TestApplicableToIgnoresDanglingEquivalent(t *testing.T) {
 }
 
 func TestSearchEndpointHonorsApplicableTo(t *testing.T) {
-	// /search must honor applicable_to like /{type} does — the picker uses
-	// the search endpoint.
+	// /search must honor applicable_to like /{type} does: the picker uses the
+	// search endpoint, with type=monster_templates only. The pair's other half
+	// hides an entry only when the search could return that half (e58k).
 	setupTestDB(t)
 	seedEquivalencePair(t, db.Global())
 	r := newTestRouter()
-	req := httptest.NewRequest("GET", "/api/pfsrd2/search?type=monster_templates&applicable_to=remastered&limit=50", nil)
-	w := httptest.NewRecorder()
-	r.ServeHTTP(w, req)
-	if w.Code != 200 {
-		t.Fatalf("status %d: %s", w.Code, w.Body.String())
-	}
-	var res struct {
-		Results []struct {
-			GameID string `json:"game_id"`
-		} `json:"results"`
-	}
-	if err := json.Unmarshal(w.Body.Bytes(), &res); err != nil {
-		t.Fatal(err)
-	}
-	for _, e := range res.Results {
-		if e.GameID == "botd-vampire-tmpl" {
-			t.Fatal("search endpoint ignored applicable_to: paired legacy template listed for remastered")
+	for _, tc := range []struct{ query, want, hidden string }{
+		{"type=monster_templates&applicable_to=remastered", "botd-vampire-tmpl", "MonsterTemplates:1"},
+		{"type=monster_families&applicable_to=legacy", "mc-vampire-fam", ""},
+		{"type=monster_templates&type=monster_families&applicable_to=remastered", "mc-vampire-fam", "botd-vampire-tmpl"},
+		{"type=monster_templates&type=monster_families&applicable_to=legacy", "botd-vampire-tmpl", "mc-vampire-fam"},
+		{"type=&applicable_to=remastered", "mc-vampire-fam", "botd-vampire-tmpl"},
+	} {
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest("GET", "/api/pfsrd2/search?limit=50&"+tc.query, nil))
+		if w.Code != 200 {
+			t.Fatalf("%s: status %d: %s", tc.query, w.Code, w.Body.String())
+		}
+		var res db.SearchResult
+		if err := json.Unmarshal(w.Body.Bytes(), &res); err != nil {
+			t.Fatal(err)
+		}
+		got := map[string]bool{}
+		for _, e := range res.Results {
+			got[e.GameID] = true
+		}
+		if !got[tc.want] {
+			t.Errorf("%s: %s missing", tc.query, tc.want)
+		}
+		if got[tc.hidden] {
+			t.Errorf("%s: %s must be hidden", tc.query, tc.hidden)
 		}
 	}
 }

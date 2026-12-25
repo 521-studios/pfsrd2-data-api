@@ -1517,7 +1517,9 @@ components:
       description: |
         A creature's edition (legacy or remastered). Lists entries of that
         edition or none, plus other-edition entries with no same-edition
-        counterpart, so paired content never lists twice.
+        counterpart, so paired content never lists twice. A counterpart of
+        another type (a legacy template whose remastered rules are a monster
+        family) counts only when `type` includes that type or is omitted.
       schema:
         type: string
         enum: [legacy, remastered]
