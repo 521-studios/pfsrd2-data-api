@@ -335,6 +335,7 @@ func groupEffects(effects []Effect) [][]Effect {
 // applyChange applies all effects within a single Change to the stat_block.
 // pool is the template's full ability collection for add_items sources.
 func applyChange(statBlock map[string]any, change Change, pool []any, sections []any) error {
+	oldLevel, _ := resolveScalar(statBlock, "$.creature_type.level")
 	for _, effects := range groupEffects(change.Effects) {
 		// add_items is special — it draws items from the template's ability
 		// pool. Grouping is keyed by target+operation, so an add_items group
@@ -356,6 +357,7 @@ func applyChange(statBlock map[string]any, change Change, pool []any, sections [
 			return err
 		}
 	}
+	shiftKnowledgeDCs(statBlock, oldLevel)
 	return nil
 }
 
