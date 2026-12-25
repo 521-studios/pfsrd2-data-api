@@ -38,6 +38,12 @@ type Config struct {
 	// sets it: the deployed Lambda is reachable anonymously, and neither route
 	// has auth yet (v28e). The ETag watcher covers refresh there.
 	LocalRoutes bool
+	// JSTemplates serves templates from the 521-engine JS engine instead of the
+	// Go one (TEMPLATE_ENGINE=js). Go still runs: see applyTemplate.
+	JSTemplates bool
+	// CompareTemplates runs the JS engine even when Go serves, and logs any
+	// difference. Staging and local dev set it.
+	CompareTemplates bool
 }
 
 // ---------------------------------------------------------------------------
@@ -952,7 +958,7 @@ func (h *handler) applyTemplateByID(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	resp, err := template.Apply(creature, tmpl)
+	resp, err := h.applyTemplate(r.Context(), creature, tmpl, nil, nil)
 	if err != nil {
 		internalError(w, r, "handler", err)
 		return
@@ -1017,7 +1023,7 @@ func (h *handler) applyTemplateInline(w http.ResponseWriter, r *http.Request) {
 		return doc, nil
 	})
 
-	resp, err := template.ApplyWithSelectionsResolver(body.Creature, tmpl, body.Selections, resolver)
+	resp, err := h.applyTemplate(r.Context(), body.Creature, tmpl, body.Selections, resolver)
 	if err != nil {
 		if errors.Is(err, template.ErrBadSelection) {
 			jsonError(w, err.Error(), http.StatusBadRequest)
@@ -1285,7 +1291,7 @@ func (h *handler) applyTemplateChain(r *http.Request, entry *db.Entry, creature 
 		if err != nil {
 			return nil, nil, status, err
 		}
-		res, err := template.Apply(creature, tmpl)
+		res, err := h.applyTemplate(r.Context(), creature, tmpl, nil, nil)
 		if err != nil {
 			slog.WarnContext(r.Context(), "resolved: apply failed", "template", tid, "err", err)
 			return nil, nil, http.StatusUnprocessableEntity, fmt.Errorf("template %s could not be applied", tid)

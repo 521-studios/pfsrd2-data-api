@@ -28,6 +28,11 @@ func main() {
 	bucket := mustEnv("BUCKET_NAME")
 	imageDomain := envOrDefault("IMAGE_DOMAIN", "images.pfsrd2.521studios.com")
 
+	jsTemplates, err := api.ParseTemplateEngine(os.Getenv("TEMPLATE_ENGINE"))
+	if err != nil {
+		log.Fatal(err)
+	}
+
 	awsCfg, err := config.LoadDefaultConfig(ctx)
 	if err != nil {
 		log.Fatalf("load aws config: %v", err)
@@ -52,6 +57,9 @@ func main() {
 	router := api.NewRouter(api.Config{
 		S3Client:    s3Client,
 		ImageDomain: imageDomain,
+		JSTemplates: jsTemplates,
+		// Production runs one engine; staging runs both and logs differences.
+		CompareTemplates: os.Getenv("ENV") == "staging",
 	})
 
 	adapter := chiproxy.NewV2(router)

@@ -11,6 +11,7 @@ services:
       - BUCKET_NAME=521studios-staging-pfsrd2-data
       - AWS_PROFILE=521-Staging-Admin
       - WATCHER_INTERVAL=1h
+      - TEMPLATE_ENGINE=${TEMPLATE_ENGINE:-go}
       # Mount ~/.aws into the container so AWS_PROFILE is resolved
     ports:
       - "8090:8090"

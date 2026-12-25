@@ -2,6 +2,11 @@
 // RFC 6902 JSON Patch documents grouped by change category.
 package template
 
+import (
+	"bytes"
+	"encoding/json"
+)
+
 // TemplateJSON mirrors the top-level monster template JSON structure.
 // We only decode the fields the engine needs.
 type TemplateJSON struct {
@@ -11,6 +16,19 @@ type TemplateJSON struct {
 	// Sections is the display sections tree. Family changes may reference
 	// ability pools that live in sections ($.sections[?(@.name=='X')].abilities).
 	Sections []any `json:"sections,omitempty"`
+	// Raw is the document this was decoded from. The JS engine reads that, so
+	// it sees fields this struct doesn't have.
+	Raw json.RawMessage `json:"-"`
+}
+
+// UnmarshalJSON decodes the fields above and keeps the document in Raw.
+func (t *TemplateJSON) UnmarshalJSON(b []byte) error {
+	type plain TemplateJSON
+	if err := json.Unmarshal(b, (*plain)(t)); err != nil {
+		return err
+	}
+	t.Raw = bytes.Clone(b)
+	return nil
 }
 
 // Rules returns the applicable rules object: monster families carry their
