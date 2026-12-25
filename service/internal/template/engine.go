@@ -445,11 +445,13 @@ func applyWildcardEffects(statBlock map[string]any, effects []Effect) error {
 
 	accumulating := isAccumulatingOp(effects[0].Operation)
 
+	var texts textBatch
 	for _, rv := range resolved {
-		if err := applyToElement(statBlock, rv, effects, accumulating); err != nil {
+		if err := applyToElement(statBlock, rv, effects, accumulating, &texts); err != nil {
 			return err
 		}
 	}
+	texts.flush()
 
 	// Clean up empty arrays that were created but never populated
 	for _, rv := range resolved {
@@ -467,12 +469,12 @@ func applyWildcardEffects(statBlock map[string]any, effects []Effect) error {
 
 // applyToElement applies a wildcard group to one resolved element: every
 // matching effect for accumulating ops, else the first match only.
-func applyToElement(statBlock map[string]any, rv ResolvedValue, effects []Effect, accumulating bool) error {
+func applyToElement(statBlock map[string]any, rv ResolvedValue, effects []Effect, accumulating bool, texts *textBatch) error {
 	for _, eff := range effects {
 		if !evaluateConditional(statBlock, eff.Conditional, rv.ArrayIndex) {
 			continue
 		}
-		if err := applyComputed(statBlock, rv, eff); err != nil {
+		if err := applyComputed(statBlock, rv, eff, texts); err != nil {
 			return err
 		}
 		if !accumulating {
@@ -483,12 +485,12 @@ func applyToElement(statBlock map[string]any, rv ResolvedValue, effects []Effect
 }
 
 // applyComputed resolves eff's value_from, then applies it at rv.
-func applyComputed(statBlock map[string]any, rv ResolvedValue, eff Effect) error {
+func applyComputed(statBlock map[string]any, rv ResolvedValue, eff Effect, texts *textBatch) error {
 	eff, skip, err := withComputedValue(statBlock, eff)
 	if err != nil || skip {
 		return err
 	}
-	return applyOperation(statBlock, rv, eff)
+	return applyOperation(statBlock, rv, eff, texts)
 }
 
 // setMovementName rebuilds a speed item's display name around its computed
@@ -572,26 +574,28 @@ func applySingleEffect(statBlock map[string]any, eff Effect, arrayIdx int) error
 		resolved = resolveOrCreate(statBlock, eff.Target)
 	}
 
+	var texts textBatch
 	for _, rv := range resolved {
-		if err := applyOperation(statBlock, rv, eff); err != nil {
+		if err := applyOperation(statBlock, rv, eff, &texts); err != nil {
 			return err
 		}
 	}
+	texts.flush()
 	return nil
 }
 
 // applyOperation performs the actual mutation on a resolved value.
-// statBlock is passed for operations that need to update ancestor text fields.
-func applyOperation(statBlock map[string]any, rv ResolvedValue, eff Effect) error {
+// statBlock and texts are for operations that need to update ancestor text fields.
+func applyOperation(statBlock map[string]any, rv ResolvedValue, eff Effect, texts *textBatch) error {
 	switch eff.Operation {
 	case "adjustment":
-		return applyAdjustment(statBlock, rv, eff)
+		return applyAdjustment(statBlock, rv, eff, texts)
 	case "add_modifier":
 		return applyAddModifier(rv, eff)
 	case "add_item":
 		return applyAddItem(rv, eff)
 	case "replace":
-		return applyReplace(statBlock, rv, eff)
+		return applyReplace(statBlock, rv, eff, texts)
 	case "remove_item":
 		return applyRemoveItem(rv, eff)
 	case "replace_highest_with":
@@ -607,7 +611,7 @@ func applyOperation(statBlock map[string]any, rv ResolvedValue, eff Effect) erro
 	case "size_increment":
 		return applySizeIncrement(statBlock, rv, eff)
 	case "raise_to":
-		return applyRaiseTo(statBlock, rv, eff)
+		return applyRaiseTo(statBlock, rv, eff, texts)
 	case "set_tradition_skill":
 		return applySetTraditionSkill(statBlock, rv, eff)
 	case "no_op":
@@ -620,7 +624,7 @@ func applyOperation(statBlock map[string]any, rv ResolvedValue, eff Effect) erro
 // applyRaiseTo replaces a number only when the new value is higher, so a
 // template floor never lowers a creature that already beats it (Devastating
 // Magic: "uses the high spell DC" means at least high).
-func applyRaiseTo(statBlock map[string]any, rv ResolvedValue, eff Effect) error {
+func applyRaiseTo(statBlock map[string]any, rv ResolvedValue, eff Effect, texts *textBatch) error {
 	oldVal, oldOK := toFloat64(rv.Get())
 	newVal, newOK := toFloat64(eff.Value)
 	if !newOK {
@@ -629,7 +633,7 @@ func applyRaiseTo(statBlock map[string]any, rv ResolvedValue, eff Effect) error 
 	if oldOK && oldVal >= newVal {
 		return nil
 	}
-	return applyReplace(statBlock, rv, eff)
+	return applyReplace(statBlock, rv, eff, texts)
 }
 
 // withDefaultChoices answers each unanswered selection that marks one
@@ -790,7 +794,7 @@ func applySizeIncrement(statBlock map[string]any, rv ResolvedValue, eff Effect) 
 // applyAdjustment adds a numeric value to the resolved target.
 // For arrays of numbers (like bonuses [29, 24, 19]), it adds to each element.
 // After adjusting, updates sibling "text" fields that contain the old value.
-func applyAdjustment(statBlock map[string]any, rv ResolvedValue, eff Effect) error {
+func applyAdjustment(statBlock map[string]any, rv ResolvedValue, eff Effect, texts *textBatch) error {
 	adj, ok := toFloat64(eff.Value)
 	if !ok {
 		return fmt.Errorf("adjustment value is not numeric: %v", eff.Value)
@@ -803,7 +807,7 @@ func applyAdjustment(statBlock map[string]any, rv ResolvedValue, eff Effect) err
 		// `maximum` on the effect); the sibling text syncs to the clamped value.
 		newVal := applyMaximum(val+adj, eff.Maximum)
 		rv.Set(newVal)
-		updateSiblingText(statBlock, eff.Target, rv, val, newVal)
+		texts.add(statBlock, eff.Target, rv, val, newVal)
 	case []any:
 		// Array of numbers (e.g., bonuses [29, 24, 19])
 		for i, elem := range val {
@@ -817,45 +821,78 @@ func applyAdjustment(statBlock map[string]any, rv ResolvedValue, eff Effect) err
 	return nil
 }
 
-// updateSiblingText updates display-text fields (see displayTextKeys) in the parent
-// map and all ancestor maps when a numeric value changes. Walks the statBlock using
-// the target path to find all maps along the resolution chain and replaces the old
-// value where it is rendered into text — never in value-as-string fields like hands.
-func updateSiblingText(statBlock map[string]any, target string, rv ResolvedValue, oldVal, newVal float64) {
+// textEdit is one text field whose rendered numbers follow changed values.
+type textEdit struct {
+	m    map[string]any
+	key  string
+	news map[string]string // old number → new
+}
+
+// textBatch holds the text rewrites of one effect group. They are applied
+// together, in one pass per field, so that a number one of them writes isn't
+// rewritten by the next: Elite on saves of DC 27 and 29 must not give 31 twice.
+type textBatch []textEdit
+
+// add queues the rewrite of oldVal in the text of the changed number's parent
+// and of every map above it on the target path. Only display text is touched
+// (see displayTextKeys), never a value stored as a string, like hands.
+func (b *textBatch) add(statBlock map[string]any, target string, rv ResolvedValue, oldVal, newVal float64) {
 	if oldVal == newVal {
 		return
 	}
-
-	oldStr := formatNum(oldVal)
-	newStr := formatNum(newVal)
-	pattern := regexp.MustCompile(`(^|[^\d])` + regexp.QuoteMeta(oldStr) + `($|[^\d])`)
-
-	replaceText := func(m map[string]any) {
-		for key, val := range m {
-			// Only sync display-text fields — the rendered copies of a number
-			// that must track the value they render: a speed's "25 feet" name,
-			// an ability/hardness "Hardness 6" text, a strike's "1d6" formula.
-			// Every other string in these ancestor maps is a value stored as a
-			// string (a weapon mode's hands "1" or "1 or 2", a bulk) that merely
-			// shares the old digit; rewriting it corrupts an unrelated field
-			// (Striking's dice_count 1->2 was turning hands into "2" / "2 or 2").
-			if !displayTextKeys[key] {
-				continue
-			}
-			if s, ok := val.(string); ok {
-				updated := pattern.ReplaceAllString(s, "${1}"+newStr+"${2}")
-				if updated != s {
-					m[key] = updated
-				}
+	old := formatNum(oldVal)
+	for _, m := range collectAncestorMaps(statBlock, target, rv.Parent) {
+		for key := range m {
+			if displayTextKeys[key] || rv.Key == "dc" && dcTextKeys[key] {
+				b.queue(m, key, old, formatNum(newVal))
 			}
 		}
 	}
+}
 
-	// Walk the target path to find all ancestor maps (including the immediate
-	// parent) and update their text fields.
-	ancestors := collectAncestorMaps(statBlock, target, rv.Parent)
-	for _, m := range ancestors {
-		replaceText(m)
+// queue adds old → new to the rewrites of m[key]. The first new value for an
+// old one wins.
+func (b *textBatch) queue(m map[string]any, key, old, new string) {
+	for _, e := range *b {
+		if e.key == key && sameMap(e.m, m) {
+			if _, ok := e.news[old]; !ok {
+				e.news[old] = new
+			}
+			return
+		}
+	}
+	*b = append(*b, textEdit{m, key, map[string]string{old: new}})
+}
+
+func (b textBatch) flush() {
+	for _, e := range b {
+		lead := `[^\d]`
+		if dcTextKeys[e.key] {
+			lead = `DC `
+		}
+		if s, ok := e.m[e.key].(string); ok {
+			e.m[e.key] = replaceNumbers(s, lead, e.news)
+		}
+	}
+}
+
+// replaceNumbers swaps each whole number in news that follows lead. The search
+// resumes right after a number, so "27/29" finds both.
+func replaceNumbers(s, lead string, news map[string]string) string {
+	olds := make([]string, 0, len(news))
+	for old := range news {
+		olds = append(olds, regexp.QuoteMeta(old))
+	}
+	pattern := regexp.MustCompile(lead + `(` + strings.Join(olds, "|") + `)(?:$|[^\d])`)
+	var out strings.Builder
+	s = " " + s // so a number at the start has something before it
+	for {
+		m := pattern.FindStringSubmatchIndex(s)
+		if m == nil {
+			return (out.String() + s)[1:]
+		}
+		out.WriteString(s[:m[2]] + news[s[m[2]:m[3]]])
+		s = s[m[3]:]
 	}
 }
 
@@ -1389,7 +1426,7 @@ func arrayContainsName(arr []any, name string) bool {
 }
 
 // applyReplace sets the target to the given value.
-func applyReplace(statBlock map[string]any, rv ResolvedValue, eff Effect) error {
+func applyReplace(statBlock map[string]any, rv ResolvedValue, eff Effect, texts *textBatch) error {
 	// Replacing one number with another must sync sibling/ancestor text the
 	// same way adjustments do — a walk speed's display name is "25 feet",
 	// and replacing only the value leaves the rendered text stale (Dwarf's
@@ -1398,7 +1435,7 @@ func applyReplace(statBlock map[string]any, rv ResolvedValue, eff Effect) error 
 	newVal, newOK := toFloat64(eff.Value)
 	rv.Set(eff.Value)
 	if oldOK && newOK {
-		updateSiblingText(statBlock, eff.Target, rv, oldVal, newVal)
+		texts.add(statBlock, eff.Target, rv, oldVal, newVal)
 	}
 	return nil
 }
@@ -1512,8 +1549,14 @@ var diceFormula = regexp.MustCompile(`^(\d+)d(\d+)([+-]\d+)?$`)
 // displayTextKeys are the stat-block string fields that carry a rendered copy of a
 // number and must track the value they render — everything else that reads as a
 // number is a value stored as a string and must never be text-synced. See
-// updateSiblingText.
+// textBatch.
 var displayTextKeys = map[string]bool{"name": true, "text": true, "formula": true}
+
+// dcTextKeys are the ability sentences that repeat a save's DC. They hold other
+// numbers too, so only a changed dc is synced there, and only after "DC ".
+var dcTextKeys = map[string]bool{
+	"effect": true, "success": true, "failure": true, "critical_success": true, "critical_failure": true,
+}
 
 // diceCand is a damage entry eligible for conversion to the target type.
 type diceCand struct {
