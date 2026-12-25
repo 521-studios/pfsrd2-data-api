@@ -1812,6 +1812,65 @@ func TestSearchAndSuggest_PunctuationIsLiteral(t *testing.T) {
 	}
 }
 
+// Names are stored with either apostrophe, and either may be typed (dr2j).
+func TestSuggest_EitherApostrophe(t *testing.T) {
+	db := testDB(t)
+	if _, err := db.Exec(`INSERT INTO entries(game_id, type, name, current_schema_version, base_path, s3_key, source, search_text) VALUES
+			('t:straight','equipment','Zeno''s Fire','1.4','a','a','x',''),
+			('t:curly','feats','Zeno’s Claim','1.4','b','b','x',''),
+			('t:decoy','feats','Zenobia Claim','1.4','c','c','x',''),
+			('t:short','feats','Q’','1.4','d','d','x',''),
+			('t:variant','equipment','Plain Belt','1.4','e','e','x','');
+		INSERT INTO entries_trigram(entries_trigram) VALUES('rebuild');
+		CREATE TABLE entry_variants (game_id TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY (game_id, name));
+		INSERT INTO entry_variants VALUES ('t:variant','Yara’s Belt')`); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	ctx := context.Background()
+	for _, tc := range []struct {
+		q, want     string
+		unifiedOnly bool
+	}{
+		{"zeno's fire", "t:straight", false},
+		{"zeno's claim", "t:curly", false},
+		{"claim zeno's", "t:curly", false}, // last word partial: trigram only
+		{"claim zeno's ", "t:curly", false},
+		{"q'", "t:short", false},
+		{"claim o'", "t:curly", false},     // short partial word beside a long one
+		{"yara's belt", "t:variant", true}, // Suggest doesn't search variants
+	} {
+		for _, typed := range []string{"'", "’", "‘"} {
+			q := strings.ReplaceAll(tc.q, "'", typed)
+			us, err := SuggestUnified(ctx, db, UnifiedSuggestParams{Q: q})
+			if err != nil || len(us) != 1 || us[0].GameID != tc.want {
+				t.Errorf("SuggestUnified %q: err=%v got=%+v, want only %s", q, err, us, tc.want)
+			}
+			if tc.unifiedOnly {
+				continue
+			}
+			sg, err := Suggest(ctx, db, SuggestParams{Q: q})
+			if err != nil || len(sg) != 1 || sg[0].GameID != tc.want {
+				t.Errorf("Suggest %q: err=%v got=%+v, want only %s", q, err, sg, tc.want)
+			}
+		}
+	}
+
+	// Names that start with the query sort first, whichever apostrophe they use.
+	if _, err := db.Exec(`INSERT INTO entries(game_id, type, name, current_schema_version, base_path, s3_key, source, search_text)
+			VALUES ('t:later','feats','A Zeno''s Tale','1.4','f','f','x','');
+		INSERT INTO entries_trigram(entries_trigram) VALUES('rebuild')`); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	us, err := SuggestUnified(ctx, db, UnifiedSuggestParams{Q: "zeno’s"})
+	if err != nil || len(us) != 3 || us[2].GameID != "t:later" {
+		t.Errorf("SuggestUnified order: err=%v got=%+v", err, us)
+	}
+	sg, err := Suggest(ctx, db, SuggestParams{Q: "zeno’s"})
+	if err != nil || len(sg) != 3 || sg[2].GameID != "t:later" {
+		t.Errorf("Suggest order: err=%v got=%+v", err, sg)
+	}
+}
+
 // gql1.9: the book prints "Frost Rune"; the index (following AoN) names it
 // "Frost". "rune" also matches any Runes-category item, in both suggest paths.
 func TestSuggest_PrintedRuneName(t *testing.T) {
