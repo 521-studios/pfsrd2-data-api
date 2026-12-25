@@ -45,15 +45,19 @@ func newRuntime() *goja.Runtime {
 	return vm
 }
 
+// ErrBadSelection marks an answer the template can't take: the caller's mistake.
+var ErrBadSelection = errors.New("bad selection")
+
 const call = `(creature, template, selections, resolve, warn) =>
-	JSON.stringify(Engine.applyTemplate(JSON.parse(creature), JSON.parse(template), JSON.parse(selections), {
+	JSON.stringify(Engine.applyTemplateResult(JSON.parse(creature), JSON.parse(template), JSON.parse(selections), {
 		resolveSpell: (id) => { const s = resolve(id); return s === '' ? undefined : JSON.parse(s); },
 		warn: (m) => warn(String(m)),
 	}))`
 
-// Apply returns the creature document with the template applied, and what the
-// engine warned about. The arguments are JSON documents. findSpell may
-// be nil when no selection swaps a spell; its context ends with the timeout.
+// Apply returns {"creature": the creature with the template applied, "patch_doc":
+// what changed}, and what the engine warned about. The arguments are JSON
+// documents. findSpell may be nil when no selection swaps a spell; its context
+// ends with the timeout.
 //
 // Every call gets a fresh runtime (about 1 ms): templates can come from the
 // request body, so nothing one leaves behind may reach the next request.
@@ -88,9 +92,26 @@ func Apply(ctx context.Context, creature, template, selections []byte, findSpell
 	v, err := apply(goja.Undefined(), vm.ToValue(string(creature)), vm.ToValue(string(template)),
 		vm.ToValue(string(selections)), vm.ToValue(spellJSON(ctx, findSpell)), vm.ToValue(warn))
 	if err != nil {
+		if isBadSelection(err) {
+			err = fmt.Errorf("%w: %w", ErrBadSelection, err)
+		}
 		return nil, warnings, fmt.Errorf("js engine: %w", err)
 	}
 	return []byte(v.String()), warnings, nil
+}
+
+// isBadSelection reports whether the engine threw an error with code "bad_selection".
+func isBadSelection(err error) bool {
+	var ex *goja.Exception
+	if !errors.As(err, &ex) {
+		return false
+	}
+	thrown, ok := ex.Value().(*goja.Object)
+	if !ok {
+		return false
+	}
+	code := thrown.Get("code")
+	return code != nil && code.String() == "bad_selection"
 }
 
 // spellJSON is findSpell for the JS side: the spell as JSON, or "" for none.

@@ -1,4 +1,4 @@
-// 521-engine commit 2e507d9eda445740315dd3eb494b9c108e2768f0
+// 521-engine commit 5681a7440b39e2e6adbb16d754d6ec1cf8afe968
 // 521-engine for goja: go run . bundle <root> in 521-engine/goja wrote this; don't edit it by hand.
 'use strict';
 const { DAG } = (() => {
@@ -2022,7 +2022,7 @@ const LEVEL_WEIGHTS = {"ac":0.0778766110173281,"hp":0.1382509431537542,"save":0.
 
 return { TABLES, LEVEL_WEIGHTS };
 })();
-const { applyTemplate, templateObject } = (() => {
+const { applyTemplate, applyTemplateResult, unitRecorder, goDiff, templateObject } = (() => {
 // Creature templates (Phase 5): applies a pfsrd2-data monster template or family to a creature, reading the
 // template's own changes and effects, as pfsrd2-data-api's Go template engine does (service/internal/template,
 // the oracle; tools/template-parity.mjs checks the two agree). Each function here follows the Go function of
@@ -2710,6 +2710,7 @@ function applyEffectGroup(statBlock, effects) {
 
 // Go's containsWildcard counts [*] only; a filter target goes through applySingleEffect.
 function applyChange(statBlock, change, pool, sections) {
+  const level = statBlock.creature_type?.level;
   for (const effects of groupEffects(change.effects ?? [])) {
     if (effects[0].operation === 'add_items') {
       for (const eff of effects) {
@@ -2724,6 +2725,7 @@ function applyChange(statBlock, change, pool, sections) {
     if (effects[0].operation === 'select') continue;
     applyEffectGroup(statBlock, effects);
   }
+  moveKnowledgeDcs(statBlock, level, statBlock.creature_type?.level);
 }
 
 // ---- add_items: a template's abilities, from its pool or its sections ----
@@ -2852,8 +2854,9 @@ function eachAbilityList(sb, fn) {
   rewrite(sb.offense, 'offensive_actions');
   for (const hp of (isObject(sb.defense) && Array.isArray(sb.defense.hitpoints) ? sb.defense.hitpoints : [])) rewrite(hp, 'automatic_abilities');
 }
+const becameUndead = (base, result) => !hasTrait(creatureTraits(base), 'undead') && hasTrait(creatureTraits(result), 'undead');
 function stripUndead(base, result) {
-  if (hasTrait(creatureTraits(base), 'undead') || !hasTrait(creatureTraits(result), 'undead')) return;
+  if (!becameUndead(base, result)) return;
   const types = new Set(creatureTraits(base).filter((t) => isObject(t) && Array.isArray(t.classes) && t.classes.includes('creature_type'))
     .map((t) => traitNameOf(t).toLowerCase()));
   types.delete('undead');
@@ -2872,10 +2875,13 @@ function stripUndead(base, result) {
 }
 
 // From schema 1.4, a special sense is an ability with ability_type special_sense.
-function normalizeSenseShapes(creature) {
+function normalizeSenseShapes(creature, groups = []) {
   const [major, minor] = String(creature.schema_version ?? '').split('.').map(Number);
   if (!(major > 1 || (major === 1 && minor >= 4))) return;
-  const senses = creature.stat_block?.senses?.special_senses;
+  const values = groups.flatMap((g) => g.operations.filter((o) => o.path.includes('/special_senses')).map((o) => o.value));
+  for (const senses of [creature.stat_block?.senses?.special_senses, ...values]) sensesAsAbilities(senses);
+}
+function sensesAsAbilities(senses) {
   for (const s of [senses, ...(Array.isArray(senses) ? senses : [])]) {
     if (isObject(s) && s.subtype === 'special_sense') {
       s.subtype = 'ability';
@@ -2887,7 +2893,16 @@ function normalizeSenseShapes(creature) {
 
 // ---- selections: a template's choices, answered ----
 
-const badSelection = (msg) => new Error(`bad selection: ${msg}`);
+// A caller's mistake in the selections (Go's ErrBadSelection): code 'bad_selection', which the rules API sends as a 400.
+const badSelection = (msg) => Object.assign(new Error(`bad selection: ${msg}`), { code: 'bad_selection' });
+// effectsFromOption's error, as a bad selection.
+const optionEffects = (opt, target, where) => {
+  try {
+    return effectsFromOption(opt, target);
+  } catch (e) {
+    throw badSelection(`${where}: ${e.message}`);
+  }
+};
 // An option is a bundle { effects: [...] }, one effect, or a named object with no operation, added at the target.
 function effectsFromOption(opt, target) {
   if (isObject(opt) && Array.isArray(opt.effects) && opt.effects.length > 0) return opt.effects;
@@ -2954,7 +2969,8 @@ function spellSwapEffects(statBlock, sel, swaps, resolveSpell) {
 }
 // Applies each answered selection (by id, c<change>/e<effect>), each effect as its own change; an unanswered one
 // takes its default option.
-function applySelections(statBlock, rules, chosen, pool, sections, resolveSpell) {
+function applySelections(working, rules, chosen, pool, sections, resolveSpell, patches) {
+  const statBlock = working.stat_block;
   const byId = new Map();
   (rules.changes ?? []).forEach((change, ci) => (change.effects ?? []).forEach((eff, ei) => {
     if (eff.operation === 'select' && isObject(eff.selection)) byId.set(`c${ci}/e${ei}`, { change, target: eff.target, selection: eff.selection });
@@ -2984,14 +3000,16 @@ function applySelections(statBlock, rules, chosen, pool, sections, resolveSpell)
       if (indices.length === 0 && effects.length === 0) {
         if (opts.length === 0) throw badSelection(`selection "${choice.id}" has no options to apply`);
         if (opts.length > 1) throw badSelection(`selection "${choice.id}" has ${opts.length} options; send option_indices with the skill`);
-        effects.push(...effectsFromOption(opts[0], sel.target));
+        effects.push(...optionEffects(opts[0], sel.target, `selection "${choice.id}"`));
       }
     }
     if (Array.isArray(choice.spell_swaps) && choice.spell_swaps.length > 0) {
       try {
         effects.push(...spellSwapEffects(statBlock, sel, choice.spell_swaps, resolveSpell));
       } catch (e) {
-        throw new Error(`selection "${choice.id}": ${e.message}`);
+        // resolveSpell's own failure (a store down) is not the caller's: it goes on as it is.
+        if (e?.code !== 'bad_selection') throw e;
+        throw Object.assign(new Error(`selection "${choice.id}": ${e.message}`), { code: 'bad_selection' });
       }
     }
     if (indices.length > 0) {
@@ -3002,9 +3020,11 @@ function applySelections(statBlock, rules, chosen, pool, sections, resolveSpell)
         if (picked.has(idx)) throw badSelection(`selection "${choice.id}": option ${idx} chosen twice`);
         picked.add(idx);
         if (!Number.isInteger(idx) || idx < 0 || idx >= opts.length) throw badSelection(`selection "${choice.id}": option index ${idx} out of range (${opts.length} options)`);
-        effects.push(...effectsFromOption(opts[idx], sel.target));
+        effects.push(...optionEffects(opts[idx], sel.target, `selection "${choice.id}" option ${idx}`));
       }
     }
+    if (effects.length === 0) continue;
+    const before = patches?.snapshot(unitsOf(effects));
     for (const eff of effects) {
       let e = eff;
       if (renames.size > 0 && typeof e.source === 'string' && e.source !== '') {
@@ -3018,6 +3038,7 @@ function applySelections(statBlock, rules, chosen, pool, sections, resolveSpell)
         throw new Error(`apply selection "${choice.id}": ${err.message}`);
       }
     }
+    if (patches?.add(before, sel.change, choice.id)) patches.applied.push(choice.id);
   }
 }
 
@@ -3067,29 +3088,308 @@ function warnUnconsumed(changes, pool) {
 // ({ id, option_indices, effects, spell_swaps, skill }); resolveSpell finds a swapped-in spell by game id. warn
 // (message) hears what Go leaves silent: an effect whose target is not on the creature, a pool ability nothing
 // adds, a named ability sent somewhere other than its category's list.
-function applyTemplate(creature, template, selections = [], { resolveSpell, warn: onWarn } = {}) {
+function applyTemplate(creature, template, selections = [], options = {}) {
+  return withWarn(options.warn, () => applyTemplateNow(creature, template, selections, options.resolveSpell).creature);
+}
+
+// applyTemplate's creature with the patch document pfsrd2-data-api's Go engine sends beside it (bd 055m):
+// applied_patches, a group of RFC 6902 ops per change, then per answered selection, then the undead strip;
+// selections, the template's choices by id; applied_selections, the ids that changed something.
+// recorder is for tests.
+function applyTemplateResult(creature, template, selections = [], options = {}, recorder = unitRecorder) {
+  return withWarn(options.warn, () => applyTemplateNow(creature, template, selections, options.resolveSpell, recorder));
+}
+function withWarn(onWarn, fn) {
   const saved = warn;
   warn = onWarn ?? (() => {});
   try {
-    return applyTemplateNow(creature, template, selections, resolveSpell);
+    return fn();
   } finally {
     warn = saved;
   }
 }
-function applyTemplateNow(creature, template, selections, resolveSpell) {
-  const working = clone(creature);
+function applyTemplateNow(creature, template, selections, resolveSpell, recorder) {
+  const patches = recorder?.(creature);
+  const working = patches?.working ?? clone(creature);
   const statBlock = working.stat_block;
   if (!isObject(statBlock)) throw new Error('creature has no stat_block');
   const rules = rulesOf(template);
   const pool = abilityPool(rules);
   const changes = (rules.changes ?? []).length === 0 && pool.length > 0 ? [synthesizeAbilitiesChange(rules.abilities ?? [])] : rules.changes ?? [];
   if ((rules.changes ?? []).length > 0) warnUnconsumed(rules.changes, pool);
-  for (const change of changes) applyChange(statBlock, change, pool, template.sections);
-  applySelections(statBlock, rules, selections ?? [], pool, template.sections, resolveSpell);
-  stripUndead(creature.stat_block, statBlock);
-  normalizeSenseShapes(working);
-  moveKnowledgeDcs(statBlock, creature.stat_block.creature_type?.level, statBlock.creature_type?.level);
-  return working;
+  for (const change of changes) {
+    const before = patches?.snapshot(unitsOf(change.effects ?? []));
+    applyChange(statBlock, change, pool, template.sections);
+    patches?.add(before, change);
+  }
+  applySelections(working, rules, selections ?? [], pool, template.sections, resolveSpell, patches);
+  if (becameUndead(creature.stat_block, statBlock)) {
+    const before = patches?.snapshot(STRIP_UNITS);
+    stripUndead(creature.stat_block, statBlock);
+    patches?.add(before, { change_category: 'undead', text: "- Remove the base creature's creature-type traits and abilities that need a living body." });
+  }
+  if (patches && !patches.complete()) {
+    warn('patch document: a step changed a part of the stat block it was not expected to; recording it again in full');
+    // Quietly: the first pass has already given every other warning.
+    return withWarn(undefined, () => applyTemplateNow(creature, template, selections, resolveSpell, fullRecorder));
+  }
+  normalizeSenseShapes(working, patches?.groups);
+  if (!patches) return { creature: working };
+  return {
+    creature: working,
+    patch_doc: { applied_patches: patches.groups.length ? patches.groups : null, selections: selectionList(rules), applied_selections: patches.applied },
+  };
+}
+
+// Go diffs a JSON copy of the whole creature before and after each step. In goja that is too slow (bd 055m:
+// ~45 ms an apply against ~6 for applyTemplate), so unitRecorder copies and diffs only the parts of the stat
+// block a step's targets reach: a unit is a section ("offense") or, in a section that is an object, one of its
+// keys ("offense\0offensive_actions"). The ops come out the same, since a diff of the units with the rest left out
+// is the whole diff when the rest hasn't changed. Whether it hasn't is checked: every unit's JSON is compared with
+// what the recorder last saw of it (or the base creature's), at each snapshot and once at the end; if any
+// differ, complete() is false and the apply is recorded again with fullRecorder. No step is given anything but
+// the stat block, so the rest of the document is not checked.
+const UNIT = '\u0000';
+const SECTION_FORM = '\u0000object';
+const STRIP_UNITS = new Set(['creature_type\0traits', 'creature_type\0creature_types', 'senses\0special_senses', 'defense\0automatic_abilities',
+  'defense\0reactive_abilities', 'defense\0hitpoints', 'interaction_abilities', 'offense\0offensive_actions']);
+// The units effects can change: each target's section and key, the display text an adjustment rewrites in the
+// section above it, the size trait a size_increment renames, and the Recall Knowledge DCs a level change moves.
+// A target of any other shape (none in pfsrd2-data) reaches the whole stat block.
+function unitsOf(effects) {
+  const units = new Set(['creature_type\0knowledge']);
+  for (const eff of effects) {
+    if (eff?.operation === 'select') continue;
+    const target = eff?.target;
+    if (typeof target !== 'string' || !/^\$\.[A-Za-z_]/.test(target) || target.includes('..')) return new Set(['*']);
+    const [a, b] = segmentsOf(target);
+    if (b === undefined || b.startsWith('[') || b === '*') units.add(a);
+    else units.add(`${a}${UNIT}${b}`);
+    for (const k of DISPLAY_TEXT_KEYS) units.add(`${a}${UNIT}${k}`);
+    if (eff.operation === 'size_increment') units.add('creature_type\0traits');
+  }
+  return units;
+}
+const json = (v) => (v === undefined ? undefined : JSON.stringify(v));
+const statBlockOf = (doc) => (isObject(doc.stat_block) ? doc.stat_block : {});
+// A unit's JSON in a stat block; a section that is an object reads as SECTION_FORM.
+function unitJSON(sb, unit) {
+  const at = unit.indexOf(UNIT);
+  if (at < 0) return isObject(sb[unit]) ? SECTION_FORM : json(sb[unit]);
+  const section = sb[unit.slice(0, at)];
+  return isObject(section) ? json(section[unit.slice(at + 1)]) : undefined;
+}
+
+// The copy of the creature to work on, made a unit at a time, and each unit's JSON as it was.
+function cloneByUnits(creature) {
+  const base = new Map();
+  const copy = (v, unit) => {
+    const s = json(v);
+    if (unit !== undefined) base.set(unit, s);
+    return s === undefined ? undefined : JSON.parse(s);
+  };
+  const working = {};
+  for (const [k, v] of Object.entries(creature)) {
+    if (k !== 'stat_block' || !isObject(v)) {
+      if (v !== undefined) working[k] = copy(v);
+      continue;
+    }
+    working[k] = {};
+    for (const [a, section] of Object.entries(v)) {
+      if (!isObject(section)) {
+        if (section !== undefined) working[k][a] = copy(section, a);
+        continue;
+      }
+      base.set(a, SECTION_FORM);
+      working[k][a] = {};
+      for (const [b, x] of Object.entries(section)) if (x !== undefined) working[k][a][b] = copy(x, `${a}${UNIT}${b}`);
+    }
+  }
+  return [working, base];
+}
+
+function unitRecorder(creature) {
+  const [working, base] = cloneByUnits(creature);
+  const groups = [];
+  const seen = new Map(); // unit -> its JSON when a step last saw it
+  // The units the last add read. Nothing runs between one step's add and the next snapshot (or complete), so
+  // their JSON is still seen's: they are neither read again nor checked.
+  let fresh = new Set();
+  let drift = false;
+  const check = (unit, now) => {
+    if ((seen.has(unit) ? seen.get(unit) : base.get(unit)) !== now) drift = true;
+  };
+  return {
+    working,
+    groups,
+    applied: [],
+    // Each section the units are in: its keys' JSON (all of them for a whole section), or its own if it is no object.
+    snapshot(units) {
+      const sb = statBlockOf(working);
+      const sections = new Map(); // section -> null (whole) | Set of keys
+      for (const unit of units.has('*') ? Object.keys(sb) : units) {
+        const at = unit.indexOf(UNIT);
+        const a = at < 0 ? unit : unit.slice(0, at);
+        if (at < 0) sections.set(a, null);
+        else if (sections.get(a) !== null) (sections.get(a) ?? sections.set(a, new Set()).get(a)).add(unit.slice(at + 1));
+      }
+      const snap = new Map();
+      const read = (unit, v) => (fresh.has(unit) ? seen.get(unit) : json(v));
+      for (const [a, keys] of sections) {
+        const section = sb[a];
+        check(a, isObject(section) ? SECTION_FORM : read(a, section));
+        if (!isObject(section)) {
+          snap.set(a, { value: read(a, section) });
+          continue;
+        }
+        const before = new Map();
+        for (const b of keys ?? Object.keys(section)) {
+          before.set(b, read(`${a}${UNIT}${b}`, section[b]));
+          check(`${a}${UNIT}${b}`, before.get(b));
+        }
+        snap.set(a, { keys: before, whole: keys === null });
+      }
+      return snap;
+    },
+    add(snap, change, selectionId) {
+      const sb = statBlockOf(working);
+      fresh = new Set();
+      const saw = (unit, s) => {
+        seen.set(unit, s);
+        fresh.add(unit);
+      };
+      const [was, now] = [{}, {}];
+      const parse = (s) => (s === undefined ? undefined : JSON.parse(s));
+      for (const [a, rec] of snap) {
+        const section = sb[a];
+        if (rec.keys && isObject(section)) {
+          [was[a], now[a]] = [{}, {}];
+          for (const b of rec.whole ? new Set([...rec.keys.keys(), ...Object.keys(section)]) : rec.keys.keys()) {
+            const after = json(section[b]);
+            saw(`${a}${UNIT}${b}`, after);
+            if (after === rec.keys.get(b)) continue; // the same JSON: no ops
+            if (rec.keys.get(b) !== undefined) was[a][b] = parse(rec.keys.get(b));
+            if (after !== undefined) now[a][b] = section[b];
+          }
+          saw(a, SECTION_FORM);
+          continue;
+        }
+        // No object before or after: the section whole. Any object stands in for one that was (a replace or
+        // remove of the section carries only the new value).
+        if (rec.keys) was[a] = {};
+        else if (rec.value !== undefined) was[a] = parse(rec.value);
+        const after = json(section);
+        if (after !== undefined) now[a] = parse(after);
+        saw(a, isObject(section) ? SECTION_FORM : after);
+        for (const b of rec.keys?.keys() ?? []) saw(`${a}${UNIT}${b}`, undefined);
+        if (isObject(section)) for (const b of Object.keys(section)) saw(`${a}${UNIT}${b}`, json(section[b]));
+      }
+      return record(groups, goDiff({ stat_block: was }, { stat_block: now }, 0), change, selectionId);
+    },
+    complete() {
+      const units = new Set([...seen.keys(), ...base.keys()]);
+      const sb = statBlockOf(working);
+      for (const a of Object.keys(sb)) {
+        units.add(a);
+        if (isObject(sb[a])) for (const b of Object.keys(sb[a])) units.add(`${a}${UNIT}${b}`);
+      }
+      for (const unit of units) if (!fresh.has(unit)) check(unit, unitJSON(sb, unit));
+      return !drift;
+    },
+  };
+}
+
+// Go's way: the whole creature before and after each step. Nothing changes it between one step's add and the
+// next one's snapshot, so a step's after copy is the next one's before.
+function fullRecorder(creature) {
+  const working = clone(creature);
+  const groups = [];
+  let last;
+  return {
+    working,
+    groups,
+    applied: [],
+    snapshot: () => last ?? clone(working),
+    add(before, change, selectionId) {
+      last = clone(working);
+      return record(groups, goDiff(before, last), change, selectionId);
+    },
+    complete: () => true,
+  };
+}
+
+function record(groups, operations, change, selectionId) {
+  if (operations.length === 0) return false;
+  const group = { change_category: change.change_category ?? '', description: change.text ?? '' };
+  if (selectionId) group.selection_id = selectionId;
+  groups.push({ ...group, operations });
+  return true;
+}
+
+// The template's choices, as Go lists them for the client to answer: every select effect with a selection.
+function selectionList(rules) {
+  return (rules.changes ?? []).flatMap((change, ci) => (change.effects ?? []).flatMap((eff, ei) => {
+    if (eff.operation !== 'select' || !isObject(eff.selection)) return [];
+    const sel = { id: `c${ci}/e${ei}`, change_category: change.change_category ?? '', target: eff.target ?? '', selection: eff.selection };
+    if (typeof eff.conditional === 'string' && eff.conditional !== '') sel.conditional = eff.conditional;
+    return [sel];
+  }));
+}
+
+// RFC 6902 ops the way wI2L/jsondiff v0.7.0's CompareJSON makes them with no options, which is what Go's
+// patches are: object keys in byte (code point) order; arrays by index, a shorter one removed at its first gone
+// index over and over before the common items are compared, a longer one appended at /-; a type change is a
+// replace; and an op whose value is null has no value key (Go's omitempty).
+// jsonDepth: how deep a value's JSON is compared before walking it (unitRecorder passes 0: its units differ).
+function goDiff(before, after, jsonDepth = 3) {
+  const ops = [];
+  // A value is copied: after may be the working creature, which later steps change.
+  const push = (op, path, value) => ops.push(value === null || value === undefined ? { op, path } : { op, path, value: copyOf(value) });
+  const copyOf = (v) => (typeof v === 'object' ? JSON.parse(JSON.stringify(v)) : v);
+  const kind = (v) => (v === null ? 'null' : Array.isArray(v) ? 'array' : typeof v);
+  // jsondiff skips an equal value. Near the top, where values are big, JSON.stringify (native in goja) finds them
+  // equal faster than walking them; below, walking an equal value makes no ops either.
+  const walk = (a, b, path, depth = 0) => {
+    if (kind(a) !== kind(b)) return push('replace', path, b);
+    if (depth < jsonDepth && typeof a === 'object' && a !== null && JSON.stringify(a) === JSON.stringify(b)) return;
+    if (Array.isArray(a)) {
+      const common = Math.min(a.length, b.length);
+      for (let i = common; i < a.length; i++) push('remove', `${path}/${common}`);
+      for (let i = 0; i < common; i++) if (a[i] !== b[i]) walk(a[i], b[i], `${path}/${i}`, depth + 1);
+      for (let i = common; i < b.length; i++) push('add', `${path}/-`, b[i]);
+    } else if (kind(a) === 'object') {
+      // Each key's ops in any order, then the keys that made ops put in jsondiff's order: most objects have none.
+      const start = ops.length;
+      const made = [];
+      const visit = (key) => {
+        if (a[key] === b[key] && Object.hasOwn(a, key) === Object.hasOwn(b, key)) return;
+        const from = ops.length;
+        const p = `${path}/${key.replaceAll('~', '~0').replaceAll('/', '~1')}`;
+        if (!Object.hasOwn(b, key)) push('remove', p);
+        else if (!Object.hasOwn(a, key)) push('add', p, b[key]);
+        else walk(a[key], b[key], p, depth + 1);
+        if (ops.length > from) made.push([key, from, ops.length]);
+      };
+      for (const key of Object.keys(a)) visit(key);
+      for (const key of Object.keys(b)) if (!Object.hasOwn(a, key)) visit(key);
+      if (made.length > 1) {
+        const mine = ops.slice(start);
+        ops.length = start;
+        for (const [, from, to] of made.sort((x, y) => byCodePoint(x[0], y[0]))) ops.push(...mine.slice(from - start, to - start));
+      }
+    } else if (a !== b) push('replace', path, b);
+  };
+  walk(before, after, '');
+  return ops;
+}
+function byCodePoint(a, b) {
+  for (let i = 0; i < a.length && i < b.length;) {
+    const x = a.codePointAt(i);
+    const y = b.codePointAt(i);
+    if (x !== y) return x - y;
+    i += x > 0xffff ? 2 : 1;
+  }
+  return a.length - b.length;
 }
 
 const valueAt = (doc, pointer) => pointer.split('/').slice(1)
@@ -3136,7 +3436,7 @@ function templateObject(creature, template, selections = []) {
   return obj;
 }
 
-return { applyTemplate, templateObject };
+return { applyTemplate, applyTemplateResult, unitRecorder, goDiff, templateObject };
 })();
 const { WEAPONS } = (() => {
 // Manufactured weapons' names, lower case (pfsrd2-data weapons, unarmed attacks left out).
@@ -3145,4 +3445,4 @@ const WEAPONS = new Set(["8-round magazine","adze","air repeater","aklys","alche
 
 return { WEAPONS };
 })();
-var Engine = { applyTemplate, templateObject, applyOps, diff };
+var Engine = { applyTemplate, applyTemplateResult, templateObject, applyOps, diff };

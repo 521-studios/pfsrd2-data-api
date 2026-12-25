@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"time"
@@ -27,12 +28,10 @@ func ParseTemplateEngine(v string) (js bool, err error) {
 // applyTemplate applies a monster template with the configured engine. With
 // JSTemplates or CompareTemplates both engines run and any difference is logged.
 //
-// When JS serves, Go still makes the patch document (the JS engine returns only
-// the creature) and still decides which requests are bad ones. If the engines
-// differ, one more patch group takes Go's creature to the JS one, so the patches
-// always add up to the creature sent.
-// ponytail: this needs Go in every JS request; removing Go needs the JS engine
-// to return patch groups and the selections list itself.
+// When JS serves, the creature and the patch document are both its own; Go still
+// decides which requests are bad ones.
+// ponytail: Go runs in every JS request only to be compared; drop it once staging
+// shows the patch documents match.
 func (h *handler) applyTemplate(ctx context.Context, creature map[string]any, tmpl template.TemplateJSON, selections []template.SelectionChoice, findSpell jsengine.SpellFinder) (*template.ApplyResult, error) {
 	var resolver template.SpellResolver
 	if findSpell != nil {
@@ -52,7 +51,7 @@ func (h *handler) applyTemplate(ctx context.Context, creature map[string]any, tm
 	var diff jsondiff.Patch
 	if goErr == nil && jsErr == nil {
 		// A JS result that can't be compared is a failed one.
-		diff, jsErr = diffCreature(goRes.Creature, jsRes)
+		diff, jsErr = diffResult(goRes, jsRes)
 	}
 	attrs := []any{
 		"engine_commit", jsengine.Commit,
@@ -69,19 +68,26 @@ func (h *handler) applyTemplate(ctx context.Context, creature map[string]any, tm
 	if jsErr != nil {
 		return nil, jsErr
 	}
-	return withJSCreature(goRes, jsRes, diff)
+	var res template.ApplyResult
+	if err := json.Unmarshal(jsRes, &res); err != nil {
+		return nil, fmt.Errorf("js engine result: %w", err)
+	}
+	return &res, nil
 }
 
-func diffCreature(goCreature map[string]any, jsCreature []byte) (jsondiff.Patch, error) {
-	goJSON, err := json.Marshal(goCreature)
+// diffResult compares the creature and the patch document.
+func diffResult(goRes *template.ApplyResult, jsRes []byte) (jsondiff.Patch, error) {
+	goJSON, err := json.Marshal(goRes)
 	if err != nil {
 		return nil, err
 	}
-	return jsondiff.CompareJSON(goJSON, jsCreature)
+	return jsondiff.CompareJSON(goJSON, jsRes)
 }
 
 func logComparison(ctx context.Context, goErr, jsErr error, diff jsondiff.Patch, attrs []any) {
-	if (goErr == nil) == (jsErr == nil) && len(diff) == 0 {
+	sameErr := (goErr == nil) == (jsErr == nil) &&
+		errors.Is(goErr, template.ErrBadSelection) == errors.Is(jsErr, jsengine.ErrBadSelection)
+	if sameErr && len(diff) == 0 {
 		slog.InfoContext(ctx, "template engines match", attrs...)
 		return
 	}
@@ -100,24 +106,6 @@ func runJSEngine(ctx context.Context, creature map[string]any, tmpl template.Tem
 		return nil, nil, err
 	}
 	return jsengine.Apply(ctx, creatureJSON, tmpl.Raw, selectionsJSON, findSpell)
-}
-
-// withJSCreature is goRes with the JS engine's creature, plus the patch group
-// that explains any difference.
-func withJSCreature(goRes *template.ApplyResult, creatureJSON []byte, diff jsondiff.Patch) (*template.ApplyResult, error) {
-	res := *goRes
-	res.Creature = nil
-	if err := json.Unmarshal(creatureJSON, &res.Creature); err != nil {
-		return nil, fmt.Errorf("js engine creature: %w", err)
-	}
-	if len(diff) > 0 {
-		g := template.PatchGroup{ChangeCategory: "engine_difference", Description: "Differs between the Go and JS template engines"}
-		for _, op := range diff {
-			g.Operations = append(g.Operations, template.Operation{Op: op.Type, Path: op.Path, Value: op.Value})
-		}
-		res.PatchDoc.AppliedPatches = append(res.PatchDoc.AppliedPatches, g)
-	}
-	return &res, nil
 }
 
 // engineDiff is one logged difference: the values at Path from each engine.
