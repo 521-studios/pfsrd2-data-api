@@ -10,7 +10,7 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/s3 v1.61.0
 	github.com/awslabs/aws-lambda-go-api-proxy v0.16.0
 	github.com/dop251/goja v0.0.0-20261220122146-9812e7653544
-	github.com/go-chi/chi/v5 v5.1.0
+	github.com/go-chi/chi/v5 v5.5.0
 	github.com/google/uuid v1.6.0
 	github.com/wI2L/jsondiff v0.7.0
 	gopkg.in/yaml.v3 v3.0.1
