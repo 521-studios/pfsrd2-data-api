@@ -665,7 +665,7 @@ paths:
   /templates/{monsterGameID}/apply/{templateGameID}:
     get:
       operationId: applyTemplateByID
-      summary: Apply a monster template to a creature by game IDs
+      summary: Apply a monster template or monster family to a creature by game IDs
       description: |
         Looks up both entries in the DB, fetches their JSON from S3, applies
         the template, and returns a multipart/mixed response with two parts:
@@ -687,7 +687,7 @@ paths:
         - name: templateGameID
           in: path
           required: true
-          description: "Game ID of the template (e.g. MonsterTemplates:22)"
+          description: "Game ID of the monster template or monster family (e.g. MonsterTemplates:22)"
           schema:
             type: string
         - name: monster_version
@@ -705,6 +705,8 @@ paths:
           $ref: "#/components/responses/TemplateApplyResult"
         "404":
           $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/Error"
 
   /templates/apply:
     post:
@@ -741,6 +743,8 @@ paths:
                     type: string
         "404":
           $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/Error"
 
   /creatures/{gameID}/resolved:
     get:
