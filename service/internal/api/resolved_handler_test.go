@@ -2,11 +2,13 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/521studios/pfsrd2-data-api/internal/db"
 	"github.com/521studios/pfsrd2-data-api/internal/template"
 )
 
@@ -95,6 +97,32 @@ func TestResolvedCreatureEscapedAndNotFound(t *testing.T) {
 		r.ServeHTTP(w, httptest.NewRequest("GET", url, nil))
 		if w.Code != http.StatusNotFound || !strings.Contains(w.Body.String(), want) {
 			t.Errorf("%s: want 404 naming %s, got %d %s", url, want, w.Code, w.Body.String())
+		}
+	}
+}
+
+// Book of the Dead's undead templates become Monster Core families on a
+// remastered creature (fjnw).
+func TestResolvedCreatureFamilyEquivalent(t *testing.T) {
+	setupTestDB(t)
+	creature, _ := json.Marshal(minimalCreature())
+	objects := map[string][]byte{"json/monsters/1.3/bestiary/adult_red_dragon.json": creature}
+	r := newTestRouterWithS3(&mockS3{objects: objects})
+	names := []string{"Ghoul", "Ghost", "Vampire"}
+	for i, name := range names {
+		legacy, remastered := "botd-"+name, "mc-"+name
+		key := "json/monster_families/1.0/monster_core/" + name + ".json"
+		insertEntry(t, legacy, "monster_templates", name, "unused", "legacy", `{}`)
+		insertEntry(t, remastered, "monster_families", name, key, "remastered", `{}`)
+		mustExec(t, db.Global(), `INSERT INTO equivalents VALUES(?, ?, 'remastered')`, legacy, remastered)
+		objects[key] = fmt.Appendf(nil, `{"name":%q,"monster_family":{"changes":[{"change_category":"level","text":"x",
+			"effects":[{"target":"$.creature_type.level","operation":"adjustment","value":%d}]}]}}`, name, i+1)
+	}
+	for i, name := range names {
+		code, resp := getResolved(t, r, "/api/pfsrd2/creatures/Monsters:100/resolved?template=botd-"+name)
+		if code != http.StatusOK || resp.Level != float64(6+i) || resp.DisplayName != name+" Test Creature" ||
+			len(resp.Templates) != 1 || resp.Templates[0].GameID != "mc-"+name {
+			t.Errorf("%s: %d %+v", name, code, resp)
 		}
 	}
 }
