@@ -757,7 +757,7 @@ paths:
             type: string
         - name: template
           in: query
-          description: Template game_id. Repeat to stack, in order (at most 8).
+          description: Monster template or monster family game_id. Repeat to stack, in order (at most 8).
           explode: true
           schema:
             type: array

@@ -1303,7 +1303,7 @@ func (h *handler) applyTemplateChain(r *http.Request, entry *db.Entry, creature 
 }
 
 // loadTemplate resolves a template id to the creature's edition and loads
-// its JSON, refusing ids that aren't monster templates.
+// its JSON, refusing ids that aren't monster templates or families.
 func (h *handler) loadTemplate(r *http.Request, tid string, edition *string) (*db.Entry, template.TemplateJSON, int, error) {
 	var tmpl template.TemplateJSON
 	tmplEntry, err := resolveTemplateEntry(r.Context(), db.Global(), tid, edition)
@@ -1314,7 +1314,9 @@ func (h *handler) loadTemplate(r *http.Request, tid string, edition *string) (*d
 	if tmplEntry == nil {
 		return nil, tmpl, http.StatusNotFound, fmt.Errorf("template not found: %s", tid)
 	}
-	if tmplEntry.Type != "monster_templates" {
+	// Families too: a Book of the Dead undead template's remastered equivalent
+	// is a Monster Core family.
+	if tmplEntry.Type != "monster_templates" && tmplEntry.Type != "monster_families" {
 		return nil, tmpl, http.StatusUnprocessableEntity, fmt.Errorf("not a template: %s", tid)
 	}
 	if status, err := h.fetchJSON(r, resolveS3Key(r, tmplEntry.GameID, tmplEntry.S3Key, "version"), &tmpl); err != nil {
