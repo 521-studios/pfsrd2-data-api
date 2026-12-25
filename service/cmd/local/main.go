@@ -33,6 +33,11 @@ func main() {
 	imageDomain := envOrDefault("IMAGE_DOMAIN", "images.pfsrd2.521studios.com")
 	port := envOrDefault("PORT", "8090")
 
+	jsTemplates, err := api.ParseTemplateEngine(os.Getenv("TEMPLATE_ENGINE"))
+	if err != nil {
+		log.Fatal(err)
+	}
+
 	awsCfg, err := config.LoadDefaultConfig(ctx)
 	if err != nil {
 		log.Fatalf("load aws config: %v", err)
@@ -55,9 +60,11 @@ func main() {
 	startup.StartDBWatcher(ctx, startupCfg)
 
 	router := api.NewRouter(api.Config{
-		S3Client:    s3Client,
-		ImageDomain: imageDomain,
-		LocalRoutes: true,
+		S3Client:         s3Client,
+		ImageDomain:      imageDomain,
+		LocalRoutes:      true,
+		JSTemplates:      jsTemplates,
+		CompareTemplates: true,
 	})
 
 	srv := &http.Server{Addr: ":" + port, Handler: router}

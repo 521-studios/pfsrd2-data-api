@@ -26,3 +26,14 @@ variable "watcher_interval" {
   type        = string
   default     = "5m"
 }
+
+variable "template_engine" {
+  description = "Engine that applies monster templates: go, or js (521-engine). Staging also runs the other one and logs differences"
+  type        = string
+  default     = "go"
+
+  validation {
+    condition     = contains(["go", "js"], var.template_engine)
+    error_message = "template_engine must be go or js."
+  }
+}

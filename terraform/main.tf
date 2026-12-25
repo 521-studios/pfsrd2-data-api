@@ -174,6 +174,7 @@ resource "aws_lambda_function" "api" {
       DEFECTS_TABLE    = aws_dynamodb_table.defects.name
       ENV              = var.env
       IMAGE_DOMAIN     = var.app_domain
+      TEMPLATE_ENGINE  = var.template_engine
       WATCHER_INTERVAL = var.watcher_interval
     }
   }
