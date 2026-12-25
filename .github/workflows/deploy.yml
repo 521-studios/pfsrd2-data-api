@@ -28,6 +28,9 @@ jobs:
     runs-on: ubuntu-latest
     if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.event.inputs.environment == 'staging')
     environment: staging
+    concurrency:
+      group: deploy-staging
+      cancel-in-progress: false
 
     env:
       TF_STATE_BUCKET: 521studios-infra-tfstate-242288027927
@@ -90,6 +93,9 @@ jobs:
     runs-on: ubuntu-latest
     if: github.event_name == 'workflow_dispatch' && github.event.inputs.environment == 'production'
     environment: production
+    concurrency:
+      group: deploy-production
+      cancel-in-progress: false
 
     env:
       TF_STATE_BUCKET: 521studios-infra-tfstate-242258465702
