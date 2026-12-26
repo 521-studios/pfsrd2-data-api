@@ -318,3 +318,65 @@ func TestAliasLookupIsLogged(t *testing.T) {
 		}
 	}
 }
+
+// A template apply takes an entry_id beside each game_id: the entry_id wins, and the
+// game_id serves when the entry_id names nothing or a retired entry. Both engines agree.
+func TestTemplateApplyTakesEntryIDs(t *testing.T) {
+	setupTestDB(t)
+	insertEntry(t, "gust", "spells", "Gust of Wind", "gust.json", "remastered", `{}`)
+	insertEntry(t, "breeze", "spells", "Breeze", "breeze.json", "remastered", `{}`)
+	insertEntry(t, "air", "monster_templates", "Air", "air.json", "remastered", `{}`)
+	insertEntry(t, "wind", "monster_templates", "Wind", "wind.json", "remastered", `{}`)
+	toEntryIDs(t)
+	mustExec(t, db.Global(), `INSERT INTO entry_aliases VALUES ('`+eid(998)+`', 'spells', '`+eid(998)+`', 'retired')`)
+	spell := func(name string) []byte {
+		return fmt.Appendf(nil, `{"name":%q,"aonid":1,"spell":{"rank":1,"traits":[{"name":"Air"}]}}`, name)
+	}
+	tmpl := func(name string) []byte {
+		return fmt.Appendf(nil, `{"name":%q,"monster_template":{"changes":[{"change_category":"spells","text":%[1]q,"effects":[
+			{"operation":"select","target":"$.offense.offensive_actions[*].spells.spell_list[*].spells",
+			 "selection":{"type":"select","action":"replace","constraint":"air"}}]}]}}`, name)
+	}
+	router := NewRouter(Config{JSTemplates: true, S3Client: &mockS3{objects: map[string][]byte{
+		"gust.json": spell("Gust of Wind"), "breeze.json": spell("Breeze"), "air.json": tmpl("Air"), "wind.json": tmpl("Wind"),
+	}}})
+	gust, breeze, air, wind := rowID(t, "gust"), rowID(t, "breeze"), rowID(t, "air"), rowID(t, "wind")
+
+	for _, tc := range []struct {
+		name, tmplIDs, spellIDs string
+		code                    int
+		want                    []string
+	}{
+		{"entry ids alone", `"template_entry_id":"` + air + `"`, `"replacement_entry_id":"` + gust + `"`, 200, []string{`"Air"`, `"gust of wind"`}},
+		{"the entry id wins", `"template_entry_id":"` + wind + `","template_game_id":"air"`,
+			`"replacement_entry_id":"` + breeze + `","replacement_game_id":"gust"`, 200, []string{`"Wind"`, `"breeze"`}},
+		{"unknown entry ids fall back", `"template_entry_id":"` + eid(999) + `","template_game_id":"air"`,
+			`"replacement_entry_id":"` + eid(999) + `","replacement_game_id":"gust"`, 200, []string{`"Air"`, `"gust of wind"`}},
+		{"retired entry ids fall back", `"template_entry_id":"` + eid(998) + `","template_game_id":"air"`,
+			`"replacement_entry_id":"` + eid(998) + `","replacement_game_id":"gust"`, 200, []string{`"Air"`, `"gust of wind"`}},
+		{"unknown template", `"template_entry_id":"` + eid(999) + `"`, `"replacement_game_id":"gust"`, 404, nil},
+		{"unknown spell", `"template_game_id":"air"`, `"replacement_entry_id":"` + eid(999) + `"`, 400, []string{"not found"}},
+		{"no spell id", `"template_game_id":"air"`, `"x":1`, 400, []string{"replacement_entry_id or replacement_game_id"}},
+		{"no template id", `"x":1`, `"replacement_game_id":"gust"`, 400, []string{"template_entry_id"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			logs := captureLogs(t)
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, httptest.NewRequest("POST", "/api/pfsrd2/templates/apply", strings.NewReader(
+				`{"creature":{"name":"Sylph","edition":"remastered","stat_block":{"offense":{"offensive_actions":[{"spells":{"spell_list":[
+					{"level":1,"spells":[{"name":"fear"}]}]}}]}}},`+tc.tmplIDs+`,
+				"selections":[{"id":"c0/e0","spell_swaps":[{"from":"fear",`+tc.spellIDs+`}]}]}`)))
+			if w.Code != tc.code {
+				t.Fatalf("code %d, want %d: %s", w.Code, tc.code, w.Body)
+			}
+			for _, s := range tc.want {
+				if !strings.Contains(w.Body.String(), s) {
+					t.Errorf("no %s in %s", s, w.Body)
+				}
+			}
+			if tc.code == 200 && !strings.Contains(logs.String(), "template engines match") || strings.Contains(logs.String(), "template engines differ") {
+				t.Errorf("the engines disagree: %s", logs)
+			}
+		})
+	}
+}

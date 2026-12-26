@@ -755,10 +755,10 @@ paths:
       summary: Apply a template to an inline creature
       description: |
         Accepts a creature JSON body and either an inline template or a
-        `template_game_id` to look up from S3. Returns a multipart/mixed
+        `template_entry_id` or `template_game_id` to look up from S3. Returns a multipart/mixed
         response with the patch document and modified creature as separate parts.
 
-        When using `template_game_id`, edition auto-resolution applies: if the
+        When the template is looked up, edition auto-resolution applies: if the
         creature's `edition` field differs from the template's edition, the API
         looks up the same-edition alternate automatically.
 
@@ -1321,6 +1321,12 @@ components:
         creature:
           description: Full creature JSON (must include stat_block)
           type: object
+        template_entry_id:
+          description: |
+            Entry ID to look up template from S3. Read before `template_game_id`,
+            which is used if no live entry has this id.
+          type: string
+          format: uuid
         template_game_id:
           description: "Game ID to look up template from S3 (e.g. MonsterTemplates:22)"
           type: string
@@ -1328,7 +1334,7 @@ components:
           description: Schema version for the template (defaults to current)
           type: string
         template:
-          description: Inline template JSON (used instead of template_game_id)
+          description: Inline template JSON (used instead of template_entry_id or template_game_id)
           $ref: "#/components/schemas/MonsterTemplate"
         selections:
           description: |
@@ -1371,11 +1377,20 @@ components:
           type: array
           items:
             type: object
-            required: [from, replacement_game_id]
+            required: [from]
+            anyOf:
+              - required: [replacement_entry_id]
+              - required: [replacement_game_id]
             properties:
               from:
                 description: Name of the creature's spell to replace
                 type: string
+              replacement_entry_id:
+                description: |
+                  Entry ID of the new spell. Read before `replacement_game_id`, which
+                  is used if no live entry has this id.
+                type: string
+                format: uuid
               replacement_game_id:
                 description: Game ID of the new spell
                 type: string

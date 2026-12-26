@@ -1,25 +1,45 @@
 package template
 
 import (
+	"cmp"
 	"fmt"
 	"regexp"
 	"strings"
 )
 
-// SpellResolver fetches a full entry document by game_id; nil, nil means there
+// SpellResolver fetches a full entry document by entry_id or game_id; nil, nil means there
 // is none, a caller mistake (400). An error is infrastructure (DB/S3/parse) and
 // surfaces as an internal error, never a client-blaming bad selection. The API layer
 // injects a DB+S3-backed implementation; tests inject fixtures. Spell swaps
 // require it — without a resolver they are rejected as bad selections.
-type SpellResolver func(gameID string) (map[string]any, error)
+type SpellResolver func(id string) (map[string]any, error)
 
 // SpellSwap is the client's answer to a replace-action spell selection:
-// which creature spell to remove and which spell (by game_id) replaces it.
+// which creature spell to remove and which spell replaces it. Either id
+// is enough; the entry id is read first, then the game id.
 // All validation and effect construction happens here — the client never
 // builds paths, effects, or link objects.
 type SpellSwap struct {
-	From              string `json:"from"`
-	ReplacementGameID string `json:"replacement_game_id"`
+	From               string `json:"from"`
+	ReplacementEntryID string `json:"replacement_entry_id,omitempty"`
+	ReplacementGameID  string `json:"replacement_game_id,omitempty"`
+}
+
+func (sw SpellSwap) id() string { return cmp.Or(sw.ReplacementEntryID, sw.ReplacementGameID) }
+
+// replacement fetches the new spell's document.
+func (sw SpellSwap) replacement(resolve SpellResolver) (map[string]any, error) {
+	doc, err := resolve(sw.id())
+	if doc == nil && err == nil && sw.ReplacementEntryID != "" && sw.ReplacementGameID != "" {
+		doc, err = resolve(sw.ReplacementGameID)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("resolve replacement spell %q: %w", sw.id(), err)
+	}
+	if doc == nil {
+		return nil, fmt.Errorf("%w: replacement spell %q not found", ErrBadSelection, sw.id())
+	}
+	return doc, nil
 }
 
 // spellSwapEffects validates a choice's swaps against the selection's
@@ -40,8 +60,8 @@ func spellSwapEffects(statBlock map[string]any, ref selectRef, swaps []SpellSwap
 
 	var effects []Effect
 	for _, sw := range swaps {
-		if sw.From == "" || sw.ReplacementGameID == "" {
-			return nil, fmt.Errorf("%w: spell swap requires from and replacement_game_id", ErrBadSelection)
+		if sw.From == "" || sw.id() == "" {
+			return nil, fmt.Errorf("%w: spell swap requires from and replacement_entry_id or replacement_game_id", ErrBadSelection)
 		}
 		slots := findSpellSlots(statBlock, sw.From)
 		if len(slots) == 0 {
@@ -58,17 +78,14 @@ func spellSwapEffects(statBlock map[string]any, ref selectRef, swaps []SpellSwap
 		}
 		slotRank, slotIsCantrip := slots[0].rank, slots[0].isCantrip
 
-		doc, err := resolve(sw.ReplacementGameID)
+		doc, err := sw.replacement(resolve)
 		if err != nil {
-			return nil, fmt.Errorf("resolve replacement spell %q: %w", sw.ReplacementGameID, err)
-		}
-		if doc == nil {
-			return nil, fmt.Errorf("%w: replacement spell %q not found", ErrBadSelection, sw.ReplacementGameID)
+			return nil, err
 		}
 		name, _ := doc["name"].(string)
 		spell, _ := doc["spell"].(map[string]any)
 		if name == "" || spell == nil {
-			return nil, fmt.Errorf("%w: entry %q is not a spell", ErrBadSelection, sw.ReplacementGameID)
+			return nil, fmt.Errorf("%w: entry %q is not a spell", ErrBadSelection, sw.id())
 		}
 		traits := spellTraitNames(spell["traits"])
 		if !containsFold(traits, constraint) {
