@@ -72,6 +72,26 @@ func readJSON(t *testing.T, path string, v any) []byte {
 	return b
 }
 
+// An ability that isn't an object has no name or category: both engines put it
+// where an uncategorised one goes, a sense's name included.
+func TestBareStringAbility(t *testing.T) {
+	const creature = `{"stat_block":{"defense":{},"senses":{}}}`
+	for _, tmpl := range []string{
+		`{"monster_template":{"abilities":["Darkvision"]}}`,
+		`{"monster_template":{"changes":[{"change_category":"abilities","abilities":["Darkvision"],"effects":[
+			{"operation":"add_items","target":"$.defense.automatic_abilities","source":"$.abilities"}]}]}}`,
+	} {
+		got, _, err := applyBoth(t, creature, tmpl)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := json.Marshal(got["stat_block"])
+		if want := `{"defense":{"automatic_abilities":["Darkvision"]},"senses":{}}`; err != nil || string(b) != want {
+			t.Errorf("stat_block = %s, %v, want %s", b, err, want)
+		}
+	}
+}
+
 func TestEngineErrorIsReturned(t *testing.T) {
 	_, _, err := Apply(t.Context(), []byte(`{}`), []byte(`{}`), []byte(`null`), nil)
 	if err == nil || !strings.Contains(err.Error(), "creature has no stat_block") {

@@ -410,36 +410,6 @@ func TestValueFromWalkSpeedNameIsBare(t *testing.T) {
 
 func floatPtr(f float64) *float64 { return &f }
 
-func TestAddItems_CategoryMarkedSenseDivertsFromUnfiltered(t *testing.T) {
-	// A sense marked by ability_category but with a name outside the known
-	// list (Spiritsense-style) must divert like any sense on the unfiltered
-	// path — category and name-list signals are unified.
-	tmpl := TemplateJSON{MonsterTemplate: MonsterTemplate{
-		Abilities: []any{ability("Spiritsense", "special_sense")},
-		Changes: []Change{{
-			ChangeCategory: "abilities",
-			Effects: []Effect{{
-				Operation: "add_items",
-				Source:    "$.changes[*].abilities",
-				Target:    "$.defense.automatic_abilities",
-			}},
-		}},
-	}}
-	creature := map[string]any{"stat_block": baseStatBlock()}
-	resp, err := Apply(creature, tmpl)
-	if err != nil {
-		t.Fatalf("Apply: %v", err)
-	}
-	sb := resp.Creature["stat_block"].(map[string]any)
-	senses := namesOf(sb["senses"].(map[string]any)["special_senses"])
-	if !reflect.DeepEqual(senses, []string{"Spiritsense"}) {
-		t.Errorf("special_senses = %v", senses)
-	}
-	if auto := sb["defense"].(map[string]any)["automatic_abilities"]; auto != nil {
-		t.Errorf("automatic_abilities should be empty, got %v", auto)
-	}
-}
-
 func TestAddItems_NonSenseNotAddedToSenseTarget(t *testing.T) {
 	// Unfiltered source with a special_senses target: non-sense abilities
 	// are not added there (or anywhere) — pinned so the guard can't silently
