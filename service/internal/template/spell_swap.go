@@ -43,8 +43,11 @@ func (sw SpellSwap) replacement(resolve SpellResolver) (map[string]any, error) {
 }
 
 // spellSwapEffects validates a choice's swaps against the selection's
-// constraint and the creature's spell lists, and builds one replace effect
-// per swap. Every failure is an ErrBadSelection — these are caller inputs.
+// constraint and the creature's spell lists, and builds the replace effects.
+// Every failure is an ErrBadSelection — these are caller inputs.
+//
+// Effects apply one at a time by name, so with several swaps each spell first
+// becomes a placeholder: otherwise A→B then B→C gives C twice (dlgs).
 func spellSwapEffects(statBlock map[string]any, ref selectRef, swaps []SpellSwap, resolve SpellResolver) ([]Effect, error) {
 	action, _ := ref.eff.Selection["action"].(string)
 	if action != "replace" {
@@ -58,25 +61,22 @@ func spellSwapEffects(statBlock map[string]any, ref selectRef, swaps []SpellSwap
 		return nil, fmt.Errorf("%w: spell swaps are not supported here (no spell resolver)", ErrBadSelection)
 	}
 
-	var effects []Effect
-	for _, sw := range swaps {
+	var placeholders, effects []Effect
+	swapped := map[string]bool{}
+	for i, sw := range swaps {
 		if sw.From == "" || sw.id() == "" {
 			return nil, fmt.Errorf("%w: spell swap requires from and replacement_entry_id or replacement_game_id", ErrBadSelection)
 		}
-		slots := findSpellSlots(statBlock, sw.From)
-		if len(slots) == 0 {
-			return nil, fmt.Errorf("%w: creature has no spell %q", ErrBadSelection, sw.From)
+		from := strings.ToLower(sw.From)
+		if swapped[from] {
+			return nil, fmt.Errorf("%w: %q is swapped twice", ErrBadSelection, sw.From)
 		}
-		// The replace targets every list containing the name, so all
-		// occurrences must agree on rank and cantrip-ness — a name at
-		// two different ranks cannot satisfy same-rank for both.
-		for _, sl := range slots[1:] {
-			if sl.rank != slots[0].rank || sl.isCantrip != slots[0].isCantrip {
-				return nil, fmt.Errorf("%w: %q appears at multiple ranks on this creature; swap is ambiguous",
-					ErrBadSelection, sw.From)
-			}
+		swapped[from] = true
+		slot, err := swapSlot(statBlock, sw.From)
+		if err != nil {
+			return nil, err
 		}
-		slotRank, slotIsCantrip := slots[0].rank, slots[0].isCantrip
+		slotRank, slotIsCantrip := slot.rank, slot.isCantrip
 
 		doc, err := sw.replacement(resolve)
 		if err != nil {
@@ -116,18 +116,43 @@ func spellSwapEffects(statBlock map[string]any, ref selectRef, swaps []SpellSwap
 		// The slot's usage markers (at will, ×N) describe the slot, not
 		// the spell — the replacement keeps them.
 		for _, k := range []string{"count", "count_text"} {
-			if v, ok := slots[0].entry[k]; ok {
+			if v, ok := slot.entry[k]; ok {
 				value[k] = v
 			}
 		}
-		effects = append(effects, Effect{
-			Operation: "replace",
-			Target: fmt.Sprintf("%s[?(@.name=='%s')]",
-				ref.eff.Target, escapeFilterName(strings.ToLower(sw.From))),
-			Value: value,
-		})
+		if len(swaps) > 1 {
+			placeholder := fmt.Sprintf("\x00swap%d", i)
+			placeholders = append(placeholders, replaceSpell(ref, from, map[string]any{"name": placeholder}))
+			from = placeholder
+		}
+		effects = append(effects, replaceSpell(ref, from, value))
 	}
-	return effects, nil
+	return append(placeholders, effects...), nil
+}
+
+// swapSlot is the slot a swap replaces. The replace targets every list
+// containing the name, so all occurrences must agree on rank and cantrip-ness:
+// a name at two different ranks cannot satisfy same-rank for both.
+func swapSlot(statBlock map[string]any, from string) (spellSlot, error) {
+	slots := findSpellSlots(statBlock, from)
+	if len(slots) == 0 {
+		return spellSlot{}, fmt.Errorf("%w: creature has no spell %q", ErrBadSelection, from)
+	}
+	for _, sl := range slots[1:] {
+		if sl.rank != slots[0].rank || sl.isCantrip != slots[0].isCantrip {
+			return spellSlot{}, fmt.Errorf("%w: %q appears at multiple ranks on this creature; swap is ambiguous",
+				ErrBadSelection, from)
+		}
+	}
+	return slots[0], nil
+}
+
+func replaceSpell(ref selectRef, name string, value map[string]any) Effect {
+	return Effect{
+		Operation: "replace",
+		Target:    fmt.Sprintf("%s[?(@.name=='%s')]", ref.eff.Target, escapeFilterName(name)),
+		Value:     value,
+	}
 }
 
 // spellSlot is one occurrence of a spell name in the creature's lists.
