@@ -613,6 +613,8 @@ func applyOperation(statBlock map[string]any, rv ResolvedValue, eff Effect, text
 		return applyRemoveAllExcept(rv, eff)
 	case "size_increment":
 		return applySizeIncrement(statBlock, rv, eff)
+	case "set_moral_axis":
+		return applySetMoralAxis(statBlock, rv, eff)
 	case "raise_to":
 		return applyRaiseTo(statBlock, rv, eff, texts)
 	case "set_tradition_skill":
