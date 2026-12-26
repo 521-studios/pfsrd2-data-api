@@ -261,6 +261,21 @@ func TestApplyMaterialAndSpell(t *testing.T) {
 		t.Fatalf("over-rank spell %d, want 409", w.Code)
 	}
 
+	// rank holds the spell above its own rank (rfvm).
+	for q, want := range map[string]int{
+		"7": http.StatusOK, "": http.StatusOK, "4": http.StatusConflict, "10": http.StatusConflict,
+		"0": http.StatusBadRequest, "-1": http.StatusBadRequest, "x": http.StatusBadRequest,
+	} {
+		w = httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest("GET", "/api/pfsrd2/entries/wand/apply/fireball?rank="+q, nil))
+		if w.Code != want {
+			t.Errorf("rank=%q: %d, want %d: %s", q, w.Code, want, w.Body)
+		}
+		if q == "7" && !strings.Contains(w.Body.String(), `"rank":7`) {
+			t.Errorf("rank=7 not written: %s", w.Body)
+		}
+	}
+
 	// A cantrip (rank 0, Cantrip trait) exercises spellRankAndCantrip's derivation
 	// loop and the wand's cantrip exclusion → 409.
 	insertSpell(t, "light", "Light", `0`, `{"traits":["Cantrip","Concentrate"]}`)

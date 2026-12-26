@@ -556,6 +556,15 @@ paths:
         schema:
           type: string
           enum: [add, replace]
+      - name: rank
+        in: query
+        description: |
+          Spells only. The rank to hold the spell at, for a scroll or wand of a
+          higher rank than the spell. Omitted means the spell's own rank. Below
+          that, above the holder's highest, or given for a cantrip is 409.
+        schema:
+          type: integer
+          minimum: 1
       - $ref: "#/components/parameters/AliasType"
     get:
       operationId: applyToItem
