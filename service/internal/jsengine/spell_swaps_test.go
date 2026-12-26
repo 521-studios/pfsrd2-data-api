@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -13,30 +15,36 @@ import (
 )
 
 // Swaps in one answer all replace the creature's own spells, whatever another swap puts in (dlgs). Each swap is
-// "from>to"; the creature has gust, breeze (at will) and squall at 1st rank.
+// "from>to"; the creature has gust, breeze (at will) and squall at 1st rank, unless the case has its own spells.
+// Each slot keeps its own count (wsn5), however the creature spells the name (pwzz).
 func TestSpellSwapsReplaceTheOriginals(t *testing.T) {
 	const (
-		creature = `{"stat_block":{"offense":{"offensive_actions":[{"spells":{"spell_list":[{"level":1,"spells":[
-			{"name":"gust"},{"name":"breeze","count_text":"at will"},{"name":"squall"}]}]}}]}}}`
-		tmpl = `{"monster_template":{"changes":[{"change_category":"spells","text":"swap","effects":[{"operation":"select",
+		creature = `{"stat_block":{"offense":{"offensive_actions":[{"spells":{"spell_list":[{"level":1,"spells":[%s]}]}}]}}}`
+		usual    = `{"name":"gust"},{"name":"breeze","count_text":"at will"},{"name":"squall"}`
+		repeated = `{"name":"Gust","count":2},{"name":"breeze"},{"name":"gust","count":3},{"name":"gust","count_text":"at will"},{"name":"gust"}`
+		tmpl     = `{"monster_template":{"changes":[{"change_category":"spells","text":"swap","effects":[{"operation":"select",
 			"target":"$.offense.offensive_actions[*].spells.spell_list[*].spells",
 			"selection":{"action":"replace","constraint":"air"}}]}]}}`
 	)
 	find := func(id string) (map[string]any, error) {
 		return map[string]any{"name": id, "aonid": 1.0, "spell": map[string]any{"rank": 1.0, "traits": []any{map[string]any{"name": "Air"}}}}, nil
 	}
-	for _, tc := range []struct{ swaps, want, err string }{
-		{"gust>zephyr", "zephyr breeze* squall", ""},
-		{"gust>breeze", "breeze breeze* squall", ""},
-		{"gust>breeze breeze>squall", "breeze squall* squall", ""},
-		{"breeze>squall gust>breeze", "breeze squall* squall", ""},
-		{"gust>breeze breeze>gust", "breeze gust* squall", ""},
-		{"gust>breeze breeze>squall squall>gust", "breeze squall* gust", ""},
-		{"gust>gust breeze>zephyr", "gust zephyr* squall", ""},
-		{"gust>zephyr Gust>squall", "", `"Gust" is swapped twice`},
-		{"gust>zephyr >squall", "", "requires from"},
+	for _, tc := range []struct{ swaps, want, err, spells string }{
+		{"gust>zephyr", "zephyr breeze* squall", "", usual},
+		{"gust>breeze", "breeze breeze* squall", "", usual},
+		{"gust>breeze breeze>squall", "breeze squall* squall", "", usual},
+		{"breeze>squall gust>breeze", "breeze squall* squall", "", usual},
+		{"gust>breeze breeze>gust", "breeze gust* squall", "", usual},
+		{"gust>breeze breeze>squall squall>gust", "breeze squall* gust", "", usual},
+		{"gust>gust breeze>zephyr", "gust zephyr* squall", "", usual},
+		{"gust>zephyr Gust>squall", "", `"Gust" is swapped twice`, usual},
+		{"gust>zephyr >squall", "", "requires from", usual},
+		{"gust>zephyr", "zephyr2 breeze zephyr3 zephyr* zephyr", "", repeated},
+		{"GUST>breeze breeze>squall", "breeze2 squall breeze3 breeze* breeze", "", repeated},
+		{"breeze>gust gust>breeze", "breeze2 gust breeze3 breeze* breeze", "", repeated},
 	} {
-		t.Run(tc.swaps, func(t *testing.T) {
+		t.Run(tc.swaps+" "+tc.want, func(t *testing.T) {
+			creature := fmt.Sprintf(creature, tc.spells)
 			var swaps []template.SpellSwap
 			for _, s := range strings.Fields(tc.swaps) {
 				from, to, _ := strings.Cut(s, ">")
@@ -80,7 +88,7 @@ func TestSpellSwapsReplaceTheOriginals(t *testing.T) {
 	}
 }
 
-// spellNames lists the first spell list's names, a * on each cast at will.
+// spellNames lists the first spell list's names, each with its count, or a * if cast at will.
 func spellNames(t *testing.T, creature map[string]any) string {
 	t.Helper()
 	b, err := json.Marshal(creature)
@@ -94,8 +102,9 @@ func spellNames(t *testing.T, creature map[string]any) string {
 					Spells struct {
 						List []struct {
 							Spells []struct {
-								Name  string `json:"name"`
-								Count string `json:"count_text"`
+								Name      string `json:"name"`
+								Count     int    `json:"count"`
+								CountText string `json:"count_text"`
 							} `json:"spells"`
 						} `json:"spell_list"`
 					} `json:"spells"`
@@ -108,8 +117,11 @@ func spellNames(t *testing.T, creature map[string]any) string {
 	}
 	var names []string
 	for _, s := range doc.StatBlock.Offense.Actions[0].Spells.List[0].Spells {
-		if s.Count == "at will" {
+		if s.CountText == "at will" {
 			s.Name += "*"
+		}
+		if s.Count > 0 {
+			s.Name += strconv.Itoa(s.Count)
 		}
 		names = append(names, s.Name)
 	}

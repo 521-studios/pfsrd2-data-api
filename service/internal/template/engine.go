@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"math"
 	"reflect"
 	"regexp"
@@ -1409,11 +1410,28 @@ func applyReplace(statBlock map[string]any, rv ResolvedValue, eff Effect, texts 
 	// "Change Speed to 20 feet if higher" showed a highlighted "25 feet").
 	oldVal, oldOK := toFloat64(rv.Get())
 	newVal, newOK := toFloat64(eff.Value)
-	rv.Set(eff.Value)
+	rv.Set(keepKeys(rv.Get(), eff))
 	if oldOK && newOK {
 		texts.add(statBlock, eff.Target, rv, oldVal, newVal)
 	}
 	return nil
+}
+
+// keepKeys is the effect's value with its Keep keys taken from the object it
+// replaces: a copy, since one effect can replace several objects (wsn5).
+func keepKeys(old any, eff Effect) any {
+	from, _ := old.(map[string]any)
+	value, _ := eff.Value.(map[string]any)
+	if len(eff.Keep) == 0 || from == nil || value == nil {
+		return eff.Value
+	}
+	value = maps.Clone(value)
+	for _, k := range eff.Keep {
+		if v, ok := from[k]; ok {
+			value[k] = v
+		}
+	}
+	return value
 }
 
 // applyRemoveItem removes an item from an array by name.
