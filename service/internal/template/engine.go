@@ -86,37 +86,7 @@ func ApplyWithSelectionsResolver(creature map[string]any, tmpl TemplateJSON, cho
 		}
 	}
 
-	// Collect select operations as selections for the client, keyed by a
-	// stable id the selections payload answers with. One is offered only if its
-	// conditional holds on the creature as the changes left it (4dqj: Air's
-	// sub-8th fly Speed at 9th). One not offered takes no default, but stays in
-	// byID so a saved answer to it still applies.
-	var selections []any
-	byID := map[string]selectRef{}
-	for ci, change := range tmpl.Rules().Changes {
-		for ei, eff := range change.Effects {
-			if eff.Operation == "select" && eff.Selection != nil {
-				id := fmt.Sprintf("c%d/e%d", ci, ei)
-				byID[id] = selectRef{change: change, eff: eff}
-				if !evaluateConditional(statBlock, eff.Conditional, -1) {
-					continue
-				}
-				sel := map[string]any{
-					"id":              id,
-					"change_category": change.ChangeCategory,
-					"target":          eff.Target,
-					"selection":       eff.Selection,
-				}
-				if eff.Conditional != "" {
-					sel["conditional"] = eff.Conditional
-				}
-				selections = append(selections, sel)
-			}
-		}
-	}
-	if selections == nil {
-		selections = []any{}
-	}
+	selections, byID := offeredSelections(tmpl.Rules().Changes, statBlock)
 
 	// NOTE: ids derive from change/effect indices — stable for a given
 	// template document. Clients storing selections long-term (deep links)
@@ -138,6 +108,43 @@ func ApplyWithSelectionsResolver(creature map[string]any, tmpl TemplateJSON, cho
 		},
 		Creature: working,
 	}, nil
+}
+
+// offeredSelections collects the select operations as selections for the
+// client, keyed by a stable id the selections payload answers with. One is
+// offered only if its conditional holds on the creature as the changes left it
+// (4dqj: Air's sub-8th fly Speed at 9th). One not offered takes no default,
+// but stays in byID so a saved answer to it still applies.
+func offeredSelections(changes []Change, statBlock map[string]any) (selections []any, byID map[string]selectRef) {
+	selections = []any{}
+	byID = map[string]selectRef{}
+	for ci, change := range changes {
+		for ei, eff := range change.Effects {
+			if eff.Operation != "select" || eff.Selection == nil {
+				continue
+			}
+			id := fmt.Sprintf("c%d/e%d", ci, ei)
+			byID[id] = selectRef{change: change, eff: eff}
+			if evaluateConditional(statBlock, eff.Conditional, -1) {
+				selections = append(selections, selectionDoc(id, change, eff))
+			}
+		}
+	}
+	return selections, byID
+}
+
+// selectionDoc is one selection as the patch document lists it.
+func selectionDoc(id string, change Change, eff Effect) map[string]any {
+	sel := map[string]any{
+		"id":              id,
+		"change_category": change.ChangeCategory,
+		"target":          eff.Target,
+		"selection":       eff.Selection,
+	}
+	if eff.Conditional != "" {
+		sel["conditional"] = eff.Conditional
+	}
+	return sel
 }
 
 // effectiveChanges returns the changes to apply and the ability pool they
