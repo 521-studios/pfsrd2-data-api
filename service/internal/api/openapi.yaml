@@ -1341,7 +1341,8 @@ components:
             Answers to the template's choices, at most one per choice. Apply once
             without them to get the choices (`selections` in the patch document),
             then apply again to the same creature with the answers. An unanswered
-            choice takes its option marked `default: true`, or is left out.
+            choice takes its option marked `default: true`, or is left out. A choice
+            the creature isn't offered takes no default, but an answer to it still applies.
           type: array
           items:
             $ref: "#/components/schemas/SelectionAnswer"
@@ -1551,7 +1552,10 @@ components:
           items:
             $ref: "#/components/schemas/PatchGroup"
         selections:
-          description: Every choice the template offers, answered or not (empty when it has none)
+          description: |
+            Every choice the template offers this creature, answered or not (empty when
+            there are none). A choice whose `conditional` is false once the template's
+            changes are applied isn't listed.
           type: array
           items:
             $ref: "#/components/schemas/TemplateSelection"
@@ -1577,8 +1581,8 @@ components:
           type: string
         conditional:
           description: |
-            Condition the creature must meet, as a JSONPath comparison. The API doesn't
-            check it before applying an answer.
+            Condition the creature met to be offered this choice, as a JSONPath
+            comparison. The API doesn't check it before applying an answer.
           type: string
         selection:
           description: |
