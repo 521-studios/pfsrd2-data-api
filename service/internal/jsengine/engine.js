@@ -1,4 +1,4 @@
-// 521-engine commit 02a6948603dc3bb7e1dd1d099337e2c12bb59b09
+// 521-engine commit 0da82a97430a29b724418eded1c057198896e9d1
 // 521-engine for goja: go run . bundle <root> in 521-engine/goja wrote this; don't edit it by hand.
 'use strict';
 const { DAG } = (() => {
@@ -139,11 +139,16 @@ class DAG {
     return this.#nodes.has(name);
   }
 
-  addModifier({ source, target, op = 'add', value, from, compute, module, bonus_type, where }) {
+  // against: a label (string) for the situation it applies in ('ranged attacks', 'the flanker'). Such a modifier never
+  // counts in resolve(); explain() lists the node's value in each situation (situational effects, sfc6.3).
+  addModifier({ source, target, op = 'add', value, from, compute, module, bonus_type, where, against }) {
     if (typeof source !== 'string') throw new Error(`modifier source must be a string, got ${source}`);
     if (typeof target !== 'string' || target === '') throw new Error(`modifier ${source} target must be a non-empty string, got ${target}`);
     if (!['add', 'set', 'append'].includes(op)) throw new Error(`modifier ${source} on ${target}: op ${op} is not supported`);
-    if (op === 'append') return this.#addAppend({ source, target, value, from, compute, bonus_type, where });
+    if (op === 'append') return this.#addAppend({ source, target, value, from, compute, bonus_type, where, against });
+    if (against !== undefined && (typeof against !== 'string' || against.trim() === '' || op !== 'add')) {
+      throw new Error(`modifier ${source} on ${target}: against must be a non-empty string, on an add`);
+    }
     const kinds = [Number.isFinite(value), typeof from === 'string', typeof compute === 'function'];
     const given = [value, from, compute].filter((v) => v !== undefined).length;
     if (given !== 1 || !kinds.some(Boolean)) {
@@ -152,14 +157,14 @@ class DAG {
     if (where !== undefined && !(isObject(where) && Object.values(where).every((v) => ['string', 'number', 'boolean'].includes(typeof v)))) {
       throw new Error(`modifier ${source} on ${target}: where must be an object of strings, numbers or booleans`);
     }
-    this.#modifiers.push({ source, target, op, value, from, compute, module, bonus_type, where: copy(where) });
+    this.#modifiers.push({ source, target, op, value, from, compute, module, bonus_type, where: copy(where), against });
   }
 
-  #addAppend({ source, target, value, from, compute, bonus_type, where }) {
+  #addAppend({ source, target, value, from, compute, bonus_type, where, against }) {
     const ok = isObject(value) && !value.passthrough && typeof value.type === 'string'
       && Number.isFinite(value.count) && Number.isFinite(value.die) && (value.flat === undefined || Number.isFinite(value.flat));
     if (!ok) throw new Error(`modifier ${source} on ${target}: append needs a value { count, die, flat?, type, ...data }`);
-    if ([from, compute, bonus_type, where].some((v) => v !== undefined)) throw new Error(`modifier ${source} on ${target}: append takes only a value`);
+    if ([from, compute, bonus_type, where, against].some((v) => v !== undefined)) throw new Error(`modifier ${source} on ${target}: append takes only a value`);
     if (source === '' || source.includes('.')) throw new Error(`modifier ${source} on ${target}: an append's source names its numbers, so it must be one name segment, without dots`);
     this.#appends.push({ source, target, value: copy(value) });
     try {
@@ -254,7 +259,7 @@ class DAG {
     for (const e of obj.effects ?? []) {
       if (!['add', 'set', 'append'].includes(e.op ?? 'add')) throw new Error(`${obj.id}: op ${e.op} is not supported yet`);
       if (e.condition !== undefined) throw new Error(`${obj.id}: conditions are not supported yet`);
-      const m = { source: obj.id, target: e.target, op: e.op, value: e.value, from: e.from, bonus_type: e.bonus_type, where: e.where };
+      const m = { source: obj.id, target: e.target, op: e.op, value: e.value, from: e.from, bonus_type: e.bonus_type, where: e.where, against: e.against };
       if (e.compute !== undefined) {
         if (!registry) throw new Error(`${obj.id}: compute needs a registry`);
         Object.assign(m, { compute: registry.module(e.compute), module: e.compute });
@@ -285,12 +290,13 @@ class DAG {
     const node = this.#nodes.get(name);
     if (!node) throw new Error(`unknown node: ${name}`);
 
-    let lastSet;
-    const modifiers = this.#modifiers
+    const added = new Map(); // entry -> its place in the order the modifiers were added: the last set added wins
+    const all = this.#modifiers
       .filter((m) => matches(m.target, name) && Object.entries(m.where ?? {}).every(([k, v]) => node.data?.[k] === v))
-      .map((m) => {
+      .map((m, i) => {
         const entry = { source: m.source, bonus_type: m.bonus_type ?? 'untyped' };
-        if (m.op === 'set') lastSet = Object.assign(entry, { op: 'set' });
+        added.set(entry, i);
+        if (m.op === 'set') entry.op = 'set';
         const read = (n) => this.#explain(n, memo, [...path, name]).resolved;
         if (m.from !== undefined) Object.assign(entry, { value: read(m.from), from: m.from });
         else if (m.compute === undefined) entry.value = m.value;
@@ -302,10 +308,29 @@ class DAG {
         }
         if (m.target !== name) entry.target = m.target;
         if (m.where !== undefined) entry.where = copy(m.where);
-        return Object.assign(entry, { kept: true });
+        if (m.against !== undefined) entry.against = m.against;
+        return entry;
       })
       // Canonical order: explain() output, stacking ties and fractional sums don't depend on insertion order.
-      .sort((a, b) => cmp(a.source, b.source) || cmp(a.op ?? '', b.op ?? '') || cmp(a.from ?? '', b.from ?? '') || cmp(a.module ?? '', b.module ?? '') || cmp(a.bonus_type, b.bonus_type) || a.value - b.value || cmp(a.target ?? '', b.target ?? '') || cmp(JSON.stringify(a.where ?? {}), JSON.stringify(b.where ?? {})));
+      .sort((a, b) => cmp(a.source, b.source) || cmp(a.op ?? '', b.op ?? '') || cmp(a.from ?? '', b.from ?? '') || cmp(a.module ?? '', b.module ?? '') || cmp(a.bonus_type, b.bonus_type) || a.value - b.value || cmp(a.target ?? '', b.target ?? '') || cmp(JSON.stringify(a.where ?? {}), JSON.stringify(b.where ?? {})) || cmp(a.against ?? '', b.against ?? ''));
+    const { modifiers, resolved } = this.#total(node, all.filter((m) => m.against === undefined), added);
+    const result = { node: name, base: node.base, modifiers, resolved };
+    if (node.pointer !== undefined) result.pointer = node.pointer;
+    if (node.data !== undefined) result.data = copy(node.data);
+    // Each situation: the node's own modifiers and that situation's, stacked together, so a situational status bonus
+    // and a status bonus that always applies count once.
+    const labels = [...new Set(all.map((m) => m.against).filter((a) => a !== undefined))].sort();
+    if (labels.length) result.situational = labels.map((against) => ({ against, ...this.#total(node, all.filter((m) => m.against === undefined || m.against === against), added) }));
+    memo.set(name, result);
+    return result;
+  }
+
+  // The node's value from these modifier lines: the last set, stacking, then data.min's floor. Marks each line kept or
+  // not, on a copy.
+  #total(node, lines, added) {
+    const modifiers = lines.map((m) => ({ ...copy(m), kept: true }));
+    const sets = lines.filter((m) => m.op === 'set');
+    const lastSet = sets.length ? modifiers[lines.indexOf(sets.reduce((a, b) => (added.get(b) > added.get(a) ? b : a)))] : undefined;
     for (const m of modifiers) {
       if (m.op === 'set' && m !== lastSet) Object.assign(m, { kept: false, reason: `set: ${lastSet.source} was set later` });
     }
@@ -323,11 +348,7 @@ class DAG {
         resolved = floor;
       }
     }
-    const result = { node: name, base: node.base, modifiers, resolved };
-    if (node.pointer !== undefined) result.pointer = node.pointer;
-    if (node.data !== undefined) result.data = copy(node.data);
-    memo.set(name, result);
-    return result;
+    return { modifiers, resolved };
   }
 
   // Marks suppressed modifiers kept:false with a reason. Unknown types sum.
@@ -1426,6 +1447,14 @@ function traitSlot(traits, item) {
   return at < 0 ? traits.length : at;
 }
 
+// Languages in book order, alphabetical: 2,489 of the 2,490 published creatures and NPCs with two or more print them
+// so, Common in its place ('Aklo, Common') (ly7c). A new one goes before the first that sorts after it.
+const LANGUAGE_LIST = '/stat_block/statistics/languages/languages';
+function languageSlot(languages, item) {
+  const at = languages.findIndex((x) => lower(x?.name ?? '') > lower(item.name ?? ''));
+  return at < 0 ? languages.length : at;
+}
+
 // remove: takes out the list item at target (@<lab_id>), and a trait's name from creature_types.
 function removeStep(doc, { target }) {
   const out = copy(doc);
@@ -1556,7 +1585,7 @@ function addStep(doc, { section, item, replaces }, id) {
     dropCreatureType(out, `${at.pointer}/${i}`, gone);
     const placed = (at.pointer === '/stat_block/offense/offensive_actions'
       && (item.offensive_action_type === 'spells' || (item.offensive_action_type === 'attack' && STRIKE_ORDER.includes(item.attack?.attack_type))))
-      || at.pointer === TRAIT_LIST;
+      || at.pointer === TRAIT_LIST || at.pointer === LANGUAGE_LIST;
     if (from === list && !placed) slot = i;
   }
   if (SPELL_LIST.test(at.pointer)) {
@@ -1579,6 +1608,7 @@ function addStep(doc, { section, item, replaces }, id) {
   else if (actions && STRIKE_ORDER.includes(kind)) list.splice(strikeSlot(list, kind), 0, added);
   else if (actions && item.offensive_action_type === 'spells') list.splice(spellEntrySlot(list), 0, added);
   else if (at.pointer === TRAIT_LIST) list.splice(traitSlot(list, item), 0, added);
+  else if (at.pointer === LANGUAGE_LIST) list.splice(languageSlot(list, item), 0, added);
   else list.push(added);
   if (TRAITS.test(at.pointer)) syncCreatureType(out);
   return { doc: out, status: 'applied' };
@@ -1691,11 +1721,11 @@ const UNCONSCIOUS_NOTE = 'Blinded and off-guard. Can\'t act. On gaining it, fall
 const BINARY = {
   'off-guard': {
     name: 'Off-Guard', effects: [OFF_GUARD_AC],
-    note: 'Applies against everything. Off-guard only to certain creatures or attacks is the GM\'s call.',
+    note: 'Applies against everything, unless given { against } for the creatures or attacks it is off-guard to.',
   },
   prone: {
     name: 'Prone', effects: [OFF_GUARD_AC, { target: 'attacks.*.bonus', value: -2, bonus_type: 'circumstance' }],
-    note: 'Off-guard. Can move only by Crawl and Stand. Can Take Cover for greater cover against ranged attacks (+4 circumstance to AC against them).',
+    note: 'Off-guard. Can move only by Crawl and Stand. Can Take Cover for greater cover against ranged attacks (+4 circumstance to AC against them; { takingCover: true }).',
   },
   fatigued: {
     name: 'Fatigued', effects: [{ target: 'ac', value: -1, bonus_type: 'status' }, { target: 'saving_throws.*', value: -1, bonus_type: 'status' }],
@@ -1760,10 +1790,19 @@ const keyOf = (key) => ALIASES[key] ?? key;
 // Binary: no value. Valued: value 0 is no condition (no effects); to change a value, removeCondition() and load
 // the new one. Drained carries its value as the node conditions.drained, for its max HP loss.
 // Blinded takes { otherPreciseSense: true } for a creature with a precise sense other than vision: no -4 to Perception.
+// Situational (sfc6.3): Off-Guard takes { against: 'the flanker' }, off-guard only to them, so its -2 shows in
+// explain()'s situational values, not in AC. It adds no conditions.off-guard node, as it isn't off-guard to all, so
+// several load together, and with plain Off-Guard; removeCondition takes off every one. Prone takes { takingCover: true }: +4 circumstance to AC against
+// ranged attacks (Take Cover, as Prone's text gives it).
+const OPTIONS = { blinded: ['otherPreciseSense'], 'off-guard': ['against'], prone: ['takingCover'] };
 function condition(name, value, options = {}) {
   const key = keyOf(name);
-  const unknown = Object.keys(options).filter((o) => !(key === 'blinded' && o === 'otherPreciseSense'));
+  const unknown = Object.keys(options).filter((o) => !(OPTIONS[key] ?? []).includes(o));
   if (unknown.length) throw new Error(`${key} takes no option ${unknown.join(', ')}`);
+  if (options.against !== undefined && (typeof options.against !== 'string' || options.against.trim() === '')) {
+    throw new Error(`${key}'s against names who or what it applies against, got ${JSON.stringify(options.against)}`);
+  }
+  if (options.takingCover !== undefined && typeof options.takingCover !== 'boolean') throw new Error(`${key}'s takingCover is true or false, got ${JSON.stringify(options.takingCover)}`);
   if (key === 'blinded' && options.otherPreciseSense) {
     const { name: label, note } = BINARY.blinded;
     if (value !== undefined) throw new Error(`${label} takes no value, got ${value}`);
@@ -1773,7 +1812,18 @@ function condition(name, value, options = {}) {
   if (BINARY[key]) {
     const { name: label, effects, note } = BINARY[key];
     if (value !== undefined) throw new Error(`${label} takes no value, got ${value}`);
-    return { id: idOf(key), name: label, type: 'condition', nodes: { [`conditions.${key}`]: { base: 1, data: { note } } }, effects: effects.map((e) => ({ ...e })) };
+    const obj = { id: idOf(key), name: label, type: 'condition', nodes: { [`conditions.${key}`]: { base: 1, data: { note } } }, effects: effects.map((e) => ({ ...e })) };
+    if (options.against !== undefined) {
+      const against = options.against.trim();
+      obj.name = `${label} to ${against}`;
+      obj.effects = obj.effects.map((e) => ({ ...e, against }));
+      delete obj.nodes;
+    }
+    if (options.takingCover) {
+      obj.name = `${label}, taking cover`;
+      obj.effects.push({ target: 'ac', value: 4, bonus_type: 'circumstance', against: 'ranged attacks' });
+    }
+    return obj;
   }
   const def = VALUED[key];
   if (!def) throw new Error(`unknown condition: ${key}`);
@@ -1812,6 +1862,20 @@ const { convertCreature } = (() => {
 
 const ATTRIBUTES = ['str', 'dex', 'con', 'int', 'wis', 'cha'];
 const isInt = Number.isInteger;
+// A printed situational line relative to the value it follows: '+1 status to all saves vs. magic', '–2 circumstance
+// penalty on Will saves against mental effects', '+4 status vs. mental'. Absolute ones ('22 against prey') and lines
+// naming more than one defense ('+1 status to AC and all saves vs. ...') stay printed text only (sfc6.3). A signed
+// number with no bonus type and no scope is absolute when it is more than the value it follows ('Will +17, +21 vs.
+// fear'; 'Survival +40, +44 vs. plants'): every such line printed is, but for Unicorn's 'Will +11, +2 vs. mental'.
+const SITUATIONAL = /^([+\-–]\d+) (?:(circumstance|item|status) )?(?:bonus |penalty )?(?:(?:to|on) (all saves|all saving throws|saves|saving throws|fortitude saves|reflex saves|will saves|ac|perception) )?(?:vs\.?|versus|against) (\S.*)$/i;
+// What follows the label: a parenthesis ('magic (+2 vs. divine magic)') or, after a comma, another ability or rule
+// ('magic, iron mind'), unless the comma joins a list ('Shove, Trip, or being knocked prone'). It stays printed text.
+const labelOf = (s) => {
+  const [head] = s.split('(');
+  const comma = head.indexOf(', ');
+  return (comma < 0 || /\b(or|and)\b/.test(head.slice(comma)) ? head : head.slice(0, comma)).trim();
+};
+const SCOPES = { fortitude: 'saving_throws.fortitude', reflex: 'saving_throws.reflex', will: 'saving_throws.will', ac: 'ac', perception: 'perception' };
 const slug = (s) => String(s).toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '') || 'unnamed';
 
 function convertCreature(doc) {
@@ -1842,10 +1906,29 @@ function convertCreature(doc) {
   for (const a of ATTRIBUTES) if (isInt(attrs[a])) node(`attributes.${a}`, attrs[a], `/stat_block/statistics/${a}`);
 
   const d = sb.defense ?? {};
+  // Each relative situational line under a printed value becomes an effect with against: it never changes the value,
+  // and explain() lists the value in that situation. Only on a node that exists.
+  const situational = (target, modifiers, printed) => {
+    for (const m of Array.isArray(modifiers) ? modifiers : []) {
+      const [, n, type, scope, against] = (typeof m?.name === 'string' && m.name.match(SITUATIONAL)) || [];
+      if (!n) continue;
+      const value = Number(n.replace('–', '-'));
+      if (!type && !scope && isInt(printed) && value > printed) continue;
+      const general = !scope || /^(all )?sav/i.test(scope);
+      const t = general ? (scope && !target.startsWith('saving_throws') ? 'saving_throws.*' : target) : SCOPES[scope.toLowerCase().split(' ')[0]];
+      const names = t.endsWith('.*') ? Object.keys(nodes).filter((k) => k.startsWith(t.slice(0, -1))) : [t].filter((k) => nodes[k]);
+      if (!names.length) continue;
+      effects.push({ target: t, value, ...(type ? { bonus_type: type.toLowerCase() } : {}), against: labelOf(against) });
+    }
+  };
+
   split('ac', d.ac?.value, 'dex', '/stat_block/defense/ac/value');
   for (const [key, [name, attr]] of Object.entries(SAVE_ATTRIBUTES)) {
     split(`saving_throws.${name}`, d.saves?.[key]?.value, attr, `/stat_block/defense/saves/${key}/value`);
   }
+  situational('ac', d.ac?.modifiers, d.ac?.value);
+  situational('saving_throws.*', d.saves?.modifiers);
+  for (const [key, [name]] of Object.entries(SAVE_ATTRIBUTES)) situational(`saving_throws.${name}`, d.saves?.[key]?.modifiers, d.saves?.[key]?.value);
   (d.hitpoints ?? []).forEach((pool, i) => {
     const name = i === 0 ? 'hp_max' : `hp_max.${i}`;
     if (!isInt(pool.hp)) return;
@@ -1857,10 +1940,12 @@ function convertCreature(doc) {
   });
 
   split('perception', sb.senses?.perception?.value, 'wis', '/stat_block/senses/perception/value');
+  situational('perception', sb.senses?.perception?.modifiers, sb.senses?.perception?.value);
   (attrs.skills ?? []).forEach((skill, i) => {
     const key = slug(skill.name);
-    split(unique('skills', skill.name), skill.value, SKILL_ATTRIBUTES[key] ?? (key.endsWith('_lore') ? 'int' : undefined),
-      `/stat_block/statistics/skills/${i}/value`);
+    const name = unique('skills', skill.name);
+    split(name, skill.value, SKILL_ATTRIBUTES[key] ?? (key.endsWith('_lore') ? 'int' : undefined), `/stat_block/statistics/skills/${i}/value`);
+    situational(name, skill?.modifiers, skill.value);
   });
 
   // Player Core: no penalty takes a Speed below 5 feet. A character's speed nodes will need the same data.min.
@@ -2134,7 +2219,7 @@ const { applyTemplate, applyTemplateResult, unitRecorder, goDiff, templateObject
 // the same name, quirks included, so the output matches what the Lab and Encounter Builder read today.
 //
 // Operations so far: adjustment and add_item (hgv6.2, Elite and Weak); replace, raise_to, size_increment,
-// replace_highest_with, replace_one_die, set_reach, value_from and no_op (hgv6.3); add_item in full, add_modifier,
+// replace_highest_with, replace_one_die, set_reach, value_from and no_op (hgv6.3); set_moral_axis (3shq); add_item in full, add_modifier,
 // remove_item, remove_all_except, add_strike, value_from into an item, the undead strip, and add_items from the
 // template's ability pool or sections, set_tradition_skill, and selections with spell swaps and choose_skill
 // (hgv6.4).
@@ -2588,6 +2673,42 @@ function applySizeIncrement(statBlock, rv, eff) {
   for (const t of traits) if (isObject(t) && typeof t.name === 'string' && t.name.toLowerCase() === cur.toLowerCase()) t.name = next;
 }
 
+// set_moral_axis: "it becomes evil" (3shq). The alignment's moral word becomes the value (NG→NE, N→NE), the alignment
+// traits follow one per word (a word already there keeps its trait, a new one is a copy of the item) where they were,
+// and creature_types swaps the old word for the new. Only "Neutral" or "<Lawful|Neutral|Chaotic> <Good|Neutral|Evil>"
+// changes: "Any", no alignment (remastered creatures) or anything else stays as it is.
+const MORALS = ['Good', 'Neutral', 'Evil'];
+const ETHICS = ['Lawful', 'Neutral', 'Chaotic'];
+function applySetMoralAxis(statBlock, rv, eff) {
+  if (!MORALS.includes(eff.value)) throw new Error(`set_moral_axis value is not Good, Neutral or Evil: ${eff.value}`);
+  if (!isObject(eff.item) || eff.item.name !== eff.value) throw new Error(`set_moral_axis item is not the ${eff.value} trait`);
+  const cur = get(rv);
+  if (typeof cur !== 'string') return;
+  const words = cur.split(' ');
+  const [ethic, moral] = cur === 'Neutral' ? ['Neutral', 'Neutral'] : words;
+  if (words.length !== 2 && cur !== 'Neutral') return;
+  if (!ETHICS.includes(ethic) || !MORALS.includes(moral) || moral === eff.value) return;
+  const next = ethic === 'Neutral' && eff.value === 'Neutral' ? ['Neutral'] : [ethic, eff.value];
+  set(rv, next.join(' '));
+  const ct = statBlock.creature_type;
+  if (!isObject(ct)) return;
+  if (Array.isArray(ct.traits)) {
+    const isAlignment = (t) => isObject(t) && Array.isArray(t.classes) && t.classes.includes('alignment');
+    const old = ct.traits.filter(isAlignment);
+    // Only the value's word is new: an ethic word with no trait of its own (an edited creature) gets none.
+    const traits = next.flatMap((w) => {
+      const at = old.findIndex((t) => t.name === w);
+      if (at >= 0) return old.splice(at, 1);
+      return w === eff.value ? [clone(eff.item)] : [];
+    });
+    const first = ct.traits.findIndex(isAlignment);
+    const kept = ct.traits.filter((t) => !isAlignment(t));
+    kept.splice(Math.max(first, 0), 0, ...traits);
+    ct.traits = kept;
+  }
+  if (Array.isArray(ct.creature_types)) ct.creature_types = ct.creature_types.map((n) => (n === moral ? eff.value : n));
+}
+
 // replace_highest_with: the fastest entry (by value) becomes the item, at that speed; nothing if it is already of
 // the item's movement type.
 function applyReplaceHighestWith(rv, eff) {
@@ -2693,6 +2814,7 @@ const OPERATIONS = {
   replace: applyReplace,
   raise_to: applyRaiseTo,
   size_increment: applySizeIncrement,
+  set_moral_axis: applySetMoralAxis,
   replace_highest_with: (statBlock, rv, eff) => applyReplaceHighestWith(rv, eff),
   replace_one_die: (statBlock, rv, eff) => applyReplaceOneDie(rv, eff),
   set_reach: (statBlock, rv, eff) => applySetReach(rv, eff),
@@ -3309,6 +3431,7 @@ function unitsOf(effects) {
     else units.add(`${a}${UNIT}${b}`);
     for (const k of DISPLAY_TEXT_KEYS) units.add(`${a}${UNIT}${k}`);
     if (eff.operation === 'size_increment') units.add('creature_type\0traits');
+    if (eff.operation === 'set_moral_axis') units.add('creature_type\0traits').add('creature_type\0creature_types');
   }
   return units;
 }
