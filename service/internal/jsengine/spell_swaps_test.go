@@ -34,6 +34,7 @@ func TestSpellSwapsReplaceTheOriginals(t *testing.T) {
 		{"gust>breeze breeze>squall squall>gust", "breeze squall* gust", ""},
 		{"gust>gust breeze>zephyr", "gust zephyr* squall", ""},
 		{"gust>zephyr Gust>squall", "", `"Gust" is swapped twice`},
+		{"gust>zephyr >squall", "", "requires from"},
 	} {
 		t.Run(tc.swaps, func(t *testing.T) {
 			var swaps []template.SpellSwap

@@ -1,4 +1,4 @@
-// 521-engine commit 9b1e2beaba9754adb9e0fea385674bf8bda1a7bf
+// 521-engine commit 19f9ad6513d3a28bca3fa471411da3e7810bbd01
 // 521-engine for goja: go run . bundle <root> in 521-engine/goja wrote this; don't edit it by hand.
 'use strict';
 const { DAG } = (() => {
@@ -3191,13 +3191,18 @@ function poolWithSkill(pool, skill) {
 // Spell swaps: each { from, replacement_entry_id, replacement_game_id } becomes a replace of that spell, the
 // replacement found with resolveSpell (an entry id or a game id → spell document) and checked against the selection's
 // trait constraint and the slot. Either id is enough; the entry id is read first, then the game id (quck).
+// Two or more swaps replace the original spells all at once (dlgs): each from becomes a placeholder, then each
+// placeholder its spell, so A→B with B→C gives B and C, not C and C. A spell swapped twice is a bad selection.
 function spellSwapEffects(statBlock, sel, swaps, resolveSpell) {
   if (sel.selection.action !== 'replace') throw badSelection(`selection does not accept spell swaps (action "${sel.selection.action ?? ''}")`);
   const constraint = typeof sel.selection.constraint === 'string' ? sel.selection.constraint : '';
   if (constraint === '') throw badSelection('selection has no trait constraint');
   if (!resolveSpell) throw badSelection('spell swaps are not supported here (no spell resolver)');
-  return swaps.map((sw) => {
+  const seen = new Set();
+  const effects = swaps.map((sw) => {
     if (!sw?.from || !(sw.replacement_entry_id || sw.replacement_game_id)) throw badSelection('spell swap requires from and replacement_entry_id or replacement_game_id');
+    if (seen.has(sw.from.toLowerCase())) throw badSelection(`"${sw.from}" is swapped twice`);
+    seen.add(sw.from.toLowerCase());
     const id = sw.replacement_entry_id || sw.replacement_game_id;
     const slots = [];
     for (const oa of (isObject(statBlock.offense) && Array.isArray(statBlock.offense.offensive_actions) ? statBlock.offense.offensive_actions : [])) {
@@ -3227,6 +3232,12 @@ function spellSwapEffects(statBlock, sel, swaps, resolveSpell) {
     for (const k of ['count', 'count_text']) if (Object.hasOwn(slot.entry, k)) value[k] = slot.entry[k];
     return { operation: 'replace', target: `${sel.target}[?(@.name=='${escapeFilterName(sw.from.toLowerCase())}')]`, value };
   });
+  if (effects.length < 2) return effects;
+  const held = (i) => `\u0000swap${i}`;
+  return [
+    ...effects.map((e, i) => ({ ...e, value: { name: held(i) } })),
+    ...effects.map((e, i) => ({ ...e, target: `${sel.target}[?(@.name=='${held(i)}')]` })),
+  ];
 }
 // Applies each answered selection (by id, c<change>/e<effect>), each effect as its own change; an unanswered one
 // offered (4dqj: listed in offered) takes its default option. One not offered applies only if answered.
