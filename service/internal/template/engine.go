@@ -190,34 +190,17 @@ func synthesizeAbilitiesChange(abilities []any) Change {
 	return change
 }
 
-// targetForAbility routes one ability by its ability_category, falling back
-// to the known-sense name check and finally to automatic_abilities (with a
-// warning — a silent default would hide misrouted data).
+// targetForAbility routes one ability by its ability_category, defaulting to
+// automatic_abilities (with a warning — a silent default would hide
+// misrouted data).
 func targetForAbility(a any) string {
-	name := abilityName(a)
-	m, ok := a.(map[string]any)
-	if !ok {
-		if isKnownSpecialSense(name) {
-			return abilityCategoryTargets["special_sense"]
-		}
-		slog.Warn("ability has no ability_category, defaulting to automatic_abilities",
-			"ability", name)
-		return abilityCategoryTargets["automatic"]
-	}
+	m, _ := a.(map[string]any)
 	category, _ := m["ability_category"].(string)
 	if t, known := abilityCategoryTargets[category]; known {
 		return t
 	}
-	if category != "" {
-		slog.Warn("unknown ability_category, defaulting to automatic_abilities",
-			"ability", name, "category", category)
-		return abilityCategoryTargets["automatic"]
-	}
-	if isKnownSpecialSense(name) {
-		return abilityCategoryTargets["special_sense"]
-	}
-	slog.Warn("ability has no ability_category, defaulting to automatic_abilities",
-		"ability", name)
+	slog.Warn("missing or unknown ability_category, defaulting to automatic_abilities",
+		"ability", abilityName(a), "category", category)
 	return abilityCategoryTargets["automatic"]
 }
 
@@ -1023,36 +1006,10 @@ func applyAddModifier(rv ResolvedValue, eff Effect) error {
 	return nil
 }
 
-// knownSpecialSenses is the set of ability names that belong in special_senses
-// rather than automatic_abilities. Compared case-insensitively.
-var knownSpecialSenses = map[string]bool{
-	"darkvision":         true,
-	"greater darkvision": true,
-	"low-light vision":   true,
-	"scent":              true,
-	"tremorsense":        true,
-	"wavesense":          true,
-	"lifesense":          true,
-	"all-around vision":  true,
-	"echolocation":       true,
-	"thoughtsense":       true,
-	"motionsense":        true,
-}
-
-func isKnownSpecialSense(name string) bool {
-	return knownSpecialSenses[strings.ToLower(name)]
-}
-
 func abilityName(a any) string {
-	if s, ok := a.(string); ok {
-		return s
-	}
-	if m, ok := a.(map[string]any); ok {
-		if n, ok := m["name"].(string); ok {
-			return n
-		}
-	}
-	return ""
+	m, _ := a.(map[string]any)
+	n, _ := m["name"].(string)
+	return n
 }
 
 // abilityToSpecialSense converts an ability map to a special_sense map.
@@ -1082,17 +1039,11 @@ func isSenseTarget(target string) bool {
 	return strings.HasSuffix(target, "special_senses")
 }
 
-// isSenseAbility reports whether an ability is a special sense — by its
-// ability_category when present, else by the known-sense name list. Both
-// signals matter: category-marked senses can have names outside the list
-// (Spiritsense-style), and change-level abilities often lack a category.
+// isSenseAbility reports whether an ability is a special sense, by its
+// ability_category: every ability pfsrd2-data grants has one.
 func isSenseAbility(a any) bool {
-	if m, ok := a.(map[string]any); ok {
-		if category, _ := m["ability_category"].(string); category == "special_sense" {
-			return true
-		}
-	}
-	return isKnownSpecialSense(abilityName(a))
+	m, _ := a.(map[string]any)
+	return m["ability_category"] == "special_sense"
 }
 
 // itemForTarget prepares one ability for insertion at target: sense

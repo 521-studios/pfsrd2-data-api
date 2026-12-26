@@ -198,8 +198,8 @@ func TestAddItems_ApostropheNameSurvivesSynthesis(t *testing.T) {
 }
 
 func TestAddItems_UnknownCategoryFallback(t *testing.T) {
-	// Missing/unknown ability_category: known sense names route to
-	// special_senses, everything else defaults to automatic_abilities.
+	// Missing/unknown ability_category defaults to automatic_abilities, even
+	// for an ability named like a sense (u07x).
 	tmpl := TemplateJSON{MonsterTemplate: MonsterTemplate{
 		Abilities: []any{
 			ability("Tremorsense", ""),
@@ -212,12 +212,8 @@ func TestAddItems_UnknownCategoryFallback(t *testing.T) {
 		t.Fatalf("Apply: %v", err)
 	}
 	sb := resp.Creature["stat_block"].(map[string]any)
-	senses := namesOf(sb["senses"].(map[string]any)["special_senses"])
-	if !reflect.DeepEqual(senses, []string{"Tremorsense"}) {
-		t.Errorf("special_senses = %v", senses)
-	}
 	auto := namesOf(sb["defense"].(map[string]any)["automatic_abilities"])
-	if !reflect.DeepEqual(auto, []string{"Mystery Power"}) {
+	if !reflect.DeepEqual(auto, []string{"Tremorsense", "Mystery Power"}) {
 		t.Errorf("automatic_abilities = %v", auto)
 	}
 }
@@ -521,22 +517,6 @@ func TestAddItems_NoAliasingAcrossWildcardTargets(t *testing.T) {
 	}
 }
 
-func TestTargetForAbility_ResidualArms(t *testing.T) {
-	// String ability with a known sense name routes to special_senses;
-	// map ability with no category and a non-sense name defaults to
-	// automatic_abilities.
-	if got := targetForAbility("darkvision"); got != "$.senses.special_senses" {
-		t.Errorf("string sense -> %s", got)
-	}
-	if got := targetForAbility("mystery string"); got != "$.defense.automatic_abilities" {
-		t.Errorf("string non-sense -> %s", got)
-	}
-	noCat := map[string]any{"name": "Slam Door", "type": "stat_block_section"}
-	if got := targetForAbility(noCat); got != "$.defense.automatic_abilities" {
-		t.Errorf("no-category non-sense -> %s", got)
-	}
-}
-
 func TestEffectConsumption(t *testing.T) {
 	cases := []struct {
 		eff        Effect
@@ -691,14 +671,13 @@ func TestSetMovementName_NonNumericComputedNoOp(t *testing.T) {
 	}
 }
 
-func TestAddItems_CategorylessKnownSenseDiverts(t *testing.T) {
-	// isSenseAbility's name-list fallback: a category-less Darkvision on the
-	// unfiltered path must still divert to special_senses.
+func TestAddItems_WholePoolSenseGoesByCategory(t *testing.T) {
+	// On the unfiltered path only the category diverts to special_senses, not
+	// a sense's name (u07x).
 	tmpl := TemplateJSON{MonsterTemplate: MonsterTemplate{
 		Changes: []Change{{
 			ChangeCategory: "abilities",
-			Abilities: []any{map[string]any{
-				"name": "Darkvision", "type": "stat_block_section"}},
+			Abilities:      []any{ability("Darkvision", ""), ability("Spiritsense", "special_sense")},
 			Effects: []Effect{{
 				Operation: "add_items",
 				Source:    "$.changes[*].abilities",
@@ -713,11 +692,12 @@ func TestAddItems_CategorylessKnownSenseDiverts(t *testing.T) {
 	}
 	sb := resp.Creature["stat_block"].(map[string]any)
 	senses := namesOf(sb["senses"].(map[string]any)["special_senses"])
-	if !reflect.DeepEqual(senses, []string{"Darkvision"}) {
+	if !reflect.DeepEqual(senses, []string{"Spiritsense"}) {
 		t.Errorf("special_senses = %v", senses)
 	}
-	if auto := sb["defense"].(map[string]any)["automatic_abilities"]; auto != nil {
-		t.Errorf("automatic_abilities should be empty, got %v", auto)
+	auto := namesOf(sb["defense"].(map[string]any)["automatic_abilities"])
+	if !reflect.DeepEqual(auto, []string{"Darkvision"}) {
+		t.Errorf("automatic_abilities = %v", auto)
 	}
 }
 
