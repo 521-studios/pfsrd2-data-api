@@ -41,7 +41,7 @@ Public-facing DNS, CloudFront distributions, and ACM certs are owned by `infra-f
 Every entry has an `entry_id`, a permanent random UUID (design: `521-architect/docs/architecture/entry-ids.md`). `game_id` is the citation hash, MD5 of `"{source_name}: {page}: {name}"`: it is for reconciling sources, and several entries can share one (a feat and the spell it grants).
 
 - Every route that takes an id takes either (`internal/api/lookup.go`). Any id but the entry's own `entry_id` is a deprecated alias from the index's `entry_aliases`: the answer carries `Deprecation: true` and a canonical `Link`, and the lookup is logged as `alias lookup`, which terraform counts as the `AliasLookups` metric. A retired id is a 410.
-- `?type=` picks one entry of a shared game_id. Without it the type that sorts last is served; that becomes a 409 only after every app has backfilled (quck.6).
+- `?type=` picks one entry of a shared game_id. Without it a shared game_id is a 409 with `candidates` [{entry_id, type, name}]; `type` covers only the path's first id, and a spell swap always means the spell.
 - The code reads both index shapes: the older one, keyed by game_id, has no entry ids, so none of the above applies to it and `entry_id` is left out. `{key}` in a query is the shape's key column (`internal/db/db.go`, `keyedBy`).
 
 ## Key endpoints

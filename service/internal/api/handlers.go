@@ -983,7 +983,7 @@ func pickID(r *http.Request, entryID, gameID string) string {
 // spellFinder loads the replacement spells that spell-swap selections name.
 func (h *handler) spellFinder(r *http.Request) jsengine.SpellFinder {
 	return func(ctx context.Context, gameID string) (map[string]any, error) {
-		entry, err := findEntry(r.WithContext(ctx), gameID, "")
+		entry, err := findEntry(r.WithContext(ctx), gameID, "spells")
 		if errors.Is(err, db.ErrGone) || (entry == nil && err == nil) {
 			return nil, nil // both engines call it a bad selection
 		}
@@ -1250,6 +1250,10 @@ func (h *handler) loadTemplate(r *http.Request, tid string, edition *string) (*d
 	tmplEntry, err := resolveTemplateEntry(r, tid, edition)
 	if errors.Is(err, db.ErrGone) {
 		return nil, tmpl, http.StatusGone, fmt.Errorf("template is gone: %s", tid)
+	}
+	var shared *db.SharedIDError
+	if errors.As(err, &shared) {
+		return nil, tmpl, http.StatusConflict, fmt.Errorf("template %s: %w", tid, err)
 	}
 	if err != nil {
 		slog.ErrorContext(r.Context(), "resolved: template lookup", "template", tid, "err", err)

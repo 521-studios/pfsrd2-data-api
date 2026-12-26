@@ -383,6 +383,8 @@ paths:
           $ref: "#/components/responses/NotFound"
         "410":
           $ref: "#/components/responses/Gone"
+        "409":
+          $ref: "#/components/responses/SharedID"
 
   /entries/by-aonid/{gameObj}/{aonid}:
     get:
@@ -481,6 +483,8 @@ paths:
           $ref: "#/components/responses/NotFound"
         "410":
           $ref: "#/components/responses/Gone"
+        "409":
+          $ref: "#/components/responses/SharedID"
         "500":
           $ref: "#/components/responses/Error"
 
@@ -517,6 +521,8 @@ paths:
           $ref: "#/components/responses/NotFound"
         "410":
           $ref: "#/components/responses/Gone"
+        "409":
+          $ref: "#/components/responses/SharedID"
 
   /entries/{itemGameID}/apply/{effectGameID}:
     parameters:
@@ -756,6 +762,8 @@ paths:
           $ref: "#/components/responses/NotFound"
         "410":
           $ref: "#/components/responses/Gone"
+        "409":
+          $ref: "#/components/responses/SharedID"
         "500":
           $ref: "#/components/responses/Error"
 
@@ -798,6 +806,8 @@ paths:
           $ref: "#/components/responses/NotFound"
         "410":
           $ref: "#/components/responses/Gone"
+        "409":
+          $ref: "#/components/responses/SharedID"
         "500":
           $ref: "#/components/responses/Error"
 
@@ -907,6 +917,8 @@ paths:
           $ref: "#/components/responses/NotFound"
         "410":
           $ref: "#/components/responses/Gone"
+        "409":
+          $ref: "#/components/responses/SharedID"
         "422":
           $ref: "#/components/responses/Error"
         "500":
@@ -1825,7 +1837,7 @@ components:
       description: |
         The content type the path's first id refers to, for a game_id that several
         entries share (a feat and the spell it grants). Without it, a shared
-        game_id serves the type that sorts last by name. An id that never belonged
+        game_id is a 409 that lists the entries. An id that never belonged
         to an entry of this type is a 404. Ignored for an entry_id, and while the
         index has no entry ids.
       schema:
@@ -1937,7 +1949,8 @@ components:
     ItemApplyError:
       description: |
         400 bad body or the effect is not a rune/material/spell; 409 the effect
-        is ineligible for the item; 422 the rune has no usable variant for the
+        is ineligible for the item, or several entries share a game_id in the
+        path (then with `candidates`, as in SharedID); 422 the rune has no usable variant for the
         requested grade; 502 an item or rune document could not be fetched
         from S3 or parsed.
       content:
@@ -2004,6 +2017,34 @@ components:
             properties:
               error:
                 type: string
+
+    SharedID:
+      description: |
+        Several entries share the game_id and the request didn't say which. Ask again
+        with one of the entry_ids, or with `type` where the route takes it. The
+        `template` ids of /creatures/{gameID}/resolved answer without `candidates`.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [error]
+            properties:
+              error:
+                type: string
+                example: several entries share this id
+              candidates:
+                type: array
+                items:
+                  type: object
+                  required: [entry_id, type, name]
+                  properties:
+                    entry_id:
+                      type: string
+                      format: uuid
+                    type:
+                      type: string
+                    name:
+                      type: string
 
     Gone:
       description: The id belonged to an entry that no longer exists. Its entry_id is never reused.
