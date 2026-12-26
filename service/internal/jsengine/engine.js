@@ -1,4 +1,4 @@
-// 521-engine commit 0da82a97430a29b724418eded1c057198896e9d1
+// 521-engine commit 961ef7b34de10cce2d757a043480c35f8eae834d
 // 521-engine for goja: go run . bundle <root> in 521-engine/goja wrote this; don't edit it by hand.
 'use strict';
 const { DAG } = (() => {
@@ -2994,9 +2994,6 @@ function applyChange(statBlock, change, pool, sections) {
 
 // The pool: every change's abilities, then the template's.
 const abilityPool = (rules) => [...(rules.changes ?? []).flatMap((c) => c.abilities ?? []), ...(rules.abilities ?? [])];
-const SENSES = new Set(['darkvision', 'greater darkvision', 'low-light vision', 'scent', 'tremorsense', 'wavesense', 'lifesense',
-  'all-around vision', 'echolocation', 'thoughtsense', 'motionsense']);
-const isKnownSense = (name) => SENSES.has(name.toLowerCase());
 const CATEGORY_TARGETS = {
   special_sense: '$.senses.special_senses',
   hp_automatic: '$.defense.hitpoints[*].automatic_abilities',
@@ -3009,7 +3006,6 @@ const CATEGORY_TARGETS = {
 function targetForAbility(a) {
   const category = isObject(a) && typeof a.ability_category === 'string' ? a.ability_category : '';
   if (Object.hasOwn(CATEGORY_TARGETS, category)) return CATEGORY_TARGETS[category];
-  if (category === '' && isKnownSense(abilityNameOf(a))) return CATEGORY_TARGETS.special_sense;
   return CATEGORY_TARGETS.automatic;
 }
 const synthesizeAbilitiesChange = (abilities) => ({
@@ -3020,7 +3016,8 @@ const synthesizeAbilitiesChange = (abilities) => ({
 const SOURCE_NAME = /\[\?\(@\.name=='((?:[^'\\]|\\.)*)'\)\]/;
 const unescapeFilter = (v) => v.replace(/\\(.)/gs, '$1');
 const isSenseTarget = (target) => target.endsWith('special_senses');
-const isSenseAbility = (a) => (isObject(a) && a.ability_category === 'special_sense') || isKnownSense(abilityNameOf(a));
+// Every ability pfsrd2-data grants carries its category (in13), so a sense is one by category, never by name (u07x).
+const isSenseAbility = (a) => isObject(a) && a.ability_category === 'special_sense';
 function toSpecialSense(a) {
   if (!isObject(a)) return a;
   const ss = { ...clone(a), subtype: 'special_sense', type: 'stat_block_section' };
@@ -3097,7 +3094,7 @@ const traitNameOf = (t) => (typeof t === 'string' ? t : isObject(t) && typeof t.
 const hasTrait = (traits, name) => (Array.isArray(traits) ? traits : []).some((t) => traitNameOf(t).toLowerCase() === name);
 const creatureTraits = (sb) => (isObject(sb.creature_type) && Array.isArray(sb.creature_type.traits) ? sb.creature_type.traits : []);
 const abilityCore = (a) => (isObject(a) ? (isObject(a.ability) ? a.ability : a) : undefined);
-const abilityNameOf = (a) => (typeof a === 'string' ? a : isObject(a) && typeof a.name === 'string' ? a.name : '');
+const abilityNameOf = (a) => (isObject(a) && typeof a.name === 'string' ? a.name : '');
 const BREATH = new Set(['deep breath', 'hold breath']);
 function livingBiology(a, skeleton) {
   const m = abilityCore(a);
