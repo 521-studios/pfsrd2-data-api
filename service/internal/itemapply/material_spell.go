@@ -203,8 +203,18 @@ func capitalize(s string) string {
 
 // ApplySpell writes a chosen spell into a holder's slot after the eligibility
 // boundary (eligibility.SpellFits) passes: holder, rank, and cantrip-exclusion.
-// Mutates holderDoc in place.
-func ApplySpell(holderDoc map[string]any, holderAttrs json.RawMessage, spellName string, spellAonID, spellRank int, spellIsCantrip bool) error {
+// castRank heightens the spell: a 3rd-rank scroll holds a 1st-rank spell at 3rd.
+// 0 means the spell's own rank. Mutates holderDoc in place.
+func ApplySpell(holderDoc map[string]any, holderAttrs json.RawMessage, spellName string, spellAonID, spellRank, castRank int, spellIsCantrip bool) error {
+	if castRank != 0 {
+		if spellIsCantrip {
+			return fmt.Errorf("%w: a cantrip has no rank to choose", ErrIneligible)
+		}
+		if castRank < spellRank {
+			return fmt.Errorf("%w: rank %d is below %s's own rank %d", ErrIneligible, castRank, spellName, spellRank)
+		}
+		spellRank = castRank
+	}
 	// SpellFits already classifies its errors: boundary refusals wrap ErrIneligible
 	// (→ 409), a malformed holder blob is returned bare (→ 500).
 	if err := eligibility.SpellFits(holderAttrs, spellRank, spellIsCantrip); err != nil {

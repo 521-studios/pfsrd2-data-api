@@ -588,18 +588,29 @@ func (h *handler) dispatchApply(w http.ResponseWriter, r *http.Request, itemDoc 
 			return itemapply.ApplyMaterial(itemDoc, effectEntry.Attrs, facts, pick)
 		})
 	case itemapply.KindSpell:
-		rank, isCantrip, err := spellRankAndCantrip(effectEntry)
-		if err != nil {
-			internalError(w, r, "handler", err)
-			return
-		}
-		h.applyMutation(w, itemDoc, "spell", effectEntry.Name, func() error {
-			return itemapply.ApplySpell(itemDoc, itemEntry.Attrs, effectEntry.Name,
-				int64Deref(effectEntry.AonID), rank, isCantrip)
-		})
+		h.applySpell(w, r, itemDoc, itemEntry, effectEntry)
 	default:
 		jsonError(w, "effect is not a rune, material, or spell", http.StatusBadRequest)
 	}
+}
+
+func (h *handler) applySpell(w http.ResponseWriter, r *http.Request, itemDoc map[string]any, holder, spell *db.Entry) {
+	rank, isCantrip, err := spellRankAndCantrip(spell)
+	if err != nil {
+		internalError(w, r, "handler", err)
+		return
+	}
+	castRank := 0
+	if v := r.URL.Query().Get("rank"); v != "" {
+		if castRank, err = strconv.Atoi(v); err != nil || castRank < 1 {
+			jsonError(w, "rank must be a whole number, 1 or higher", http.StatusBadRequest)
+			return
+		}
+	}
+	h.applyMutation(w, itemDoc, "spell", spell.Name, func() error {
+		return itemapply.ApplySpell(itemDoc, holder.Attrs, spell.Name,
+			int64Deref(spell.AonID), rank, castRank, isCantrip)
+	})
 }
 
 func (h *handler) applyRune(w http.ResponseWriter, r *http.Request, itemDoc map[string]any, rune *db.Entry, facts eligibility.ItemFacts) {
