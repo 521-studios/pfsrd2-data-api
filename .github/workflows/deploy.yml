@@ -145,7 +145,8 @@ jobs:
         working-directory: terraform
         run: |
           tofu apply -auto-approve -input=false \
-            -var="env=production"
+            -var="env=production" \
+            -var="template_engine=js"
 
       - name: Update Lambda code
         working-directory: terraform
