@@ -2,6 +2,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -905,11 +906,12 @@ func (h *handler) applyTemplateByID(w http.ResponseWriter, r *http.Request) {
 
 func (h *handler) applyTemplateInline(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Creature       map[string]any             `json:"creature"`
-		TemplateGameID string                     `json:"template_game_id,omitempty"`
-		TemplateVer    string                     `json:"template_version,omitempty"`
-		Template       *template.TemplateJSON     `json:"template,omitempty"`
-		Selections     []template.SelectionChoice `json:"selections,omitempty"`
+		Creature        map[string]any             `json:"creature"`
+		TemplateEntryID string                     `json:"template_entry_id,omitempty"`
+		TemplateGameID  string                     `json:"template_game_id,omitempty"`
+		TemplateVer     string                     `json:"template_version,omitempty"`
+		Template        *template.TemplateJSON     `json:"template,omitempty"`
+		Selections      []template.SelectionChoice `json:"selections,omitempty"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		jsonError(w, "invalid request body", http.StatusBadRequest)
@@ -924,15 +926,15 @@ func (h *handler) applyTemplateInline(w http.ResponseWriter, r *http.Request) {
 
 	if body.Template != nil {
 		tmpl = *body.Template
-	} else if body.TemplateGameID != "" {
+	} else if id := pickID(r, body.TemplateEntryID, body.TemplateGameID); id != "" {
 		creatureEdition := creatureEditionFromJSON(body.Creature)
-		fetched, err := h.fetchTemplateFromS3(w, r, body.TemplateGameID, body.TemplateVer, creatureEdition)
+		fetched, err := h.fetchTemplateFromS3(w, r, id, body.TemplateVer, creatureEdition)
 		if err != nil {
 			return
 		}
 		tmpl = fetched
 	} else {
-		jsonError(w, "template or template_game_id is required", http.StatusBadRequest)
+		jsonError(w, "template, template_entry_id or template_game_id is required", http.StatusBadRequest)
 		return
 	}
 
@@ -946,6 +948,19 @@ func (h *handler) applyTemplateInline(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeTemplateResult(w, resp)
+}
+
+// pickID returns the id to look an entry up by: its entry_id, or its game_id when
+// there is no live entry with that entry_id.
+func pickID(r *http.Request, entryID, gameID string) string {
+	if entryID == "" || gameID == "" {
+		return cmp.Or(entryID, gameID)
+	}
+	e, err := db.GetEntry(r.Context(), db.Global(), entryID, "")
+	if errors.Is(err, db.ErrGone) || (e == nil && err == nil) {
+		return gameID
+	}
+	return entryID
 }
 
 // spellFinder loads the replacement spells that spell-swap selections name.

@@ -1,4 +1,4 @@
-// 521-engine commit bd5dd92820add0a74f52c82bbf0952547beceb26
+// 521-engine commit 02a6948603dc3bb7e1dd1d099337e2c12bb59b09
 // 521-engine for goja: go run . bundle <root> in 521-engine/goja wrote this; don't edit it by hand.
 'use strict';
 const { DAG } = (() => {
@@ -737,6 +737,38 @@ function armorPenalties(item, str) {
   return { check, speed };
 }
 
+// A creature printed with two suits (Commander Arsiella Dei: +1 leather armor and a breastplate) has an AC that counts
+// one. The counted suit is the one adding the most AC (its bonus and potency, less Dex over its cap), the first on a
+// tie; clothing (category Unarmored) only when no armor is worn (Devon, 19rs). suits: [{ item, runes, at }], at its
+// place in the gear before the step.
+const isClothing = (item) => lower(item.stat_block.statistics?.category) === 'unarmored';
+function countedSuit(suits, dex) {
+  const armored = suits.filter((s) => !isClothing(s.item));
+  const pool = armored.length ? armored : suits;
+  const adds = (s) => armorAc(s.item, dex) + s.runes.potency;
+  return pool.reduce((best, s) => (!best || adds(s) > adds(best) || (adds(s) === adds(best) && s.at < best.at) ? s : best), undefined);
+}
+// The armor still in the gear, each with its catalog entry from worn (by lab id), which the caller resolves. The step
+// took the entry at slot out of the gear.
+function otherSuits(out, worn, kind, slot) {
+  const suits = [];
+  for (const [i, entry] of (out.stat_block.gear ?? []).entries()) {
+    if (!isObject(entry) || !isArmorGear(entry)) continue;
+    const item = isObject(worn) ? worn[entry.lab_id] : undefined;
+    if (!isObject(item) || !isObject(item.stat_block?.defense?.ac_bonus)) {
+      return { status: 'failed', reason: `the creature also wears ${entry.name}, and its AC counts one suit: ${kind} needs its catalog entry, in worn under ${entry.lab_id}` };
+    }
+    suits.push({ item, runes: gearRunes(entry.name), at: i >= slot ? i + 1 : i });
+  }
+  return suits;
+}
+// Takes the counted suit's numbers off and the new one's on, when they differ.
+function changeSuit(out, was, now, source) {
+  if (was === now) return { doc: out, status: 'applied' };
+  const off = was ? wear(out, was.item, was.runes, -1, source) : { doc: out, status: 'applied' };
+  return off.status === 'applied' && now ? wear(off.doc, now.item, now.runes, 1, source) : off;
+}
+
 // sign 1 puts armor on, -1 takes it off.
 function wear(out, item, runes, sign, source) {
   const sb = out.stat_block;
@@ -866,6 +898,17 @@ function equipWeapon(out, item, replaces) {
   return { doc: out, status: 'applied' };
 }
 
+// A gear entry taken out of out, by unequip (xymg) or a swap (k4c8), takes the Strikes of each weapon it links to (a
+// musket with a bayonet, a shield with a shield boss, a staff with a talisman affixed). A link names only the base weapon
+// ('dagger'), so a Strike another gear entry still holds by name ('+1 disrupting cold iron dagger') stays.
+function dropLinkedStrikes(out, entry) {
+  const linked = (entry.links ?? []).filter((l) => l?.['game-obj'] === 'Weapons' && typeof l.name === 'string').map((l) => lower(l.name));
+  const offense = out.stat_block.offense;
+  if (!linked.length || !Array.isArray(offense?.offensive_actions)) return;
+  const held = (w) => (out.stat_block.gear ?? []).some((g) => isObject(g) && typeof g.name === 'string' && weaponGear(g) && wields(w, gearRunes(g.name).base));
+  offense.offensive_actions = offense.offensive_actions.filter(({ attack: a }) => !a || !linked.some((w) => wields(a.weapon, w)) || held(a.weapon));
+}
+
 const gearEntry = (item) => {
   const { potency, dice, resilient } = itemRunes(item);
   const name = [potency ? `+${potency}` : '', tier(dice - 1, 'striking').trim(), tier(resilient, 'resilient').trim(), ...propertyRunes(item), lower(item.name)]
@@ -885,7 +928,7 @@ const gearKind = (item) => {
 // which can't be split into armor, proficiency and Dex (docs/design/08-creature-schema-migration.md).
 function gearStep(doc, step, source) {
   const fail = (reason) => ({ status: 'failed', reason });
-  const { item, target, replaces, replaced } = step.params ?? {};
+  const { item, target, replaces, replaced, worn: wornItems } = step.params ?? {};
   if (!isObject(item) || !isObject(item.stat_block)) return fail(`${step.kind} needs the item's catalog entry`);
   const kind = gearKind(item);
   if (!kind) return fail(`${item.name} is not a weapon, armor or a shield`);
@@ -916,13 +959,20 @@ function gearStep(doc, step, source) {
       if (at.status) return at;
       const [old] = at.parent.splice(at.key, 1);
       slot = at.key;
+      dropLinkedStrikes(out, old);
       if (kind === 'armor') {
-        const off = wear(out, replaced, gearRunes(old.name), -1, source);
-        if (off.status !== 'applied') return off;
-        start = off.doc;
+        const others = otherSuits(out, wornItems, 'equip', slot);
+        if (!Array.isArray(others)) return others;
+        const dex = Number.isInteger(out.stat_block.statistics?.dex) ? out.stat_block.statistics.dex : 0;
+        const was = countedSuit([{ item: replaced, runes: gearRunes(old.name), at: slot }, ...others], dex);
+        const now = countedSuit([{ item, runes: itemRunes(item), at: slot }, ...others], dex);
+        const swapped = changeSuit(out, was, now, source);
+        if (swapped.status !== 'applied') return swapped;
+        start = swapped.doc;
       }
     }
-    const done = kind === 'weapon' ? equipWeapon(start, item, replaces) : kind === 'shield' ? equipShield(start, item) : wear(start, item, itemRunes(item), 1, source);
+    const done = kind === 'weapon' ? equipWeapon(start, item, replaces) : kind === 'shield' ? equipShield(start, item)
+      : slot !== undefined ? { doc: start, status: 'applied' } : wear(start, item, itemRunes(item), 1, source);
     if (done.status !== 'applied') return done;
     const entry = gearEntry(item);
     if (kind === 'shield' && shieldStats(item).length) entry.modifiers = shieldStats(item);
@@ -935,8 +985,16 @@ function gearStep(doc, step, source) {
   const at = locate(out, target);
   if (at.status) return at;
   const [entry] = at.parent.splice(at.key, 1);
+  dropLinkedStrikes(out, entry);
   const runes = gearRunes(entry.name);
-  if (kind === 'armor') return wear(out, item, runes, -1, source);
+  if (kind === 'armor') {
+    const others = otherSuits(out, wornItems, 'unequip', at.key);
+    if (!Array.isArray(others)) return others;
+    const dex = Number.isInteger(out.stat_block.statistics?.dex) ? out.stat_block.statistics.dex : 0;
+    const off = { item, runes, at: at.key };
+    const was = countedSuit([off, ...others], dex);
+    return changeSuit(out, was, was === off ? countedSuit(others, dex) : was, source);
+  }
   if (kind === 'shield') {
     if (out.stat_block.gear.some(isShieldGear)) return { doc: out, status: 'applied' };
     const defense = out.stat_block.defense ?? {};
@@ -1116,7 +1174,8 @@ const isWeapon = (name) => {
 };
 
 // Moves each number levelNumbers finds in doc from one level to another by the GM Core table difference, its
-// column read at from, and returns each one moved as { pointer, from, to }. A Strike's damage also takes the dice
+// column read at from, and returns each one it handled as { pointer, from, to }, from equal to to where the rule gave
+// the same number. A Strike's damage also takes the dice
 // the table prints at the new level (reshapeDamage).
 function moveNumbers(doc, from, to) {
   const moved = [];
@@ -1141,17 +1200,30 @@ function moveNumbers(doc, from, to) {
     const weapon = isWeapon(keys.slice(0, -3).reduce((v, k) => v?.[k], doc)?.weapon);
     const reshaped = reshape ? reshapeDamage(was, delta, b, weapon) : undefined;
     let now = typeof was === 'string' ? reshaped ?? addFlat(was, delta) : was + delta;
-    // Moved down, a resistance or weakness stops at the new level's minimum, or at 1 if it was printed under its own.
-    if (table === 'resistance') {
-      const min = (l) => t.rows[l + 1][t.columns.indexOf('minimum')];
-      now = Math.max(now, was < min(from) ? 1 : min(to));
+    if (table === 'resistance') now = moveResistance(was, from, to);
+    if (now === undefined) continue;
+    if (delta === 0 && table !== 'resistance') now = was;
+    // A number the rule moved to the same value is still handled: moveItem doesn't list it as left (monster-lab).
+    if (now !== was) {
+      parent[key] = now;
+      follow(doc, pointer, was);
     }
-    if (now === undefined || delta === 0 || now === was) continue;
-    parent[key] = now;
-    follow(doc, pointer, was);
     moved.push({ pointer, from: was, to: now });
   }
   return moved;
+}
+
+// A resistance or weakness keeps its place between the level's minimum and maximum (GM Core p. 119), so a smaller
+// value never overtakes a larger one. One printed above the maximum stays as printed going up, or rises to the new
+// maximum, and shrinks in proportion going down; one under the minimum moves in proportion to it, never below 1
+// (monster-lab and 521-Design, a9t6). Where the old level's minimum and maximum are the same (level -1), a value counts
+// as the maximum. Halves round up, so a move up and back needn't return the printed value. Under 1 stays as it is.
+function moveResistance(v, from, to) {
+  if (!(v >= 1)) return v;
+  const [[max, min], [max2, min2]] = [from, to].map((l) => TABLES.resistance.rows[l + 1]);
+  if (v > max) return to > from ? Math.max(v, max2) : Math.round((v * max2) / max);
+  if (v < min) return Math.max(1, Math.round((v * min2) / min));
+  return Math.round(min2 + (max > min ? (v - min) / (max - min) : 1) * (max2 - min2));
 }
 
 // One item taken from a creature of one level to one of another (Monster Lab's borrowed item, h1hn.11): its
@@ -1160,8 +1232,9 @@ function moveNumbers(doc, from, to) {
 // words ({ path, text }): a DC or dice in prose that didn't follow, a Strike's other damage, a number the tables
 // don't cover. Out of -1..24, nothing moves and every number is left; at the same level, nothing is either.
 const PROSE_NUMBERS = /\bDC \d+\b|\b\d+d\d+(?:\s*[+-]\s*\d+)?\b(?: [a-z]+)?/g;
-// Fields that hold ids or another entry, not words the stat block prints: an md5 game-id reads as dice ('41d69').
-const NOT_WORDS = new Set(['game-id', 'aonid', 'links', 'universal_monster_ability', 'lab_id', 'sources', 'image']);
+// Fields that hold ids or another entry, not words the stat block prints: an md5 game-id reads as dice ('41d69'), and so
+// can a UUID entry-id ('-41d6-'). Gear entries spell theirs game_id and entry_id.
+const NOT_WORDS = new Set(['game-id', 'entry-id', 'game_id', 'entry_id', 'aonid', 'links', 'universal_monster_ability', 'lab_id', 'sources', 'image']);
 function moveItem(section, item, fromLevel, toLevel) {
   if (!isObject(item)) return { item, moved: [], left: [] };
   const out = { item: untagItems(item), moved: [], left: [] };
@@ -1176,8 +1249,8 @@ function moveItem(section, item, fromLevel, toLevel) {
   const at = `${section}/0`;
   const inRange = [fromLevel, toLevel].every((l) => Number.isSafeInteger(l) && l >= -1 && l <= 24);
   const moved = inRange ? moveNumbers(doc, fromLevel, toLevel).filter((m) => m.pointer.startsWith(`${at}/`)) : [];
-  out.moved = moved.map(({ pointer, from, to }) => ({ path: pointer.slice(at.length), from, to }));
-  const movedAt = new Set(out.moved.map((m) => m.path));
+  const movedAt = new Set(moved.map((m) => m.pointer.slice(at.length)));
+  out.moved = moved.filter((m) => m.from !== m.to).map(({ pointer, from, to }) => ({ path: pointer.slice(at.length), from, to }));
   if (!inRange) {
     for (const [pointer, , value] of levelNumbers(doc.stat_block)) {
       if (pointer.startsWith(`${at}/`)) out.left.push({ path: pointer.slice(at.length), text: String(valueAt(doc, pointer.slice(1))) });
@@ -1330,8 +1403,30 @@ function alignmentStep(doc, { value }, id) {
   return { doc: out, status: 'applied' };
 }
 
-// remove: takes out the list item at target (@<lab_id>). Taking a trait off creature_type also drops its name from
-// creature_types, the plain list of names pfsrd2-display draws badges from.
+// A trait taken off creature_type also leaves creature_types, the plain list of names pfsrd2-display draws badges from.
+function dropCreatureType(doc, pointer, gone) {
+  const ct = doc.stat_block?.creature_type;
+  if (/^\/stat_block\/creature_type\/traits\/\d+$/.test(pointer) && Array.isArray(ct?.creature_types)) {
+    ct.creature_types = ct.creature_types.filter((n) => lower(n) !== lower(gone?.name));
+  }
+}
+
+// Where a new trait goes, as the books print them (4,784 of 4,789 published creatures and NPCs): rarity, alignment
+// and size in front, in that order, then the rest by name. The printed ones stay where they are.
+const TRAIT_LIST = '/stat_block/creature_type/traits';
+const FRONT = [['uncommon', 'rare', 'unique'], ['alignment'], ['size']];
+const traitRank = (t) => {
+  const r = FRONT.findIndex((cs) => (t?.classes ?? []).some((c) => cs.includes(c)));
+  return r < 0 ? FRONT.length : r;
+};
+function traitSlot(traits, item) {
+  const r = traitRank(item);
+  if (r < FRONT.length) return traits.findLastIndex((t) => traitRank(t) <= r) + 1;
+  const at = traits.findIndex((t) => traitRank(t) === FRONT.length && lower(t?.name ?? '') > lower(item.name ?? ''));
+  return at < 0 ? traits.length : at;
+}
+
+// remove: takes out the list item at target (@<lab_id>), and a trait's name from creature_types.
 function removeStep(doc, { target }) {
   const out = copy(doc);
   const at = locate(out, target);
@@ -1346,10 +1441,7 @@ function removeStep(doc, { target }) {
     return { doc: out, status: 'applied' };
   }
   const [gone] = parent.splice(key, 1);
-  const ct = out.stat_block?.creature_type;
-  if (/^\/stat_block\/creature_type\/traits\/\d+$/.test(pointer) && Array.isArray(ct?.creature_types)) {
-    ct.creature_types = ct.creature_types.filter((n) => lower(n) !== lower(gone.name));
-  }
+  dropCreatureType(out, pointer, gone);
   if (TRAITS.test(pointer)) syncCreatureType(out);
   return { doc: out, status: 'applied' };
 }
@@ -1460,9 +1552,11 @@ function addStep(doc, { section, item, replaces }, id) {
     const from = lists.find((l) => l.some((x) => x?.lab_id === replaces));
     if (!from) return { status: 'waiting', reason: `${nameOf(replaces)}: no longer on the creature` };
     const i = from.findIndex((x) => x?.lab_id === replaces);
-    from.splice(i, 1);
-    const placed = at.pointer === '/stat_block/offense/offensive_actions'
-      && (item.offensive_action_type === 'spells' || (item.offensive_action_type === 'attack' && STRIKE_ORDER.includes(item.attack?.attack_type)));
+    const [gone] = from.splice(i, 1);
+    dropCreatureType(out, `${at.pointer}/${i}`, gone);
+    const placed = (at.pointer === '/stat_block/offense/offensive_actions'
+      && (item.offensive_action_type === 'spells' || (item.offensive_action_type === 'attack' && STRIKE_ORDER.includes(item.attack?.attack_type))))
+      || at.pointer === TRAIT_LIST;
     if (from === list && !placed) slot = i;
   }
   if (SPELL_LIST.test(at.pointer)) {
@@ -1484,6 +1578,7 @@ function addStep(doc, { section, item, replaces }, id) {
   if (slot !== undefined) list.splice(slot, 0, added);
   else if (actions && STRIKE_ORDER.includes(kind)) list.splice(strikeSlot(list, kind), 0, added);
   else if (actions && item.offensive_action_type === 'spells') list.splice(spellEntrySlot(list), 0, added);
+  else if (at.pointer === TRAIT_LIST) list.splice(traitSlot(list, item), 0, added);
   else list.push(added);
   if (TRAITS.test(at.pointer)) syncCreatureType(out);
   return { doc: out, status: 'applied' };
@@ -1823,7 +1918,7 @@ function convertCreature(doc) {
     id: `pf2e:creature:${doc['game-id']}`,
     name: doc.name,
     type: 'creature',
-    source: { game_id: doc['game-id'], aonid: doc.aonid },
+    source: { game_id: doc['game-id'], ...(doc['entry-id'] ? { entry_id: doc['entry-id'] } : {}), aonid: doc.aonid },
     nodes,
     damage,
     effects,
@@ -2974,15 +3069,17 @@ function poolWithSkill(pool, skill) {
   });
   return [out, renames];
 }
-// Spell swaps: each { from, replacement_game_id } becomes a replace of that spell, the replacement found with
-// resolveSpell (game id → spell document) and checked against the selection's trait constraint and the slot.
+// Spell swaps: each { from, replacement_entry_id, replacement_game_id } becomes a replace of that spell, the
+// replacement found with resolveSpell (an entry id or a game id → spell document) and checked against the selection's
+// trait constraint and the slot. Either id is enough; the entry id is read first, then the game id (quck).
 function spellSwapEffects(statBlock, sel, swaps, resolveSpell) {
   if (sel.selection.action !== 'replace') throw badSelection(`selection does not accept spell swaps (action "${sel.selection.action ?? ''}")`);
   const constraint = typeof sel.selection.constraint === 'string' ? sel.selection.constraint : '';
   if (constraint === '') throw badSelection('selection has no trait constraint');
   if (!resolveSpell) throw badSelection('spell swaps are not supported here (no spell resolver)');
   return swaps.map((sw) => {
-    if (!sw?.from || !sw?.replacement_game_id) throw badSelection('spell swap requires from and replacement_game_id');
+    if (!sw?.from || !(sw.replacement_entry_id || sw.replacement_game_id)) throw badSelection('spell swap requires from and replacement_entry_id or replacement_game_id');
+    const id = sw.replacement_entry_id || sw.replacement_game_id;
     const slots = [];
     for (const oa of (isObject(statBlock.offense) && Array.isArray(statBlock.offense.offensive_actions) ? statBlock.offense.offensive_actions : [])) {
       for (const l of (isObject(oa?.spells) && Array.isArray(oa.spells.spell_list) ? oa.spells.spell_list : [])) {
@@ -2995,10 +3092,10 @@ function spellSwapEffects(statBlock, sel, swaps, resolveSpell) {
     }
     if (slots.length === 0) throw badSelection(`creature has no spell "${sw.from}"`);
     if (slots.some((x) => x.rank !== slots[0].rank || x.cantrip !== slots[0].cantrip)) throw badSelection(`"${sw.from}" appears at multiple ranks on this creature; swap is ambiguous`);
-    const doc = resolveSpell(sw.replacement_game_id);
-    if (!doc) throw badSelection(`replacement spell "${sw.replacement_game_id}" not found`);
+    const doc = resolveSpell(id) ?? (sw.replacement_entry_id && sw.replacement_game_id ? resolveSpell(sw.replacement_game_id) : undefined);
+    if (!doc) throw badSelection(`replacement spell "${id}" not found`);
     const spell = isObject(doc.spell) ? doc.spell : undefined;
-    if (typeof doc.name !== 'string' || doc.name === '' || !spell) throw badSelection(`entry "${sw.replacement_game_id}" is not a spell`);
+    if (typeof doc.name !== 'string' || doc.name === '' || !spell) throw badSelection(`entry "${id}" is not a spell`);
     const traits = (Array.isArray(spell.traits) ? spell.traits : []).map((t) => (isObject(t) && typeof t.name === 'string' ? t.name.toLowerCase() : ''));
     if (!traits.includes(constraint.toLowerCase())) throw badSelection(`${doc.name} lacks the ${constraint} trait`);
     const cantrip = traits.includes('cantrip');
