@@ -183,7 +183,11 @@ type SearchParams struct {
 	// paired content never double-lists. An equivalent counts only when its
 	// type is in Types: a template must not vanish in favour of a family this
 	// search can't return (e58k). Applying it still uses the family's rules.
+	// AppliesAsTemplate limits both kinds of counterpart the same way.
 	ApplicableTo string
+	// AppliesAsTemplate keeps only what a creature can take as a template: every
+	// monster template, and the families the index marks as having rules (0kbv).
+	AppliesAsTemplate bool
 }
 
 // hasTable reports whether a table exists — older index DBs predate the
@@ -267,6 +271,16 @@ func addAfflictionFilter(conds []string, on bool) []string {
 	return append(conds, "json_extract(e.attrs,'$.affliction_type') IS NOT NULL")
 }
 
+// addTemplateFilter keeps only entries that apply as a template. alias names
+// the entries table in the query.
+func addTemplateFilter(conds []string, alias string, on bool) []string {
+	if !on {
+		return conds
+	}
+	return append(conds, "("+alias+".type = 'monster_templates' OR ("+alias+".type = 'monster_families'"+
+		" AND json_extract("+alias+".attrs,'$.applies_as_template') = 1))")
+}
+
 // addPriceRangeFilter appends inclusive copper bounds on attrs.price_cp (the
 // indexer's normalized price). An unpriced entry fails either comparison, so a
 // price filter excludes it. Entries are aliased `e`.
@@ -322,6 +336,7 @@ func Search(ctx context.Context, db *sql.DB, p SearchParams) (*SearchResult, err
 		conds = append(conds, "e.edition = ?")
 		args = append(args, p.Edition)
 	}
+	conds = addTemplateFilter(conds, "e", p.AppliesAsTemplate)
 	if p.ApplicableTo != "" {
 		equivClause := ""
 		var equivArgs []any
@@ -331,13 +346,16 @@ func Search(ctx context.Context, db *sql.DB, p SearchParams) (*SearchResult, err
 			// (e here is the equivalent, so addTypeFilter tests its type).
 			var qConds []string
 			qConds, equivArgs = addTypeFilter([]string{"q.equivalent_edition = ?"}, []any{p.ApplicableTo}, p.Types)
+			qConds = addTemplateFilter(qConds, "e", p.AppliesAsTemplate)
 			equivClause = " AND e.{key} NOT IN (SELECT q.{key} FROM equivalents q" +
 				" JOIN entries e ON e.{key} = q.equivalent_{key}" +
 				" WHERE " + strings.Join(qConds, " AND ") + ")"
 		}
+		altConds := addTemplateFilter([]string{"a.{key} = e.{key}", "a.alternate_type = ?"}, "alt", p.AppliesAsTemplate)
 		cond := "(e.edition = ? OR e.edition IS NULL OR (" +
 			"NOT EXISTS (SELECT 1 FROM alternates a" +
-			" WHERE a.{key} = e.{key} AND a.alternate_type = ?)" +
+			" LEFT JOIN entries alt ON alt.{key} = a.alternate_{key}" +
+			" WHERE " + strings.Join(altConds, " AND ") + ")" +
 			equivClause + "))"
 		conds = append(conds, cond)
 		args = append(append(args, p.ApplicableTo, p.ApplicableTo), equivArgs...)

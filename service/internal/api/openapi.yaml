@@ -61,6 +61,7 @@ paths:
         - $ref: "#/components/parameters/Complexity"
         - $ref: "#/components/parameters/Affliction"
         - $ref: "#/components/parameters/ApplicableTo"
+        - $ref: "#/components/parameters/AppliesAsTemplate"
         - name: limit
           in: query
           schema:
@@ -1854,6 +1855,18 @@ components:
       schema:
         type: string
         enum: [legacy, remastered]
+    AppliesAsTemplate:
+      name: applies_as_template
+      in: query
+      description: >-
+        1 or true keeps only what a creature can take as a template: every
+        monster template, plus the monster families that have rules to apply
+        (their attrs carry applies_as_template). Combine with
+        type=monster_templates&type=monster_families and applicable_to for a
+        template picker. Any other non-empty value is a 400.
+      schema:
+        type: string
+        enum: ["1", "true"]
 
   responses:
     ItemApplyResult:

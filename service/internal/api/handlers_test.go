@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/521studios/pfsrd2-data-api/internal/db"
@@ -1779,6 +1780,55 @@ func TestSearchEndpointHonorsApplicableTo(t *testing.T) {
 		if got[tc.hidden] {
 			t.Errorf("%s: %s must be hidden", tc.query, tc.hidden)
 		}
+	}
+}
+
+func TestSearchAppliesAsTemplate(t *testing.T) {
+	setupTestDB(t)
+	d := db.Global()
+	seedEquivalencePair(t, d)
+	mustExec(t, d, `UPDATE entries SET attrs = '{"applies_as_template":true}' WHERE game_id = 'mc-vampire-fam'`)
+	// Three unmarked remastered families: one alone, one the equivalent of the
+	// legacy wight template, one the alternate of a marked legacy family.
+	for _, f := range []struct{ id, edition, attrs string }{
+		{"fam-plain", "remastered", `{}`},
+		{"fam-wight", "remastered", `{}`},
+		{"fam-lich-rem", "remastered", `{}`},
+		{"fam-lich-leg", "legacy", `{"applies_as_template":true}`},
+	} {
+		mustExec(t, d, `INSERT INTO entries(game_id, type, name, current_schema_version, base_path, s3_key, source, edition, attrs, search_text)
+			VALUES(?, 'monster_families', ?, '1.0', ?, 'x', 'B', ?, ?, '')`, f.id, f.id, f.id, f.edition, f.attrs)
+	}
+	mustExec(t, d, `INSERT INTO equivalents VALUES('botd-wight-tmpl', 'fam-wight', 'remastered')`)
+	mustExec(t, d, `INSERT INTO alternates(game_id, alternate_game_id, alternate_type) VALUES('fam-lich-leg', 'fam-lich-rem', 'remastered')`)
+
+	const both = "&type=monster_templates&type=monster_families"
+	for _, tc := range []struct{ query, want string }{
+		// A counterpart the filter drops must not hide the entry it pairs with.
+		{both + "&applicable_to=remastered", "MonsterTemplates:22 botd-wight-tmpl fam-lich-leg mc-vampire-fam"},
+		{both + "&applicable_to=legacy", "MonsterTemplates:1 botd-vampire-tmpl botd-wight-tmpl fam-lich-leg"},
+		{"", "MonsterTemplates:1 MonsterTemplates:22 botd-vampire-tmpl botd-wight-tmpl fam-lich-leg mc-vampire-fam"},
+	} {
+		w := httptest.NewRecorder()
+		newTestRouter().ServeHTTP(w, httptest.NewRequest("GET", "/api/pfsrd2/search?limit=50&applies_as_template=true"+tc.query, nil))
+		var res db.SearchResult
+		if err := json.Unmarshal(w.Body.Bytes(), &res); w.Code != 200 || err != nil {
+			t.Fatalf("%s: status %d, %v: %s", tc.query, w.Code, err, w.Body.String())
+		}
+		var got []string
+		for _, e := range res.Results {
+			got = append(got, e.GameID)
+		}
+		slices.Sort(got)
+		if s := strings.Join(got, " "); s != tc.want || res.Total != len(got) {
+			t.Errorf("%s: total %d, got %s, want %s", tc.query, res.Total, s, tc.want)
+		}
+	}
+
+	w := httptest.NewRecorder()
+	newTestRouter().ServeHTTP(w, httptest.NewRequest("GET", "/api/pfsrd2/search?applies_as_template=yes", nil))
+	if w.Code != 400 {
+		t.Errorf("applies_as_template=yes: want 400, got %d", w.Code)
 	}
 }
 

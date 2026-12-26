@@ -47,7 +47,7 @@ Every entry has an `entry_id`, a permanent random UUID (design: `521-architect/d
 ## Key endpoints
 
 ```
-GET /search?q=dragon&type=monsters&type=npcs&level=5-10&traits=fire,dragon&category=Runes&subcategory=Property%20Runes&complexity=Complex&price_min=100&price_max=5000&sort=-price  (type repeatable = OR; price_* in copper, inclusive; unpriced excluded when a bound is set; sort=price|-price, unpriced last; affliction=1 keeps only curses/diseases/poisons; bad values → 400)
+GET /search?q=dragon&type=monsters&type=npcs&level=5-10&traits=fire,dragon&category=Runes&subcategory=Property%20Runes&complexity=Complex&price_min=100&price_max=5000&sort=-price  (type repeatable = OR; price_* in copper, inclusive; unpriced excluded when a bound is set; sort=price|-price, unpriced last; affliction=1 keeps only curses/diseases/poisons; applies_as_template=1 keeps monster templates plus the families that apply as one, attrs.applies_as_template; bad values → 400)
 GET /search/suggest?q=dragon&type=monsters&traits=fire&category=Runes
 GET /search/suggest/unified?q=orc&type=monsters  (edition-aware, with alternates; also takes traits/category/subcategory/complexity + level_min/level_max + affliction=1 (curses, diseases and poisons only; rows then carry save_dc/save_type); q may be empty when a filter is present → filter-only browse; item rows carry item_category/item_subcategory; rows and their alternate carry price/price_cp/bulk/traits when the entry has them, and price_min/price_max(+_cp) and level_min/level_max for items priced only per variant)
 GET /search/facets?type=equipment&type=armor     → {"categories": {"Runes": ["Property Runes", ...], ...}}
