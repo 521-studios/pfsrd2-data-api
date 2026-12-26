@@ -15,6 +15,20 @@ import (
 // Go's creature and patch count.
 func applyBoth(t *testing.T, creature, tmpl string) (map[string]any, int, error) {
 	t.Helper()
+	res, err := applyBothWith(t, creature, tmpl, `null`)
+	if err != nil {
+		return nil, 0, err
+	}
+	return res.Creature, len(res.PatchDoc.AppliedPatches), nil
+}
+
+// applyBothWith is applyBoth with answers to the template's selections, returning Go's whole result.
+func applyBothWith(t *testing.T, creature, tmpl, selections string) (*template.ApplyResult, error) {
+	t.Helper()
+	var chosen []template.SelectionChoice
+	if err := json.Unmarshal([]byte(selections), &chosen); err != nil {
+		t.Fatal(err)
+	}
 	var c map[string]any
 	var tj template.TemplateJSON
 	if err := json.Unmarshal([]byte(creature), &c); err != nil {
@@ -23,13 +37,13 @@ func applyBoth(t *testing.T, creature, tmpl string) (map[string]any, int, error)
 	if err := json.Unmarshal([]byte(tmpl), &tj); err != nil {
 		t.Fatal(err)
 	}
-	want, goErr := template.ApplyWithSelections(c, tj, nil)
-	got, _, jsErr := Apply(t.Context(), []byte(creature), []byte(tmpl), []byte(`null`), nil)
+	want, goErr := template.ApplyWithSelections(c, tj, chosen)
+	got, _, jsErr := Apply(t.Context(), []byte(creature), []byte(tmpl), []byte(selections), nil)
 	if (goErr == nil) != (jsErr == nil) {
 		t.Fatalf("go err = %v, js err = %v", goErr, jsErr)
 	}
 	if goErr != nil {
-		return nil, 0, goErr
+		return nil, goErr
 	}
 	wantJSON, err := json.Marshal(want)
 	if err != nil {
@@ -42,7 +56,7 @@ func applyBoth(t *testing.T, creature, tmpl string) (map[string]any, int, error)
 	if len(patch) > 0 {
 		t.Errorf("go to js: %s", patch)
 	}
-	return want.Creature, len(want.PatchDoc.AppliedPatches), nil
+	return want, nil
 }
 
 func moralAxisTemplate(value, item string) string {
