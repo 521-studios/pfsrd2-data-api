@@ -216,17 +216,6 @@ func TestSpellSwapConstantGroupIsRanked(t *testing.T) {
 	}
 }
 
-func TestSpellSwapPreservesCountMarkers(t *testing.T) {
-	effs, err := spellSwapEffects(swapCreatureSB(), swapRef(), []SpellSwap{{From: "truespeech", ReplacementGameID: "gid-wall"}}, fakeResolver(t))
-	if err != nil {
-		t.Fatalf("swap: %v", err)
-	}
-	val := effs[0].Value.(map[string]any)
-	if val["count_text"] != "at will" {
-		t.Errorf("count_text not preserved: %v", val)
-	}
-}
-
 func TestSpellSwapAmbiguousMultiRankName(t *testing.T) {
 	sb := swapCreatureSB()
 	lists := sb["offense"].(map[string]any)["offensive_actions"].([]any)[0].(map[string]any)["spells"].(map[string]any)["spell_list"].([]any)

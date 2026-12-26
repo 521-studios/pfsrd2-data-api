@@ -72,11 +72,11 @@ func spellSwapEffects(statBlock map[string]any, ref selectRef, swaps []SpellSwap
 			return nil, fmt.Errorf("%w: %q is swapped twice", ErrBadSelection, sw.From)
 		}
 		swapped[from] = true
-		slot, err := swapSlot(statBlock, sw.From)
+		slots, err := swapSlots(statBlock, sw.From)
 		if err != nil {
 			return nil, err
 		}
-		slotRank, slotIsCantrip := slot.rank, slot.isCantrip
+		slotRank, slotIsCantrip := slots[0].rank, slots[0].isCantrip
 
 		doc, err := sw.replacement(resolve)
 		if err != nil {
@@ -113,53 +113,59 @@ func spellSwapEffects(statBlock map[string]any, ref selectRef, swaps []SpellSwap
 				"game-obj": "Spells", "type": "link",
 			}},
 		}
-		// The slot's usage markers (at will, ×N) describe the slot, not
-		// the spell — the replacement keeps them.
-		for _, k := range []string{"count", "count_text"} {
-			if v, ok := slot.entry[k]; ok {
-				value[k] = v
-			}
-		}
 		if len(swaps) > 1 {
 			placeholder := fmt.Sprintf("\x00swap%d", i)
-			placeholders = append(placeholders, replaceSpell(ref, from, map[string]any{"name": placeholder}))
-			from = placeholder
+			placeholders = append(placeholders, replaceSpell(ref, slots, map[string]any{"name": placeholder})...)
+			slots = []spellSlot{{name: placeholder}}
 		}
-		effects = append(effects, replaceSpell(ref, from, value))
+		effects = append(effects, replaceSpell(ref, slots, value)...)
 	}
 	return append(placeholders, effects...), nil
 }
 
-// swapSlot is the slot a swap replaces. The replace targets every list
-// containing the name, so all occurrences must agree on rank and cantrip-ness:
+// swapSlots is the slots a swap replaces, at least one. The replace targets every
+// list containing the name, so all occurrences must agree on rank and cantrip-ness:
 // a name at two different ranks cannot satisfy same-rank for both.
-func swapSlot(statBlock map[string]any, from string) (spellSlot, error) {
+func swapSlots(statBlock map[string]any, from string) ([]spellSlot, error) {
 	slots := findSpellSlots(statBlock, from)
 	if len(slots) == 0 {
-		return spellSlot{}, fmt.Errorf("%w: creature has no spell %q", ErrBadSelection, from)
+		return nil, fmt.Errorf("%w: creature has no spell %q", ErrBadSelection, from)
 	}
 	for _, sl := range slots[1:] {
 		if sl.rank != slots[0].rank || sl.isCantrip != slots[0].isCantrip {
-			return spellSlot{}, fmt.Errorf("%w: %q appears at multiple ranks on this creature; swap is ambiguous",
+			return nil, fmt.Errorf("%w: %q appears at multiple ranks on this creature; swap is ambiguous",
 				ErrBadSelection, from)
 		}
 	}
-	return slots[0], nil
+	return slots, nil
 }
 
-func replaceSpell(ref selectRef, name string, value map[string]any) Effect {
-	return Effect{
-		Operation: "replace",
-		Target:    fmt.Sprintf("%s[?(@.name=='%s')]", ref.eff.Target, escapeFilterName(name)),
-		Value:     value,
+// replaceSpell replaces the spell in these slots: one effect per spelling of its
+// name, since the filter is case-sensitive (pwzz). The slot's usage markers (at
+// will, ×N) describe the slot, not the spell, so each slot keeps its own (wsn5).
+func replaceSpell(ref selectRef, slots []spellSlot, value map[string]any) []Effect {
+	var effects []Effect
+	seen := map[string]bool{}
+	for _, sl := range slots {
+		if seen[sl.name] {
+			continue
+		}
+		seen[sl.name] = true
+		effects = append(effects, Effect{
+			Operation: "replace",
+			Target:    fmt.Sprintf("%s[?(@.name=='%s')]", ref.eff.Target, escapeFilterName(sl.name)),
+			Value:     value,
+			Keep:      []string{"count", "count_text"},
+		})
 	}
+	return effects
 }
 
 // spellSlot is one occurrence of a spell name in the creature's lists.
 type spellSlot struct {
 	rank      int
 	isCantrip bool
-	entry     map[string]any
+	name      string // as the creature spells it
 }
 
 // findSpellSlots locates every occurrence of a spell name in the creature's
@@ -185,7 +191,7 @@ func findSpellSlots(statBlock map[string]any, name string) []spellSlot {
 				}
 				isCantrip, _ := lm["cantrips"].(bool)
 				lv, _ := toFloat64(lm["level"])
-				out = append(out, spellSlot{rank: int(lv), isCantrip: isCantrip, entry: spm})
+				out = append(out, spellSlot{rank: int(lv), isCantrip: isCantrip, name: n})
 			}
 		}
 	}

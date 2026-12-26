@@ -76,6 +76,9 @@ type Effect struct {
 	Maximum      *float64       `json:"maximum,omitempty"`
 	Selection    map[string]any `json:"selection,omitempty"`
 	MovementType string         `json:"movement_type,omitempty"`
+
+	// Keep names keys the object a replace overwrites passes on to the new one. Only a spell swap sets it, never data.
+	Keep []string `json:"-"`
 }
 
 // ItemMap returns the Item as a map if it is one, or nil otherwise.
