@@ -6,16 +6,14 @@ import (
 	"strings"
 )
 
-// Undead strip (kdmm). Devon's rule: an undead template replaces the base's
-// creature type and removes what can't work without a living body; anything
-// else the published blocks omit is a space cut, which we keep. Applies when
+// Undead strip (kdmm). Devon's rule: an undead template removes what can't work
+// without a living body; anything else the published blocks omit is a space cut,
+// which we keep. The creature keeps its own type beside undead (kgnp). Applies when
 // the template turns a living creature undead. It runs last, after
 // selections, so a chosen Mindless is already on the creature.
 //
 // Stripped, from the BASE creature only (template-granted abilities such as
 // Ghoul Fever are never touched):
-//   - traits classed creature_type (humanoid, animal, giant, …), plus the
-//     matching creature_types entries. Ancestry traits stay (Devon).
 //   - abilities with the disease trait (Putrid Plague)
 //   - olfactory auras (Stench)
 //   - breath abilities: Deep Breath, Hold Breath
@@ -151,41 +149,12 @@ func undeadStripPatch(creature, working, statBlock map[string]any) ([]PatchGroup
 		return nil, fmt.Errorf("undead strip: marshal after: %w", err)
 	}
 	return DiffPatch(before, after, undeadStripCategory,
-		"- Remove the base creature's creature-type traits and abilities that need a living body.")
+		"- Remove the base creature's abilities that need a living body.")
 }
 
-// stripUndead removes, from result, the base's creature-type traits and
-// living-biology abilities. base and result are stat blocks.
+// stripUndead removes, from result, the base's living-biology abilities. base and
+// result are stat blocks.
 func stripUndead(base, result map[string]any) {
-	stripCreatureTypes(base, result)
-	stripLivingAbilities(base, result)
-}
-
-func creatureTypeTraitNames(sb map[string]any) map[string]bool {
-	out := map[string]bool{}
-	for _, t := range creatureTraits(sb) {
-		m, _ := t.(map[string]any)
-		for _, c := range gslice(m["classes"]) {
-			if c == "creature_type" {
-				out[strings.ToLower(traitName(t))] = true
-			}
-		}
-	}
-	delete(out, "undead")
-	return out
-}
-
-func stripCreatureTypes(base, result map[string]any) {
-	strip := creatureTypeTraitNames(base)
-	ct := mapAt(result, []string{"creature_type"})
-	for _, key := range []string{"traits", "creature_types"} {
-		rewriteList(ct, key, func(arr []any) []any {
-			return filterAny(arr, func(t any) bool { return !strip[strings.ToLower(traitName(t))] })
-		})
-	}
-}
-
-func stripLivingAbilities(base, result map[string]any) {
 	skeleton := hasTraitNamed(creatureTraits(result), "skeleton")
 	gone := map[string]bool{} // base ability names to drop
 	eachAbilityList(base, func(arr []any) []any {

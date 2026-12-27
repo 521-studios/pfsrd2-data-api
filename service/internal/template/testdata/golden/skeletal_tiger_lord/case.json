@@ -13,9 +13,6 @@
     }
   ],
   "trimmed": {
-    "traits": [
-      "human"
-    ],
     "abilities": [
       "closing volley",
       "no escape",
@@ -24,6 +21,10 @@
     ],
     "senses": [
       "darkvision"
+    ],
+    "traits": [
+      "human",
+      "humanoid"
     ]
   },
   "variant_authored": {
@@ -34,6 +35,7 @@
     ]
   },
   "notes": {
-    "trimmed": "kdmm (Devon): keep what the rules keep; human, the tactical abilities and darkvision are published space cuts"
+    "trimmed": "kdmm (Devon): keep what the rules keep; human, the tactical abilities and darkvision are published space cuts",
+    "creature type": "kgnp (Devon): an undead template keeps the creature's own type"
   }
 }
