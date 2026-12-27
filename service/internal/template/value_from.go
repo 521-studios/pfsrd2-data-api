@@ -151,7 +151,8 @@ var levelTables = map[string]levelTable{
 	"moderate_spell_dc_for_level":    {moderateSpellDC, -1, 24, 0},
 	"high_spell_attack_for_level":    {highSpellDC, -1, 24, -spellAttackBelowDC},
 	"extreme_spell_attack_for_level": {extremeSpellDC, -1, 24, -spellAttackBelowDC},
-	"dc_for_level":                   {levelDC, -1, 25, 0},
+	// GM Core's table starts at 0. The 13 at -1 is what every common level -1 creature prints for Recall Knowledge.
+	"dc_for_level": {levelDC, -1, 25, 0},
 }
 
 func evaluateAggregateOp(statBlock map[string]any, path, op string) (float64, error) {
