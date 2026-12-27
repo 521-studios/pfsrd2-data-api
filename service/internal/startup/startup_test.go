@@ -192,9 +192,7 @@ func TestFailedRefreshKeepsServingAndRetries(t *testing.T) {
 				}
 				st := Status()
 				refresh(Config{S3Client: c.store}, &st)
-				// A forced refresh whose download fails never asked S3 for its
-				// ETag, so up_to_date still tells what the last check found.
-				if (st.UpToDate && st.S3Etag != "e1") || st.LocalEtag != "e1" || st.LastRefreshed != "" || !strings.HasPrefix(st.LastError, c.lastErr) {
+				if st.UpToDate || st.LocalEtag != "e1" || st.S3Etag != "e2" || st.LastRefreshed != "" || !strings.HasPrefix(st.LastError, c.lastErr) {
 					t.Errorf("status = %+v", st)
 				}
 				if got := readEtag(); got != "e1" {
@@ -205,6 +203,9 @@ func TestFailedRefreshKeepsServingAndRetries(t *testing.T) {
 				}
 				if c.lastErr == "refresh: " && readFile(t, dbPath) != oldDB {
 					t.Error("a bad download replaced the local copy")
+				}
+				if _, err := os.Stat(dbPath + ".new"); !os.IsNotExist(err) {
+					t.Errorf("the refused download was left behind (stat err %v)", err)
 				}
 				checkAndRefresh(ctx, Config{S3Client: &fakeStore{etag: "e2", body: newDB}}, &st)
 				if !st.UpToDate || st.LocalEtag != "e2" || st.LastError != "" || servedIndex(t) != "new" {
@@ -243,6 +244,24 @@ func TestInitDB(t *testing.T) {
 		}
 		if got := Status(); !got.UpToDate || got.LocalEtag != "e1" || got.S3Etag != "e1" {
 			t.Errorf("status = %+v", got)
+		}
+	})
+	t.Run("bad download serves stale local copy", func(t *testing.T) {
+		useTempPaths(t, "e1")
+		if err := InitDB(context.Background(), Config{S3Client: &fakeStore{etag: "e2", body: "not a database"}}); err != nil {
+			t.Fatal(err)
+		}
+		if got := Status(); servedIndex(t) != "old" || got.UpToDate || got.LocalEtag != "e1" || !strings.HasPrefix(got.LastError, "refresh: ") {
+			t.Errorf("serving %q, status = %+v", servedIndex(t), got)
+		}
+	})
+	t.Run("failed reopen records no etag", func(t *testing.T) {
+		useTempPaths(t, "")
+		if err := InitDB(context.Background(), Config{S3Client: &spoilingStore{fakeStore{etag: "e2", body: newDB}}}); err == nil {
+			t.Fatal("InitDB reported success")
+		}
+		if readEtag() != "" || Status().LocalEtag != "" {
+			t.Errorf("etag file = %q, status = %+v", readEtag(), Status())
 		}
 	})
 	t.Run("unusable local copy is downloaded again", func(t *testing.T) {
@@ -353,6 +372,41 @@ func TestCheckAndRefresh(t *testing.T) {
 	})
 }
 
+// republishingStore publishes a newer index as soon as one is downloaded.
+type republishingStore struct{ fakeStore }
+
+func (s *republishingStore) GetObject(ctx context.Context, key string) (io.ReadCloser, error) {
+	body, err := s.fakeStore.GetObject(ctx, key)
+	s.etag, s.body = "e3", newDB
+	return body, err
+}
+
+// An index published during a forced refresh must not be claimed as served.
+func TestForceRefreshDoesNotClaimALaterPublish(t *testing.T) {
+	useTempPaths(t, "e1")
+	store := &republishingStore{fakeStore{etag: "e2", body: oldDB}}
+	var st DBStatus
+	if err := forceRefresh(context.Background(), Config{S3Client: store}, &st); err != nil {
+		t.Fatal(err)
+	}
+	if st.LocalEtag != "e2" || readEtag() != "e2" {
+		t.Errorf("serving e2 but local_etag = %q, etag file = %q", st.LocalEtag, readEtag())
+	}
+	checkAndRefresh(context.Background(), Config{S3Client: store}, &st)
+	if !st.UpToDate || st.LocalEtag != "e3" || servedIndex(t) != "new" {
+		t.Errorf("after the next check: serving %q, status = %+v", servedIndex(t), st)
+	}
+}
+
+func TestForceRefreshReportsHeadFailure(t *testing.T) {
+	useTempPaths(t, "e1")
+	st := DBStatus{LocalEtag: "e1"}
+	err := forceRefresh(context.Background(), Config{S3Client: unreachableStore{}}, &st)
+	if !errors.Is(err, errUnreachable) || !strings.HasPrefix(st.LastError, "head: ") || st.LocalEtag != "e1" {
+		t.Errorf("err = %v, status = %+v", err, st)
+	}
+}
+
 func TestForceRefreshDownloadsUnconditionally(t *testing.T) {
 	useTempPaths(t, "e1")
 	store := &fakeStore{etag: "e1", body: newDB, getErr: errUnreachable}
@@ -396,17 +450,15 @@ func TestNudgeChecksOnceTheIntervalHasPassed(t *testing.T) {
 	store := &headCounter{}
 	StartDBWatcher(ctx, Config{S3Client: store, now: func() time.Time { return time.Unix(0, clock.Load()) }})
 
-	// Watchers left by earlier tests share the package channels until their
-	// contexts' cancels land, so a single nudge or ForceRefresh can go to
-	// one of them. Send many, then sync through ForceRefresh: this watcher
-	// serves one request at a time.
-	handler := NudgeWatcher(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	// Watchers left by earlier tests share the nudges channel until their
+	// contexts' cancels land, so a single nudge can go to one of them. Send
+	// many, each blocking until a watcher took it and finished; a nudge
+	// through the handler would be skipped if the watcher were busy.
 	nudge := func() {
 		for i := 0; i < 20; i++ {
-			handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/", nil))
-		}
-		for i := 0; i < 5; i++ {
-			_ = ForceRefresh(ctx)
+			done := make(chan struct{})
+			nudges <- done
+			<-done
 		}
 	}
 

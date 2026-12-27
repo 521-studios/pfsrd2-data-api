@@ -92,16 +92,9 @@ func InitDB(ctx context.Context, cfg Config) error {
 	status.LocalEtag = localEtag
 	status.S3Etag = s3Etag
 
-	if localEtag != "" && localEtag == s3Etag {
-		log.Printf("[startup] DB up to date (etag=%s), skipping download", localEtag)
-		err := openAndSet()
-		if err == nil {
-			status.UpToDate = true
-			return nil
-		}
-		log.Printf("[startup] local DB unusable (%v), downloading it again", err)
-	} else {
-		log.Printf("[startup] DB etag changed (%s → %s), downloading …", localEtag, s3Etag)
+	if openLocalIfCurrent(localEtag, s3Etag) {
+		status.UpToDate = true
+		return nil
 	}
 	if err := downloadDB(ctx, cfg.S3Client); err != nil {
 		// If download fails but we have a local copy, use it.
@@ -114,6 +107,21 @@ func InitDB(ctx context.Context, cfg Config) error {
 	}
 
 	return openRefreshed(s3Etag, &status)
+}
+
+// openLocalIfCurrent serves the local DB when its ETag matches S3's, and
+// reports whether it did. A local copy that can't be read counts as out of date.
+func openLocalIfCurrent(localEtag, s3Etag string) bool {
+	if localEtag == "" || localEtag != s3Etag {
+		log.Printf("[startup] DB etag changed (%s → %s), downloading …", localEtag, s3Etag)
+		return false
+	}
+	if err := openAndSet(); err != nil {
+		log.Printf("[startup] local DB unusable (%v), downloading it again", err)
+		return false
+	}
+	log.Printf("[startup] DB up to date (etag=%s), skipping download", localEtag)
+	return true
 }
 
 // downloadDB streams the DB from S3 to a temp file, checks that it is a
@@ -181,20 +189,16 @@ func openAndSet() error {
 
 // openRefreshed serves the DB just downloaded and only then records its ETag:
 // if it can't be opened, the old index is still the one being served, and the
-// next check must see a difference and try again (fdr0). An empty etag means
-// it is unknown, so the recorded one stays.
+// next check must see a difference and try again (fdr0).
 func openRefreshed(etag string, status *DBStatus) error {
 	if err := openAndSet(); err != nil {
 		status.UpToDate = false
 		status.LastError = "reopen: " + err.Error()
 		return fmt.Errorf("reopen after refresh: %w", err)
 	}
-	if etag != "" {
-		writeEtag(etag)
-		status.LocalEtag = etag
-		status.S3Etag = etag
-		status.UpToDate = true
-	}
+	writeEtag(etag)
+	status.LocalEtag = etag
+	status.UpToDate = true
 	status.LastError = ""
 	return nil
 }
@@ -247,14 +251,19 @@ func forceRefresh(ctx context.Context, cfg Config, status *DBStatus) error {
 	ctx, cancel := context.WithTimeout(ctx, checkTimeout)
 	defer cancel()
 	log.Printf("[startup] force refresh requested")
+	// HEAD before GET: if a new index is published in between, the ETag we
+	// record is the older one and the next check refreshes again. The other
+	// way round we would claim an index we don't serve.
+	s3Etag, err := cfg.S3Client.HeadObject(ctx, s3.DBKey)
+	if err != nil {
+		status.LastError = "head: " + err.Error()
+		return fmt.Errorf("head db: %w", err)
+	}
+	status.S3Etag = s3Etag
+	status.UpToDate = status.LocalEtag == s3Etag
 	if err := downloadDB(ctx, cfg.S3Client); err != nil {
 		status.LastError = "refresh: " + err.Error()
 		return err
-	}
-	s3Etag, err := cfg.S3Client.HeadObject(ctx, s3.DBKey)
-	if err != nil {
-		log.Printf("[startup] warn: could not fetch ETag after refresh: %v", err)
-		s3Etag = ""
 	}
 	if err := openRefreshed(s3Etag, status); err != nil {
 		return err
