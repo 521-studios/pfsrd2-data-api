@@ -424,7 +424,7 @@ func applyWildcardEffects(statBlock map[string]any, effects []Effect) error {
 	target := effects[0].Target
 
 	// Resolve the target to get all matching locations
-	resolved, err := resolvePath(statBlock, target)
+	resolved, err := resolveFor(effects[0].Operation)(statBlock, target)
 	if err != nil {
 		return fmt.Errorf("resolve wildcard %q: %w", target, err)
 	}
@@ -526,9 +526,9 @@ func setMovementName(item map[string]any, computed any) {
 // means the effect has nothing to apply on this creature.
 func withComputedValue(statBlock map[string]any, eff Effect) (Effect, bool, error) {
 	if eff.ValueFrom == "" {
-		return eff, false, nil
+		return eff, false, noLevelOffset(eff.LevelOffset)
 	}
-	computed, err := evaluateValueFrom(statBlock, eff.ValueFrom, eff.Minimum)
+	computed, err := evaluateValueFrom(statBlock, eff.ValueFrom, eff.Minimum, eff.LevelOffset)
 	if errors.Is(err, ErrValueFromPath) {
 		// The creature lacks the source field entirely. A published
 		// "minimum N feet" clause floors the result, so the grant still
@@ -597,7 +597,7 @@ func resolveTargets(statBlock map[string]any, eff Effect) ([]ResolvedValue, erro
 			return made, nil
 		}
 	}
-	resolved, err := resolvePath(statBlock, eff.Target)
+	resolved, err := resolveFor(eff.Operation)(statBlock, eff.Target)
 	if err == nil && creates && len(resolved) == 0 {
 		resolved = resolveOrCreate(statBlock, eff.Target)
 	}
@@ -635,6 +635,8 @@ func applyOperation(statBlock map[string]any, rv ResolvedValue, eff Effect, text
 		return applySizeIncrement(statBlock, rv, eff)
 	case "set_moral_axis":
 		return applySetMoralAxis(statBlock, rv, eff)
+	case "fill":
+		return applyFill(rv, eff)
 	case "raise_to":
 		return applyRaiseTo(statBlock, rv, eff, texts)
 	case "set_tradition_skill":
@@ -651,6 +653,17 @@ func applyOperation(statBlock map[string]any, rv ResolvedValue, eff Effect, text
 func isFlatCheck(entry any) bool {
 	m, _ := entry.(map[string]any)
 	return m["save_type"] == "Flat Check"
+}
+
+// applyFill gives a key a value when it has none: absent or null. It never overwrites one (mot5).
+func applyFill(rv ResolvedValue, eff Effect) error {
+	if eff.Value == nil {
+		return errors.New("fill needs a value or value_from")
+	}
+	if rv.Get() == nil {
+		rv.Set(deepCopy(eff.Value))
+	}
+	return nil
 }
 
 // applyRaiseTo replaces a number only when the new value is higher, so a

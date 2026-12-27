@@ -1507,6 +1507,7 @@ components:
             - add_items
             - add_modifier
             - add_strike
+            - fill
             - no_op
             - raise_to
             - replace
@@ -1526,13 +1527,19 @@ components:
             also accepts {"baseline": B, "notable": N} — melee attacks without
             a Reach trait gain a copy of `item` at B feet, attacks with one
             are lowered to N feet (never raised).
+            fill writes it only where the target's last key is absent or null.
             Good, Neutral or Evil for set_moral_axis, which replaces the moral
             word of a legacy alignment (Neutral Good becomes Neutral Evil).
         value_from:
           description: |
             JSONPath expression computing the value from the creature
-            (supports "| max", "| min", "| max / N", "| high_for_level", "/ N").
+            (supports "| max", "| min", "| max / N", "/ N", and tables by the
+            creature's level such as "| high_for_level" or "| dc_for_level").
+            A piped form without "/ N" can end in "+ N" or "- N".
           type: string
+        level_offset:
+          description: Levels to add before a *_for_level lookup; an error with anything else.
+          type: integer
         minimum:
           description: Floor applied to value_from results.
           type: number
