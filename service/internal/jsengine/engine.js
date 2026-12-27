@@ -1,4 +1,4 @@
-// 521-engine commit f6374d21f98be87be62f08187eff68722a3828d6
+// 521-engine commit 40d9b3f6157a32c9d2f1ceb05b7278a341b7cb83
 // 521-engine for goja: go run . bundle <root> in 521-engine/goja wrote this; don't edit it by hand.
 'use strict';
 const { refsOf, build } = (() => {
@@ -81,12 +81,14 @@ function build(root, steps, loadRecord, { registry, lists = {} } = {}) {
     if (record === undefined) missing.set(keyOf(ref), ref);
     return record;
   };
-  const addApp = (path, record, at, chain = new Set()) => {
+  // from: how it came, for the character document: { ref, slot, via } (the ref fetched, the slot or grant path, and the
+  // choice or grant that brought it).
+  const addApp = (path, record, at, chain = new Set(), from = {}) => {
     if (apps.size >= CAP) {
       if (!marks.some((m) => m.code === 'too_many_applications')) mark('too_many_applications', { cap: CAP, at: path });
       return false;
     }
-    apps.set(path, { record, level: at, chain: new Set([...chain, record.id]) });
+    apps.set(path, { record, level: at, chain: new Set([...chain, record.id]), from });
     declare(record, path);
     for (const g of record.grants ?? []) {
       if ((g.level ?? 0) > level) continue;
@@ -95,7 +97,7 @@ function build(root, steps, loadRecord, { registry, lists = {} } = {}) {
       if (granted === null) mark('no_such_record', { app: gpath, ref: g.ref });
       if (!granted) continue;
       if (apps.get(path).chain.has(granted.id)) mark('grant_loop', { app: gpath, record: granted.id });
-      else addApp(gpath, granted, Math.max(g.level ?? 0, at), apps.get(path).chain);
+      else addApp(gpath, granted, Math.max(g.level ?? 0, at), apps.get(path).chain, { ref: g.ref, slot: gpath, via: g });
     }
     return true;
   };
@@ -121,7 +123,7 @@ function build(root, steps, loadRecord, { registry, lists = {} } = {}) {
       if (s.params.replaces !== undefined || s.params.worn !== undefined) return wait(s, 'replaces and worn are not supported yet'), false;
       const record = fetch(s.params.item);
       if (!record) return wait(s, record === null ? 'no such record' : 'not fetched'), false;
-      return addApp(s.id, record, 1) || capped();
+      return addApp(s.id, record, 1, undefined, { ref: s.params.item }) || capped();
     }
     if (s.kind !== 'choice') return wait(s, `${s.kind} steps are not supported yet`), false;
     const { slot, pick } = s.params ?? {};
@@ -144,7 +146,7 @@ function build(root, steps, loadRecord, { registry, lists = {} } = {}) {
     if (!('value' in pick)) {
       const record = fetch(pick);
       if (!record) return wait(s, record === null ? 'no such record' : 'not fetched'), false;
-      return addApp(s.id, record, at) || capped();
+      return addApp(s.id, record, at, undefined, { ref: pick, slot, via: choice }) || capped();
     }
     if (typeof pick.value !== 'string' || !NAME.test(pick.value)) return wait(s, 'not a valid name'), false;
     const effects = filled(choice.effects ?? [], '{pick}', pick.value);
@@ -364,8 +366,8 @@ function build(root, steps, loadRecord, { registry, lists = {} } = {}) {
     missing: [...missing.values()],
     graph,
     level,
-    applications: [...apps].map(([path, { record, level: at }]) => ({ path, record: record.id, level: at })),
-    picks: picks.map((p) => ({ step: p.step.id, slot: p.slot, value: p.value, level: p.level })),
+    applications: [...apps].map(([path, { record, level: at, from }]) => ({ path, record, level: at, ...from })),
+    picks: picks.map((p) => ({ step: p.step.id, slot: p.slot, value: p.value, level: p.level, choice: p.choice })),
     steps: steps.map((s) => ({ id: s.id, ...status.get(s.id) })),
     marks,
     open,
@@ -462,7 +464,8 @@ class DAG {
   addDamage(name, { pointer, components }) {
     this.#changed();
     if (this.#damage.has(name) || this.#nodes.has(name)) throw new Error(`damage ${name} already exists`);
-    this.#checkPointer(`damage ${name}`, pointer);
+    // No pointer: a host places it and reads it through explain() (a character's Strikes, doc 14 §1).
+    if (pointer !== undefined) this.#checkPointer(`damage ${name}`, pointer);
     const saved = new Map(this.#nodes);
     const nodes = [];
     try {
@@ -662,7 +665,8 @@ class DAG {
     };
     const memo = this.#memo();
     for (const [name, { pointer }] of this.#nodes) if (pointer !== undefined) write(pointer, this.#explain(name, memo).resolved);
-    for (const name of this.#damage.keys()) {
+    for (const [name, { pointer: placed }] of this.#damage) {
+      if (placed === undefined) continue;
       const { pointer, components } = this.#explainDamage(name, memo);
       const hosted = this.#damage.get(name).components.length;
       components.slice(0, hosted).forEach((c, i) => c.passthrough || write(`${pointer}/${i}/formula`, c.formula));
@@ -677,16 +681,21 @@ class DAG {
 
   // A game object: its stacking rules, nodes, damage nodes and effects (ops add, set, append, rank and increase).
   // Effects take the object's id as source; a compute names a module in the registry.
-  // app: the application id (doc 14 §1). Effects' source becomes <id>@<app>, and {app} in a node name, target or from is
-  // filled with it. level: the application's level; an effect counts from the higher of it and its own level (§3).
+  // app: the application id (doc 14 §1). Effects' source becomes <id>@<app>, and {app} in a node's or damage's name or
+  // pointer, a target, a from or args is filled with it. level: the application's level; an effect counts from the
+  // higher of it and its own level (§3).
   // All or nothing: if any part throws, the DAG is left as it was.
   load(obj, registry, { app, level } = {}) {
     if (app !== undefined && (typeof app !== 'string' || app === '')) throw new Error(`${obj.id}: app must be a non-empty string`);
     if (level !== undefined && !(Number.isInteger(level) && level >= 0)) throw new Error(`${obj.id}: level must be a whole number, 0 or more`);
     const fill = (s) => (app === undefined || typeof s !== 'string' || !s.includes('{app}') ? s : s.replaceAll('{app}', () => app));
-    if (app !== undefined && Object.keys(obj.nodes ?? {}).some((n) => n.includes('{app}'))) {
-      obj = { ...obj, nodes: obj.nodes && Object.fromEntries(Object.entries(obj.nodes).map(([n, v]) => [fill(n), v])) };
-    }
+    // {app} in a node's or damage's name and pointer: each copy of a record gets its own, in the graph and the document.
+    // In a pointer the path is one segment, so its / and ~ are escaped (RFC 6901): a granted item's is root/x/fist.
+    const segment = app?.replaceAll('~', '~0').replaceAll('/', '~1');
+    const own = (list) => Object.fromEntries(Object.entries(list).map(([n, v]) => [fill(n), v?.pointer?.includes?.('{app}') ? { ...v, pointer: v.pointer.replaceAll('{app}', () => segment) } : v]));
+    const mine = (list) => app !== undefined && Object.entries(list ?? {}).some(([n, v]) => n.includes('{app}') || v?.pointer?.includes?.('{app}'));
+    if (mine(obj.nodes)) obj = { ...obj, nodes: own(obj.nodes) };
+    if (mine(obj.damage)) obj = { ...obj, damage: own(obj.damage) };
     this.#changed();
     // Damage and appends rewrite other damage's nodes, so those objects save everything. The rest only add nodes and
     // push modifiers, which undo by name and by length (a character loads ~120 objects; copying every map each time
@@ -1087,7 +1096,7 @@ class Registry {
 
 return { Registry };
 })();
-const { tagItems, untagItems, proseSpan, moveItem, applyStep } = (() => {
+const { tagItems, untagItems, raisedNote, shieldStats, strikeTraits, strikeLabel, modeKind, gearEntry, gearKind, proseSpan, moveItem, applyStep } = (() => {
 // Monster Lab steps on a pfsrd2 creature document (521-architect monster-lab.md §1-2).
 // Targets are JSON Pointers in which a list item is written @<lab_id>, never by index.
 // applyStep never changes its input and never throws for a step it can't apply.
@@ -1288,7 +1297,8 @@ function itemRunes(item) {
     const dice = mode.damage?.[0]?.dice_count;
     return { potency: itemBonus(mode.modifiers, 'attack'), dice: Number.isInteger(dice) && dice > 0 ? dice : 1, resilient: 0 };
   }
-  return { potency: itemBonus(sb.defense.modifiers, 'ac'), dice: 1, resilient: itemBonus(sb.defense.modifiers, 'save') };
+  // Not a weapon: armor or a shield, or a character's plain gear (a backpack), which has no defense.
+  return { potency: itemBonus(sb.defense?.modifiers, 'ac'), dice: 1, resilient: itemBonus(sb.defense?.modifiers, 'save') };
 }
 const GRADES = 'lesser|moderate|greater|major|true';
 // A composed item's property runes (data API /items/apply records them in stat_block.runes), lowercased.
@@ -1379,6 +1389,21 @@ const templateDamage = (d) => isObject(d) && !d.damage_type && /^[+\-−–]\d+$
 // A runed weapon's gear entry links its runes too ('striking', then 'warhammer'), so any Weapons link counts.
 const weaponGear = (g) => !g.links?.length || g.links.some((l) => l?.['game-obj'] === 'Weapons');
 
+// A Strike's traits, for one of a catalog weapon's modes, and its label. Shared with the character document
+// (pf2e/character.js), so a character's Strike and a Monster Lab creature's read the same.
+function strikeTraits(item, mode, kind) {
+  // A printed Strike never lists its weapon's rarity (none of the 9,140 in pfsrd2-data does).
+  const traits = copy(item.stat_block.traits ?? []).filter((t) => !RARITIES.includes(lower(t?.name)));
+  for (const t of Array.isArray(mode.traits) ? mode.traits : []) if (!traits.some((x) => lower(x?.name) === lower(t?.name))) traits.push(copy(t));
+  // A weapon entry writes a distance '20 ft.'; a printed Strike writes '20 feet' (760 of the 773 thrown, volley
+  // and scatter values in pfsrd2-data).
+  for (const t of traits) if (typeof t?.value === 'string') t.value = t.value.replace(/\b(\d+) ft\./g, '$1 feet');
+  if (kind === 'ranged' && Number.isFinite(mode.range?.range)) traits.push({ name: 'Range', value: `increment ${mode.range.range} feet` });
+  return traits;
+}
+const strikeLabel = (kind) => (kind === 'melee' ? 'Melee' : 'Ranged');
+const modeKind = (mode) => (mode?.subtype === 'ranged' ? 'ranged' : 'melee');
+
 // A new Strike, based on the Strike it replaces, else the creature's best printed Strike of the same kind (a weapon's if it has one):
 // the die, damage type and traits are the item's (less its rarity), and its attack attribute, Strength damage and runes are re-based.
 function equipWeapon(out, item, replaces) {
@@ -1391,7 +1416,7 @@ function equipWeapon(out, item, replaces) {
   const usableOf = (kind) => actions.filter(({ attack: a }) => a?.attack_type === kind && Number.isInteger(a.bonus?.bonuses?.[0]) && DICE.test(a.damage?.[0]?.formula ?? ''));
   // A combination weapon has a mode per kind (melee and ranged), each with its own damage, traits and range; each
   // becomes its own Strike, as printed creatures carry them (Ambrost Mugland's cane pistol).
-  const modes = item.stat_block.offense.weapon_modes.filter(isObject).map((mode) => ({ mode, kind: mode.subtype === 'ranged' ? 'ranged' : 'melee' }));
+  const modes = item.stat_block.offense.weapon_modes.filter(isObject).map((mode) => ({ mode, kind: modeKind(mode) }));
   if (modes.length === 0) return { status: 'failed', reason: `${item.name} has no weapon modes` };
   const swap = replaces === undefined ? -1 : actions.findIndex((x) => x.lab_id === replaces);
   if (replaces !== undefined && swap < 0) return { status: 'waiting', reason: `${nameOf(replaces)}: no longer on the creature` };
@@ -1416,13 +1441,7 @@ function equipWeapon(out, item, replaces) {
     const [, count, , refFlat = 0] = ref.damage[0].formula.match(DICE);
     const die = Number.isInteger(mode.damage?.[0]?.die_size) ? mode.damage[0].die_size : (mode.damage?.[0]?.formula ?? '').match(DICE)?.[2];
     if (!die) return { reason: `${item.name} has no damage dice`, broken: true };
-    // A printed Strike never lists its weapon's rarity (none of the 9,140 in pfsrd2-data does).
-    const traits = copy(item.stat_block.traits ?? []).filter((t) => !RARITIES.includes(lower(t?.name)));
-    for (const t of Array.isArray(mode.traits) ? mode.traits : []) if (!traits.some((x) => lower(x?.name) === lower(t?.name))) traits.push(copy(t));
-    // A weapon entry writes a distance '20 ft.'; a printed Strike writes '20 feet' (760 of the 773 thrown, volley
-    // and scatter values in pfsrd2-data).
-    for (const t of traits) if (typeof t?.value === 'string') t.value = t.value.replace(/\b(\d+) ft\./g, '$1 feet');
-    if (kind === 'ranged' && Number.isFinite(mode.range?.range)) traits.push({ name: 'Range', value: `increment ${mode.range.range} feet` });
+    const traits = strikeTraits(item, mode, kind);
     const str = Number.isInteger(sb.statistics?.str) ? sb.statistics.str : 0;
     const flat = Number(refFlat) - strDamage(kind, ref.traits, str) + strDamage(kind, traits, str);
     const was = gearOf(ref) ?? { potency: 0, dice: 1 };
@@ -1433,7 +1452,7 @@ function equipWeapon(out, item, replaces) {
     const first = ref.bonus.bonuses[0] - attackAttr(ref.traits) + attackAttr(traits) - was.potency + runes.potency;
     const dice = Math.max(1, Number(count) - was.dice + runes.dice);
     const step = hasTrait(traits, 'agile') ? 4 : 5;
-    const label = kind === 'melee' ? 'Melee' : 'Ranged';
+    const label = strikeLabel(kind);
     return {
       ref,
       strike: {
@@ -2276,7 +2295,179 @@ function applyStep(doc, step) {
   return done(out);
 }
 
-return { tagItems, untagItems, proseSpan, moveItem, applyStep };
+return { tagItems, untagItems, raisedNote, shieldStats, strikeTraits, strikeLabel, modeKind, gearEntry, gearKind, proseSpan, moveItem, applyStep };
+})();
+const { SIZE_AT, characterDocument } = (() => {
+// The character document (format 0.1, labs.md §7 and §13 step 3; doc 14, step 4 PR 4): build()'s result written as
+// a pf2e stat block plus the character section. The wrappers are fixed here; the facts (size, traits, languages,
+// sources) come from the published records the applications carry (record.json); the numbers come from the graph.
+// Every list is in a fixed order, whatever order the steps were stored in.
+
+
+const ATTRIBUTES = ['str', 'dex', 'con', 'int', 'wis', 'cha'];
+const KINDS = ['ancestry', 'class', 'skill', 'general', 'archetype', 'bonus'];
+const TOP = ['ancestry', 'heritage', 'background', 'class'];
+// Ranks the character section always lists; skills and weapon groups list only trained or better (the schema).
+const RANKS = {
+  perception: 0, saves: { fortitude: 0, reflex: 0, will: 0 }, class_dc: 0,
+  armor: { unarmored: 0, light: 0, medium: 0, heavy: 0 }, weapons: { unarmed: 0, simple: 0, martial: 0, advanced: 0 },
+  weapon_groups: {}, skills: {},
+};
+// An ancestry's or heritage's rarity is about access to it, not a trait of the character (521-architect, PR 4).
+const RARITY = new Set(['common', 'uncommon', 'rare', 'unique']);
+
+const cmp = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+const section = (subtype, rest = {}) => ({ ...rest, subtype, type: 'stat_block_section' });
+const title = (id) => id.split('_').map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(' ');
+// Names by name, Common first (languages).
+const byName = (first) => (a, b) => (b.name === first) - (a.name === first) || cmp(a.name, b.name);
+
+// The ref the character section shows: a published ref as the step had it, or a user-written record's { name, lab }.
+const refOf = (a) => (a.ref?.lab ? { name: a.record.name ?? a.ref.json?.name, lab: a.ref.lab } : a.ref);
+
+// Size (Devon, #98): one printed size is the character's. An ancestry that prints several (Automaton, Fleshwarp: Medium
+// or Small; Awakened Animal: Tiny to Large) gives no default, so its overlay must offer them as a choice at
+// SIZE_AT; until it's answered the block shows them as printed ('Medium or Small'), and build() lists the slot open.
+const SIZE_AT = '/stat_block/creature_type/size';
+const SIZES = ['tiny', 'small', 'medium', 'large', 'huge', 'gargantuan'];
+function sizeOf(app, ancestry, picks) {
+  const sizes = Array.isArray(ancestry.sizes) ? ancestry.sizes : [];
+  if (sizes.length <= 1) return sizes[0] ?? 'Medium';
+  const choice = (app.record.choices ?? []).find((c) => c.at === SIZE_AT);
+  if (!choice) throw new Error(`${app.record.id}: ${app.record.json?.name ?? app.record.name ?? 'the ancestry'} prints ${sizes.length} sizes, so its overlay needs a choice at ${SIZE_AT}`);
+  const pick = picks.filter((p) => p.slot === `${app.path}/${choice.id}`).sort((a, b) => cmp(a.step, b.step))[0];
+  // A pick that no longer fits stays applied (Devon, doc 14 §5): any of the six sizes shows, though build() marks one
+  // the ancestry doesn't print off_list; anything else keeps the printed alternatives.
+  const picked = pick && (sizes.find((s) => s.toLowerCase() === pick.value) ?? (SIZES.includes(pick.value) ? title(pick.value) : undefined));
+  return picked ?? `${sizes.slice(0, -1).join(', ')}${sizes.length > 2 ? ',' : ''} or ${sizes.at(-1)}`;
+}
+
+function characterDocument(result, { name, license } = {}) {
+  const { graph, applications, picks } = result;
+  const has = new Set(graph.names());
+  const value = (n) => (has.has(n) ? graph.resolve(n) : 0);
+  // The application answering root/<slot>: the smallest step id if a slot was answered twice (marked by build()).
+  const top = Object.fromEntries(TOP.map((t) => [t, applications.filter((a) => a.slot === `root/${t}`).sort((a, b) => cmp(a.path, b.path))[0]]));
+  const ancestry = top.ancestry?.record.json?.ancestry ?? {};
+  const size = sizeOf(top.ancestry, ancestry, picks);
+
+  const sources = [];
+  for (const t of TOP) {
+    for (const s of top[t]?.record.json?.sources ?? []) if (!sources.some((o) => o.name === s.name && o.page === s.page)) sources.push(s);
+  }
+  const traits = (ancestry.traits ?? []).filter((t) => !RARITY.has(String(t.name).toLowerCase())).map((t) => ({ name: t.name, type: 'trait' }));
+  const languages = [
+    ...(ancestry.languages?.granted ?? []).map((l) => l.name),
+    ...picks.filter((p) => p.choice.from?.list === 'languages').map((p) => title(p.value)),
+  ].filter((l, i, all) => all.indexOf(l) === i).map((l) => section('language', { name: l })).sort(byName('Common'));
+  const senses = (ancestry.senses ?? []).map((s) => section('ability', { name: s.name, ability_type: 'special_sense' }));
+
+  const stat_block = {
+    name, type: 'stat_block', sources,
+    creature_type: section('creature_type', {
+      name: 'creature_type', level: 0, size, rarity: 'Common',
+      // As on every monster in pfsrd2-data: each trait name but size, rarity and alignment, which a character's traits lack.
+      creature_types: traits.map((t) => t.name), traits,
+    }),
+    senses: section('senses', { perception: section('perception', { value: 0 }), ...(senses.length ? { special_senses: senses } : {}) }),
+    statistics: section('statistics', {
+      ...Object.fromEntries(ATTRIBUTES.map((a) => [a, 0])), skills: [],
+      ...(languages.length ? { languages: section('languages', { languages }) } : {}),
+    }),
+    defense: section('defense', {
+      ac: section('armor_class', { value: 0 }),
+      saves: section('saves', Object.fromEntries([['fort', 'Fort'], ['ref', 'Ref'], ['will', 'Will']].map(([k, n]) => [k, section('save', { name: n, value: 0 })]))),
+      hitpoints: [section('hitpoints', { hp: 0 })],
+    }),
+    offense: section('offense', {
+      speed: section('speeds', { movement: [section('speed', { movement_type: 'walk', name: '', value: 0 })] }),
+      offensive_actions: [],
+    }),
+    gear: [],
+  };
+
+  const proficiencies = JSON.parse(JSON.stringify(RANKS)); // goja has no structuredClone
+  for (const n of has) {
+    if (!n.startsWith('rank.')) continue;
+    // Only the schema's places: a rank RANKS lists, or a trained skill or weapon group. Any other rank node stays out.
+    const keys = n.slice(5).split('.');
+    const parent = keys.slice(0, -1).reduce((o, k) => o?.[k], proficiencies);
+    const k = keys.at(-1);
+    const listed = keys.length === 2 && (keys[0] === 'skills' || keys[0] === 'weapon_groups');
+    if (!parent || typeof parent !== 'object' || typeof parent[k] === 'object') continue;
+    const r = graph.resolve(n);
+    if (Object.hasOwn(parent, k) || (listed && r > 0)) parent[k] = r;
+  }
+  for (const list of ['skills', 'weapon_groups']) proficiencies[list] = Object.fromEntries(Object.entries(proficiencies[list]).sort(([a], [b]) => cmp(a, b)));
+
+  const key = picks.filter((p) => p.slot.endsWith('/key-attribute')).sort((a, b) => cmp(a.step, b.step))[0];
+  const character = {
+    ...Object.fromEntries(TOP.map((t) => [t, top[t] ? refOf(top[t]) : null])),
+    key_attribute: key?.value ?? null,
+    class_dc: 0,
+    proficiencies,
+    attribute_boosts: picks.filter((p) => (p.choice.effects ?? []).some((e) => e.target === 'attributes.{pick}'))
+      .map((p) => ({ level: p.level, slot: p.slot, attribute: p.value }))
+      .sort((a, b) => a.level - b.level || cmp(a.slot, b.slot) || ATTRIBUTES.indexOf(a.attribute) - ATTRIBUTES.indexOf(b.attribute)),
+    feats: applications.filter((a) => a.record.type === 'feat')
+      .map((a) => ({ level: a.level, kind: KINDS.includes(a.via?.feat_kind) ? a.via.feat_kind : 'bonus', slot: a.slot, feat: refOf(a), path: a.path }))
+      .sort((a, b) => a.level - b.level || KINDS.indexOf(a.kind) - KINDS.indexOf(b.kind) || cmp(a.slot, b.slot) || cmp(a.path, b.path)).map(({ path, ...f }) => f),
+    class_features: applications.filter((a) => a.record.type === 'class_feature')
+      .map((a) => ({ level: a.level, slot: a.slot, name: a.record.name, path: a.path }))
+      .sort((a, b) => a.level - b.level || cmp(a.slot, b.slot) || cmp(a.path, b.path)).map(({ path, ...f }) => f),
+  };
+
+  const doc = graph.applyTo({ name, type: 'character', ...(license ? { license } : {}), stat_block, character });
+  const sb = doc.stat_block;
+  for (const m of sb.offense.speed.movement) m.name = `${m.value} feet`;
+
+  // Gear: everything equipped (an equip step's application) that has a published record, by step id. Strikes: every
+  // application whose overlay lists them, equipped or granted (a heritage's claws), by application path (so by the
+  // step that brought it, a grant under its record's step), then the overlay's order
+  // (strikes: { <id>: { mode, kind } }). The printed parts come from the published record, the numbers from its
+  // nodes (doc 14 §1).
+  const byPath = (a, b) => cmp(a.path, b.path);
+  const equipped = applications.filter((a) => a.slot === undefined && a.path !== 'root' && a.record.json?.stat_block).sort(byPath);
+  for (const a of equipped) {
+    const entry = gearEntry(a.record.json);
+    if (gearKind(a.record.json) === 'shield' && shieldStats(a.record.json).length) entry.modifiers = shieldStats(a.record.json);
+    sb.gear.push(entry);
+  }
+  for (const a of applications.filter((x) => x.record.strikes).sort(byPath)) {
+    const item = a.record.json;
+    for (const [id, s] of Object.entries(a.record.strikes)) {
+      const mode = (item?.stat_block?.offense?.weapon_modes ?? []).find((m) => m?.subtype === s?.mode);
+      // A mistake in the overlay, not in the build: say so.
+      if (!mode) throw new Error(`${a.record.id}: Strike ${id} uses weapon mode ${JSON.stringify(s?.mode)}, which ${item?.name ?? 'its published record'} lacks`);
+      const at = modeKind(mode) === 'ranged' ? 'ranged' : s.kind ?? 'melee';
+      const n = `strikes.${a.path}.${id}`;
+      const label = strikeLabel(at);
+      const damage = has.has(`${n}.damage.0.count`) ? graph.explain(`${n}.damage`).components.filter((c) => !c.passthrough) : [];
+      sb.offense.offensive_actions.push(section('offensive_action', {
+        name: label, offensive_action_type: 'attack',
+        attack: section('attack', {
+          name: label, attack_type: at, weapon: String(item.name).toLowerCase(),
+          bonus: section('attack_bonus', { bonuses: ['attack', 'map2', 'map3'].map((k) => value(`${n}.${k}`)) }),
+          // A component keeps its other fields (persistent, notes), as applyTo keeps an appended one's.
+          damage: damage.map(({ formula, type, source, count, die, flat, ...rest }) => section('attack_damage', { ...rest, formula, damage_type: type })),
+          traits: strikeTraits(item, mode, at),
+        }),
+      }));
+    }
+  }
+  // A shield adds AC only while raised: an AC note, as on a creature (the first shield equipped).
+  const shield = equipped.find((a) => gearKind(a.record.json) === 'shield');
+  const bonus = shield?.record.json.stat_block.defense?.ac_bonus?.bonus_value;
+  if (Number.isFinite(bonus)) sb.defense.ac.modifiers = [raisedNote(sb.defense.ac.value + bonus)];
+  // Skills: trained or better, by name; a Lore by its label (doc 14 §2), else its id in title case.
+  sb.statistics.skills = Object.keys(proficiencies.skills).map((s) => {
+    const label = graph.explain(`rank.skills.${s}`).data?.label;
+    return section('skill', { name: label && label !== s ? label : title(s), value: value(`skills.${s}`) });
+  }).sort((a, b) => cmp(a.name, b.name));
+  return doc;
+}
+
+return { SIZE_AT, characterDocument };
 })();
 const { CHECKS_AND_DCS, condition, removeCondition } = (() => {
 // Remastered conditions (Player Core) as game objects. Effects name generic nodes, never document paths,
@@ -3208,39 +3399,53 @@ function applyAddModifier(rv, eff) {
   set(rv, [...(Array.isArray(get(rv)) ? get(rv) : []), { ...(isObject(eff.modifier) ? eff.modifier : {}) }]);
 }
 
-// remove_item: drops the strings and items named exactly eff.name.
+// remove_item: drops the strings and items named exactly eff.name, or any of eff.names (c6b6: one effect for a
+// family's ~170 living traits, the same as one remove_item per name). Never both, and names is a non-empty list of
+// strings, so a mistake fails instead of removing nothing.
+function removedNames(eff) {
+  if (eff.names === undefined) return [eff.name ?? ''];
+  if (eff.name !== undefined) throw new Error('remove_item: name and names together');
+  if (!Array.isArray(eff.names) || eff.names.length === 0 || !eff.names.every((n) => typeof n === 'string')) {
+    throw new Error('remove_item: names must be a non-empty list of strings');
+  }
+  return eff.names;
+}
+const named = (e, names) => (typeof e === 'string' ? names.has(e) : isObject(e) && typeof e.name === 'string' && names.has(e.name));
 function applyRemoveItem(rv, eff) {
+  const names = new Set(removedNames(eff));
   const arr = get(rv);
   if (!Array.isArray(arr)) return;
-  const name = eff.name ?? '';
-  set(rv, arr.filter((e) => (typeof e === 'string' ? e !== name : !isObject(e) || typeof e.name !== 'string' || e.name !== name)));
+  set(rv, arr.filter((e) => !named(e, names)));
 }
 
-// a2cw: whether a remove_item would find nothing to remove. A false conditional isn't missing; a target that
-// resolves to nothing, or to no list, is; with several lists (a wildcard), it's missing only if none has the name.
-// The name matches exactly, as remove_item's does.
-// A removal whose target can't be read isn't reported: this only reports, and applying it fails as it always has.
+// a2cw: the names a remove_item would find nothing to remove for, in its order (each of names, c6b6). A false
+// conditional misses none; a target that resolves to nothing, or to no list, misses all; with several lists (a
+// wildcard), a name is missing only if no list has it. Names match exactly, as remove_item's do.
+// A removal whose target or names can't be read isn't reported: this only reports, and applying it fails as it
+// always has.
 function removalMissing(statBlock, eff) {
   try {
     return removalMissingNow(statBlock, eff);
   } catch {
-    return false;
+    return [];
   }
 }
 function removalMissingNow(statBlock, eff) {
+  const names = removedNames(eff);
   const wild = typeof eff.target === 'string' && eff.target.includes('[*]');
-  if (!wild && !evaluateConditional(statBlock, eff.conditional)) return false;
+  if (!wild && !evaluateConditional(statBlock, eff.conditional)) return [];
   const resolved = resolvePath(statBlock, eff.target);
   const lists = wild ? resolved.filter((rv) => evaluateConditional(statBlock, eff.conditional, rv.index)) : resolved;
-  if (resolved.length > 0 && lists.length === 0) return false;
-  const name = eff.name ?? '';
-  return !lists.some((rv) => Array.isArray(get(rv)) && get(rv).some((e) => (typeof e === 'string' ? e === name : isObject(e) && e.name === name)));
+  if (resolved.length > 0 && lists.length === 0) return [];
+  const have = new Set(lists.flatMap((rv) => (Array.isArray(get(rv)) ? get(rv) : [])
+    .map((e) => (typeof e === 'string' ? e : isObject(e) && typeof e.name === 'string' ? e.name : undefined))));
+  return names.filter((n) => !have.has(n));
 }
 // The names an option's removals would miss, in effect order, once each.
 function missingNames(statBlock, effects) {
   const names = [];
   for (const eff of effects) {
-    if (isObject(eff) && eff.operation === 'remove_item' && !names.includes(eff.name ?? '') && removalMissing(statBlock, eff)) names.push(eff.name ?? '');
+    if (isObject(eff) && eff.operation === 'remove_item') for (const n of removalMissing(statBlock, eff)) if (!names.includes(n)) names.push(n);
   }
   return names;
 }
@@ -3636,6 +3841,8 @@ function applyEffectGroup(statBlock, effects) {
 // Go's containsWildcard counts [*] only; a filter target goes through applySingleEffect.
 function applyChange(statBlock, change, pool, sections) {
   const level = statBlock.creature_type?.level;
+  // A malformed remove_item fails before anything applies, even where its target resolves to nothing (c6b6).
+  for (const eff of change.effects ?? []) if (isObject(eff) && eff.operation === 'remove_item') removedNames(eff);
   for (const effects of groupEffects(change.effects ?? [])) {
     if (effects[0].operation === 'add_items') {
       for (const eff of effects) {
@@ -3963,8 +4170,8 @@ function applySelections(working, rules, chosen, pool, sections, resolveSpell, p
     const before = patches?.snapshot(unitsOf(effects));
     for (const [i, eff] of effects.entries()) {
       let e = eff;
-      if (from[i] !== undefined && isObject(e) && e.operation === 'remove_item' && removalMissing(statBlock, e)) {
-        missing.push({ selection_id: choice.id, option_index: from[i], name: e.name ?? '', target: e.target ?? '' });
+      if (from[i] !== undefined && isObject(e) && e.operation === 'remove_item') {
+        for (const name of removalMissing(statBlock, e)) missing.push({ selection_id: choice.id, option_index: from[i], name, target: e.target ?? '' });
       }
       if (renames.size > 0 && typeof e.source === 'string' && e.source !== '') {
         let source = e.source;
