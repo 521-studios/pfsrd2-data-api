@@ -1275,7 +1275,8 @@ func applyAddItems(statBlock map[string]any, eff Effect, pool []any, sections []
 }
 
 // appendItemsAt appends items to the array(s) at target, creating the array
-// when absent and skipping items whose name already exists there. Locations
+// on every match that lacks one (oi7i: Orochi's body has no list, its head
+// does) and skipping items whose name already exists there. Locations
 // never share item maps — a [*] target (e.g. multi-headed creatures'
 // hitpoints entries) gets an independent copy per location. A target that
 // neither resolves nor can be created is a template-data error (a silent
@@ -1285,7 +1286,8 @@ func appendItemsAt(statBlock map[string]any, target string, items []any) error {
 	if err != nil {
 		return fmt.Errorf("resolve add_items target %q: %w", target, err)
 	}
-	if len(resolved) == 0 {
+	// A target ending in [*] or a filter names elements, not a list to make.
+	if len(resolved) == 0 || !strings.HasSuffix(target, "]") {
 		resolved = resolveOrCreate(statBlock, target)
 	}
 	if len(resolved) == 0 {
