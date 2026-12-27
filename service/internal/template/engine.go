@@ -800,6 +800,23 @@ func applySizeIncrement(statBlock map[string]any, rv ResolvedValue, eff Effect) 
 	return nil
 }
 
+// adjusted is v plus adj, clamped to the effect's minimum and then its maximum.
+// "Increase by 10 feet or to 40 feet, whichever is higher" floors an increase at
+// the minimum. "Reduce by 10 feet, to a minimum of 15 feet" floors a reduction
+// too, but never raises a value already under it (9ll5). With value_from, the
+// minimum belongs to the computed adjustment (withComputedValue), not the result.
+func adjusted(v, adj float64, eff Effect) float64 {
+	next := v + adj
+	if eff.Minimum != nil && eff.ValueFrom == "" {
+		floor := *eff.Minimum
+		if adj < 0 {
+			floor = min(v, floor)
+		}
+		next = max(next, floor)
+	}
+	return applyMaximum(next, eff.Maximum)
+}
+
 // applyAdjustment adds a numeric value to the resolved target.
 // For arrays of numbers (like bonuses [29, 24, 19]), it adds to each element.
 // After adjusting, updates sibling "text" fields that contain the old value.
@@ -812,16 +829,15 @@ func applyAdjustment(statBlock map[string]any, rv ResolvedValue, eff Effect, tex
 	current := rv.Get()
 	switch val := current.(type) {
 	case float64:
-		// Maximum caps the adjusted result (reinforcing-rune caps ship as a
-		// `maximum` on the effect); the sibling text syncs to the clamped value.
-		newVal := applyMaximum(val+adj, eff.Maximum)
+		// The sibling text syncs to the clamped value.
+		newVal := adjusted(val, adj, eff)
 		rv.Set(newVal)
 		texts.add(statBlock, eff.Target, rv, val, newVal)
 	case []any:
 		// Array of numbers (e.g., bonuses [29, 24, 19])
 		for i, elem := range val {
 			if num, ok := toFloat64(elem); ok {
-				val[i] = applyMaximum(num+adj, eff.Maximum)
+				val[i] = adjusted(num, adj, eff)
 			}
 		}
 	default:
