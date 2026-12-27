@@ -1,4 +1,4 @@
-// 521-engine commit 6c4314d80e831bd3208a74b9ab914d577573c53f
+// 521-engine commit f6374d21f98be87be62f08187eff68722a3828d6
 // 521-engine for goja: go run . bundle <root> in 521-engine/goja wrote this; don't edit it by hand.
 'use strict';
 const { refsOf, build } = (() => {
@@ -2012,6 +2012,37 @@ function languageSlot(languages, item) {
   return at < 0 ? languages.length : at;
 }
 
+// A Strike's traits and damage (tvdz, for Monster Lab's Strike editing).
+const STRIKE_LIST = /^(\/stat_block\/offense\/offensive_actions\/\d+\/attack)\/(traits|damage)$/;
+const signed = (n) => (n >= 0 ? `+${n}` : String(n));
+// A trait added to a Strike goes in name order, as 4,568 of 4,693 published Strikes with two or more print them.
+const strikeTraitSlot = (traits, item) => {
+  const i = traits.findIndex((t) => lower(t?.name) > lower(item.name));
+  return i < 0 ? traits.length : i;
+};
+// Damage with a formula goes before the first entry that is only an effect ('plus 1d6 bleed plus Grab'), as 2,591 of
+// 2,598 published Strikes with an effect print it.
+const strikeDamageSlot = (damage, item) => {
+  const i = item.formula === undefined ? -1 : damage.findIndex((d) => d?.formula === undefined && d?.effect !== undefined);
+  return i < 0 ? damage.length : i;
+};
+// Agile added or taken away: the second and third attacks follow the first at the new penalty (4 apart with agile,
+// 5 without), but only if they were printed at the standard spacing for the old state; 7 of 7,526 published Strikes
+// aren't, and those are left as printed. The bonus link's printed text ('+22/+17') follows when it matched.
+function reworkAgile(attack, had) {
+  const now = hasTrait(attack?.traits, 'agile');
+  const b = attack?.bonus?.bonuses;
+  if (now === had || !Array.isArray(b) || !b.every(Number.isInteger) || b.length < 2) return;
+  const [was, step] = had ? [4, 5] : [5, 4];
+  if (b.some((x, i) => x !== b[0] - i * was)) return;
+  const text = b.slice(1).map(signed).join('/');
+  attack.bonus.bonuses = b.map((x, i) => b[0] - i * step);
+  const link = attack.bonus.link;
+  const next = attack.bonus.bonuses.slice(1).map(signed).join('/');
+  if (link?.alt === text) link.alt = next;
+  if (link?.name === text) link.name = next;
+}
+
 // remove: takes out the list item at target (@<lab_id>), and a trait's name from creature_types.
 function removeStep(doc, { target }) {
   const out = copy(doc);
@@ -2026,7 +2057,10 @@ function removeStep(doc, { target }) {
     removeSpell(rank[1].split('/').slice(1).reduce((v, k) => v[k], out), Number(rank[2]), key);
     return { doc: out, status: 'applied' };
   }
+  const strike = STRIKE_LIST.exec(pointer.slice(0, pointer.lastIndexOf('/')));
+  const had = strike && hasTrait(parent, 'agile');
   const [gone] = parent.splice(key, 1);
+  if (strike?.[2] === 'traits') reworkAgile(valueAt(out, strike[1].slice(1)), had);
   dropCreatureType(out, pointer, gone);
   if (TRAITS.test(pointer)) syncCreatureType(out);
   return { doc: out, status: 'applied' };
@@ -2125,6 +2159,8 @@ function addStep(doc, { section, item, replaces }, id) {
   const list = parent[key];
   if (!Array.isArray(list)) return fail(`${section} is not a list`);
   if (list.some((x) => !isObject(x))) return fail(`${section} holds plain values, not items`);
+  const strike = STRIKE_LIST.exec(at.pointer);
+  const had = strike && hasTrait(list, 'agile');
   // replaces, outside a spell_list: the lab id of an item taken out in the same step (a borrowed claw for the
   // creature's own). For offensive_actions and the three ability lists it may be in any of the four, since one
   // creature's automatic ability is another's reactive one; for any other list, in this one. An ability put into
@@ -2142,7 +2178,7 @@ function addStep(doc, { section, item, replaces }, id) {
     dropCreatureType(out, `${at.pointer}/${i}`, gone);
     const placed = (at.pointer === '/stat_block/offense/offensive_actions'
       && (item.offensive_action_type === 'spells' || (item.offensive_action_type === 'attack' && STRIKE_ORDER.includes(item.attack?.attack_type))))
-      || at.pointer === TRAIT_LIST || at.pointer === LANGUAGE_LIST;
+      || at.pointer === TRAIT_LIST || at.pointer === LANGUAGE_LIST || strike?.[2] === 'traits';
     if (from === list && !placed) slot = i;
   }
   if (SPELL_LIST.test(at.pointer)) {
@@ -2166,7 +2202,10 @@ function addStep(doc, { section, item, replaces }, id) {
   else if (actions && item.offensive_action_type === 'spells') list.splice(spellEntrySlot(list), 0, added);
   else if (at.pointer === TRAIT_LIST) list.splice(traitSlot(list, item), 0, added);
   else if (at.pointer === LANGUAGE_LIST) list.splice(languageSlot(list, item), 0, added);
+  else if (strike?.[2] === 'traits') list.splice(strikeTraitSlot(list, item), 0, added);
+  else if (strike?.[2] === 'damage') list.splice(strikeDamageSlot(list, item), 0, added);
   else list.push(added);
+  if (strike?.[2] === 'traits') reworkAgile(valueAt(out, strike[1].slice(1)), had);
   if (TRAITS.test(at.pointer)) syncCreatureType(out);
   return { doc: out, status: 'applied' };
 }
@@ -3710,8 +3749,7 @@ function applyAddItems(statBlock, effect, pool, sections) {
 
 // ---- the undead strip (Go's undead_strip.go) ----
 
-// When a template makes a living creature undead, the base creature's creature-type traits (humanoid, animal; not
-// undead, and ancestry traits stay) go, as do its abilities that need a living body: a disease, an olfactory aura,
+// When a template makes a living creature undead, its abilities that need a living body go: a disease, an olfactory aura,
 // Deep Breath and Hold Breath, and on a skeleton Swallow Whole. Abilities the template granted are kept by name
 // only in that a base ability of the same name goes too, as in Go.
 const traitNameOf = (t) => (typeof t === 'string' ? t : isObject(t) && typeof t.name === 'string' ? t.name : '');
@@ -3740,14 +3778,7 @@ function eachAbilityList(sb, fn) {
 const becameUndead = (base, result) => !hasTrait(creatureTraits(base), 'undead') && hasTrait(creatureTraits(result), 'undead');
 function stripUndead(base, result) {
   if (!becameUndead(base, result)) return;
-  const types = new Set(creatureTraits(base).filter((t) => isObject(t) && Array.isArray(t.classes) && t.classes.includes('creature_type'))
-    .map((t) => traitNameOf(t).toLowerCase()));
-  types.delete('undead');
-  for (const key of ['traits', 'creature_types']) {
-    if (isObject(result.creature_type) && Array.isArray(result.creature_type[key])) {
-      result.creature_type[key] = result.creature_type[key].filter((t) => !types.has(traitNameOf(t).toLowerCase()));
-    }
-  }
+  // Its creature types stay (Devon, kgnp, 2026-12-27): the template adds undead, as its text says, and drops none.
   const skeleton = hasTrait(creatureTraits(result), 'skeleton');
   const gone = new Set();
   eachAbilityList(base, (arr) => {
@@ -4036,7 +4067,7 @@ function applyTemplateNow(creature, template, selections, resolveSpell, recorder
   if (becameUndead(creature.stat_block, statBlock)) {
     const before = patches?.snapshot(STRIP_UNITS);
     stripUndead(creature.stat_block, statBlock);
-    patches?.add(before, { change_category: 'undead', text: "- Remove the base creature's creature-type traits and abilities that need a living body." });
+    patches?.add(before, { change_category: 'undead', text: "- Remove the base creature's abilities that need a living body." });
   }
   if (patches && !patches.complete()) {
     warn('patch document: a step changed a part of the stat block it was not expected to; recording it again in full');
