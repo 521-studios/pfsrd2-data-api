@@ -151,6 +151,11 @@ func (h *handler) search(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, err.Error(), http.StatusBadRequest)
 		return
 	}
+	appliesAsTemplate, err := queryFlag(r, "applies_as_template")
+	if err != nil {
+		jsonError(w, err.Error(), http.StatusBadRequest)
+		return
+	}
 	priceMin, err := queryCopper(r, "price_min")
 	if err != nil {
 		jsonError(w, err.Error(), http.StatusBadRequest)
@@ -189,6 +194,8 @@ func (h *handler) search(w http.ResponseWriter, r *http.Request) {
 		Limit:        queryInt(r, "limit", 20),
 		Offset:       queryInt(r, "offset", 0),
 		ApplicableTo: r.URL.Query().Get("applicable_to"),
+
+		AppliesAsTemplate: appliesAsTemplate,
 	}
 	result, err := db.Search(r.Context(), db.Global(), p)
 	if err != nil {
