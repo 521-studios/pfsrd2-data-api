@@ -48,6 +48,7 @@ func TestAddItemKeepsEachResistancesExceptions(t *testing.T) {
 		"other names are untouched by a join":   {[]any{fire, r(3, "except silver")}, r(7), []any{fire, r(7)}},
 		"a bare string of the name":             {[]any{"physical"}, r(5), []any{"physical"}},
 		"no value to raise":                     {[]any{noValue}, r(7), []any{noValue}},
+		"no value but an exception stays":       {[]any{entry("physical", "resistance", nil, "except silver")}, r(7), []any{entry("physical", "resistance", nil, "except silver"), r(7)}},
 		"no value on the item":                  {[]any{r(5, "except silver")}, noValue, []any{r(5, "except silver")}},
 		"a weakness alike":                      {[]any{entry("silver", "weakness", 5.0, "except fire")}, entry("Silver", "weakness", 10.0), []any{entry("Silver", "weakness", 10.0)}},
 		"a skill keeps its modifiers and raise": {[]any{entry("Stealth", "skill", 5.0, "except silver")}, entry("Stealth", "skill", 7.0), []any{entry("Stealth", "skill", 7.0, "except silver")}},
