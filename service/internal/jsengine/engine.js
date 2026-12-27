@@ -1,4 +1,4 @@
-// 521-engine commit 0adaf162cd1ad2b6dae321035c18e5ebbab2d2d7
+// 521-engine commit 084f586218d19727a0dd4719361bc3ed8ae41adf
 // 521-engine for goja: go run . bundle <root> in 521-engine/goja wrote this; don't edit it by hand.
 'use strict';
 const { refsOf, build } = (() => {
@@ -3958,7 +3958,9 @@ const OPERATIONS = {
 class ValueFromMissing extends Error {}
 class ValueFromShape extends Error {}
 // Go's tables for the *_for_level operators are pf2e/tables.js's (level -1 to 24); a spell attack is the DC - 8.
-// dc_for_level is the DCs by Level (rules.js), clamped to 0..25 as Go: the book's table starts at 0 (mot5).
+// dc_for_level is the DCs by Level (rules.js), clamped to -1..25. GM Core's table (p. 53) starts at 0; level -1 takes 13,
+// as the printed creatures do: all 109 level -1 Recall Knowledge DCs without a rarity adjustment are 13 (the others are
+// 15, 18 and 23: +2, +5, +10) (mot5; pm-521-studios, 2026-12-27).
 // The level is read when the effect runs, so a template's level change comes first.
 const byLevel = (row, low = -1, high = 24) => (statBlock) => {
   const level = resolveScalar(statBlock, '$.creature_type.level');
@@ -3975,7 +3977,7 @@ const LEVEL_OPS = {
   moderate_spell_dc_for_level: forLevel('spell_dc', 'moderate'),
   high_spell_attack_for_level: forLevel('spell_dc', 'high', -8),
   extreme_spell_attack_for_level: forLevel('spell_dc', 'extreme', -8),
-  dc_for_level: byLevel((l) => LEVEL_DCS[l + 1], 0, 25),
+  dc_for_level: byLevel((l) => LEVEL_DCS[l + 1], -1, 25),
 };
 // "op + N" / "op - N" -> [op, ±N]; anything else -> [op, 0]. N is a non-negative number, and not with "/ N" (Go's splitPlus).
 function splitPlus(op) {
