@@ -26,5 +26,5 @@
 34 template walkAncestors internal/template/engine.go
 37 template resolveSegments internal/template/path.go
 41 template consumedFromChanges internal/template/engine.go
-62 template applyAddItem internal/template/engine.go
+44 template applyAddItem internal/template/engine.go
 88 template applySelections internal/template/engine.go
