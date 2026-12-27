@@ -94,7 +94,8 @@ func ApplyWithSelectionsResolver(creature map[string]any, tmpl TemplateJSON, cho
 	// should pin template_version; a data regen that reorders changes
 	// re-points ids.
 	chosen = withDefaultChoices(chosen, selections, byID)
-	applied, appliedIDs, err := applySelectionsThenStrip(creature, working, statBlock, chosen, byID, pool, tmpl.Sections, resolver)
+	var missing []MissingRemoval
+	applied, appliedIDs, err := applySelectionsThenStrip(creature, working, statBlock, chosen, byID, pool, tmpl.Sections, resolver, &missing)
 	if err != nil {
 		return nil, err
 	}
@@ -106,6 +107,7 @@ func ApplyWithSelectionsResolver(creature map[string]any, tmpl TemplateJSON, cho
 			AppliedPatches:    patches,
 			Selections:        selections,
 			AppliedSelections: appliedIDs,
+			MissingRemovals:   missing,
 		},
 		Creature: working,
 	}, nil
@@ -127,7 +129,7 @@ func offeredSelections(changes []Change, statBlock map[string]any) (selections [
 			id := fmt.Sprintf("c%d/e%d", ci, ei)
 			byID[id] = selectRef{change: change, eff: eff}
 			if evaluateConditional(statBlock, eff.Conditional, -1) {
-				selections = append(selections, selectionDoc(id, change, eff))
+				selections = append(selections, selectionDoc(statBlock, id, change, eff))
 			}
 		}
 	}
@@ -135,12 +137,12 @@ func offeredSelections(changes []Change, statBlock map[string]any) (selections [
 }
 
 // selectionDoc is one selection as the patch document lists it.
-func selectionDoc(id string, change Change, eff Effect) map[string]any {
+func selectionDoc(statBlock map[string]any, id string, change Change, eff Effect) map[string]any {
 	sel := map[string]any{
 		"id":              id,
 		"change_category": change.ChangeCategory,
 		"target":          eff.Target,
-		"selection":       eff.Selection,
+		"selection":       markMissing(statBlock, eff),
 	}
 	if eff.Conditional != "" {
 		sel["conditional"] = eff.Conditional
@@ -1990,8 +1992,9 @@ type SelectionChoice struct {
 
 // applySelections applies the chosen options for each answered selection,
 // producing one patch group per selection (attributed to the selection's
-// change text so the display can highlight and name it).
-func applySelections(working, statBlock map[string]any, chosen []SelectionChoice, byID map[string]selectRef, pool []any, sections []any, resolver SpellResolver) ([]PatchGroup, []string, error) {
+// change text so the display can highlight and name it). It adds each picked
+// option's removal that finds nothing to missing.
+func applySelections(working, statBlock map[string]any, chosen []SelectionChoice, byID map[string]selectRef, pool []any, sections []any, resolver SpellResolver, missing *[]MissingRemoval) ([]PatchGroup, []string, error) {
 	var groups []PatchGroup
 	var appliedIDs []string
 	seen := map[string]bool{}
@@ -2028,7 +2031,7 @@ func applySelections(working, statBlock map[string]any, chosen []SelectionChoice
 					return nil, nil, fmt.Errorf("%w: selection %q has %d options; send option_indices with the skill",
 						ErrBadSelection, choice.ID, len(opts))
 				}
-				parsed, err := effectsFromOption(opts[0], ref.eff.Target)
+				parsed, err := pickedEffects(opts, 0, ref.eff.Target)
 				if err != nil {
 					return nil, nil, fmt.Errorf("%w: selection %q: %v", ErrBadSelection, choice.ID, err)
 				}
@@ -2058,7 +2061,7 @@ func applySelections(working, statBlock map[string]any, chosen []SelectionChoice
 					return nil, nil, fmt.Errorf("%w: selection %q: option index %d out of range (%d options)",
 						ErrBadSelection, choice.ID, idx, len(opts))
 				}
-				parsed, err := effectsFromOption(opts[idx], ref.eff.Target)
+				parsed, err := pickedEffects(opts, idx, ref.eff.Target)
 				if err != nil {
 					return nil, nil, fmt.Errorf("%w: selection %q option %d: %v", ErrBadSelection, choice.ID, idx, err)
 				}
@@ -2092,6 +2095,7 @@ func applySelections(working, statBlock map[string]any, chosen []SelectionChoice
 		// non-accumulating ops sharing target+operation collapse to
 		// first-match, which would silently drop multi-option picks.
 		for _, eff := range effects {
+			*missing = append(*missing, missingRemoval(statBlock, choice.ID, eff)...)
 			selChange := Change{
 				ChangeCategory: ref.change.ChangeCategory,
 				Text:           ref.change.Text,
@@ -2135,6 +2139,15 @@ func selectionMax(sel map[string]any) (int, bool) {
 		return int(v), true
 	}
 	return 0, false
+}
+
+// pickedEffects is effectsFromOption for a picked option: each effect carries the option's index.
+func pickedEffects(opts []any, idx int, target string) ([]Effect, error) {
+	effects, err := effectsFromOption(opts[idx], target)
+	for i := range effects {
+		effects[i].Option = &idx
+	}
+	return effects, err
 }
 
 // effectsFromOption parses a selection option: a single effect object, a

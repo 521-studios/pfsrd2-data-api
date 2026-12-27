@@ -1557,7 +1557,7 @@ components:
     PatchDocument:
       description: Grouped RFC 6902 patches produced by applying a template
       type: object
-      required: [applied_patches, selections, applied_selections]
+      required: [applied_patches, selections, applied_selections, missing_removals]
       properties:
         applied_patches:
           description: null when the template changed nothing
@@ -1578,6 +1578,35 @@ components:
           type: array
           items:
             type: string
+        missing_removals:
+          description: |
+            What the picked options (defaults included) should have removed but the creature
+            didn't have, in the order they applied. The rest of each option still applied.
+            null when there are none. The template's own changes and `effects` sent by the
+            client aren't reported.
+          type: [array, "null"]
+          items:
+            $ref: "#/components/schemas/MissingRemoval"
+
+    MissingRemoval:
+      type: object
+      required: [selection_id, option_index, name, target]
+      properties:
+        selection_id:
+          description: The choice's id
+          type: string
+          example: c1/e0
+        option_index:
+          type: integer
+          example: 0
+        name:
+          description: What the option removes
+          type: string
+          example: Draconic Momentum
+        target:
+          description: JSONPath of the list it should have been in
+          type: string
+          example: $.offense.offensive_actions
 
     TemplateSelection:
       type: object
@@ -1600,7 +1629,9 @@ components:
         selection:
           description: |
             The choice as the template states it. Commonly `description`, `min`, `max`,
-            `options` (an option may carry `default: true`), and for some choices
+            `options` (an option may carry `default: true`, and one that replaces
+            something the creature lacks gets `missing`: the names it wouldn't find. It can
+            still be picked), and for some choices
             `action` (`choose_skill`, `replace` or `remove`) and `constraint`. A choice
             with no options, and no `replace` with a `constraint`, is one the API can't
             apply: show its description.
@@ -1956,7 +1987,8 @@ components:
                   }
                 ],
                 "selections": [],
-                "applied_selections": []
+                "applied_selections": [],
+                "missing_removals": null
               }
 
               Part 2 (Content-Disposition: inline; name="creature"):

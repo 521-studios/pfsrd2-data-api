@@ -79,6 +79,9 @@ type Effect struct {
 
 	// Keep names keys the object a replace overwrites passes on to the new one. Only a spell swap sets it, never data.
 	Keep []string `json:"-"`
+
+	// Option is the index of the option this effect came from, nil if it's not a picked option's. Never data.
+	Option *int `json:"-"`
 }
 
 // ItemMap returns the Item as a map if it is one, or nil otherwise.
@@ -115,6 +118,9 @@ type PatchDocument struct {
 	// AppliedSelections lists the selection ids the request answered —
 	// clients rebuild picker state (and deep links) from it.
 	AppliedSelections []string `json:"applied_selections"`
+	// MissingRemovals lists the picked options' removals that found nothing; nil
+	// when there are none.
+	MissingRemovals []MissingRemoval `json:"missing_removals"`
 }
 
 // PatchGroup contains the RFC 6902 operations for one change category.
