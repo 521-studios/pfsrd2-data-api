@@ -9,6 +9,7 @@ import (
 	"math"
 	"reflect"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -336,24 +337,33 @@ func groupEffects(effects []Effect) [][]Effect {
 	return groups
 }
 
+func applyAddItemsGroup(statBlock map[string]any, effects []Effect, pool []any, sections []any) error {
+	for _, eff := range effects {
+		if err := applyAddItems(statBlock, eff, pool, sections); err != nil {
+			ident := eff.Source
+			if eff.Item != nil {
+				ident = "ability " + abilityName(eff.Item)
+			}
+			return fmt.Errorf("add_items (%s, target %q): %w", ident, eff.Target, err)
+		}
+	}
+	return nil
+}
+
 // applyChange applies all effects within a single Change to the stat_block.
 // pool is the template's full ability collection for add_items sources.
 func applyChange(statBlock map[string]any, change Change, pool []any, sections []any) error {
+	if err := checkRemovals(change.Effects); err != nil {
+		return err
+	}
 	oldLevel, _ := resolveScalar(statBlock, "$.creature_type.level")
 	for _, effects := range groupEffects(change.Effects) {
 		// add_items is special — it draws items from the template's ability
 		// pool. Grouping is keyed by target+operation, so an add_items group
 		// contains only add_items effects.
 		if effects[0].Operation == "add_items" {
-			for _, eff := range effects {
-				if err := applyAddItems(statBlock, eff, pool, sections); err != nil {
-					ident := eff.Source
-					if eff.Item != nil {
-						ident = "ability " + abilityName(eff.Item)
-					}
-					return fmt.Errorf("add_items (%s, target %q): %w",
-						ident, eff.Target, err)
-				}
+			if err := applyAddItemsGroup(statBlock, effects, pool, sections); err != nil {
+				return err
 			}
 			continue
 		}
@@ -1460,6 +1470,10 @@ func keepKeys(old any, eff Effect) any {
 // For string arrays, removes the matching string.
 // For object arrays, removes objects where .name matches.
 func applyRemoveItem(rv ResolvedValue, eff Effect) error {
+	names, err := removalNames(eff)
+	if err != nil {
+		return err
+	}
 	current := rv.Get()
 	arr, ok := current.([]any)
 	if !ok {
@@ -1468,21 +1482,43 @@ func applyRemoveItem(rv ResolvedValue, eff Effect) error {
 
 	filtered := make([]any, 0, len(arr))
 	for _, elem := range arr {
-		switch v := elem.(type) {
-		case string:
-			if v != eff.Name {
-				filtered = append(filtered, elem)
-			}
-		case map[string]any:
-			if name, ok := v["name"].(string); !ok || name != eff.Name {
-				filtered = append(filtered, elem)
-			}
-		default:
+		name := elem
+		if m, ok := elem.(map[string]any); ok {
+			name = m["name"]
+		}
+		if s, ok := name.(string); !ok || !slices.Contains(names, s) {
 			filtered = append(filtered, elem)
 		}
 	}
 
 	rv.Set(filtered)
+	return nil
+}
+
+// removalNames is what a remove_item removes: its name, or each of its names (c6b6).
+func removalNames(eff Effect) ([]string, error) {
+	if eff.Names == nil {
+		return []string{eff.Name}, nil
+	}
+	if eff.Name != "" {
+		return nil, errors.New("remove_item: name and names together")
+	}
+	if len(eff.Names) == 0 {
+		return nil, errors.New("remove_item: names must be a non-empty list of strings")
+	}
+	return eff.Names, nil
+}
+
+// checkRemovals fails a change on a malformed remove_item before anything in it applies, even one that
+// wouldn't have run: its target resolves to nothing, or its conditional is false.
+func checkRemovals(effects []Effect) error {
+	for _, eff := range effects {
+		if eff.Operation == "remove_item" {
+			if _, err := removalNames(eff); err != nil {
+				return err
+			}
+		}
+	}
 	return nil
 }
 

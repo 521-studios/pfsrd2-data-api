@@ -1537,7 +1537,8 @@ components:
           type: string
         names:
           description: |
-            Ability names an add_items effect places (informational — the
+            Item names to remove (remove_item, in place of `name`; at least one).
+            On add_items, the ability names it places (informational — the
             engine resolves the actual items via `source`).
           type: array
           items:
