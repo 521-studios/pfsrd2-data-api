@@ -24,6 +24,14 @@ func TestAddedResistancesMatch(t *testing.T) {
 		{"double resistance stays", double5, plain5, double5 + "," + plain5},
 		{"no value to raise", noValue, plain5, noValue},
 		{"a bare string", bareString, plain5, bareString},
+		{"a weakness alike", `{"name":"silver","subtype":"weakness","value":5,"modifiers":[{"name":"except fire"}]}`,
+			`{"name":"Silver","subtype":"weakness","value":10}`, `{"name":"Silver","subtype":"weakness","value":10}`},
+		{"a skill only raises", `{"name":"Stealth","subtype":"skill","value":5,"modifiers":[{"name":"except silver"}]}`,
+			`{"name":"Stealth","subtype":"skill","value":7}`, `{"name":"Stealth","subtype":"skill","value":7,"modifiers":[{"name":"except silver"}]}`},
+		{"exceptions in another order", `{"name":"physical","subtype":"resistance","value":3,"modifiers":[{"name":"except b"},{"name":"except a"}]}`,
+			`{"name":"physical","subtype":"resistance","value":5,"modifiers":[{"name":"except a"},{"name":"except b"}]}`,
+			`{"name":"physical","subtype":"resistance","value":5,"modifiers":[{"name":"except b"},{"name":"except a"}]}`},
+		{"a nameless item takes the effect's name", silver3 + "," + plain3, `{"subtype":"resistance","value":5},"name":"physical"`, plain5},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, _, err := applyBoth(t, `{"stat_block":{"defense":{"hitpoints":[{"resistances":[`+tc.have+`]}]}}}`,
