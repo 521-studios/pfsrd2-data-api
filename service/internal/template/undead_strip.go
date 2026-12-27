@@ -122,8 +122,8 @@ func gslice(v any) []any { s, _ := v.([]any); return s }
 
 // applySelectionsThenStrip applies the chosen selections, then the undead
 // strip: last, so a chosen Mindless is already on the creature.
-func applySelectionsThenStrip(creature, working, statBlock map[string]any, chosen []SelectionChoice, byID map[string]selectRef, pool, sections []any, resolver SpellResolver) ([]PatchGroup, []string, error) {
-	applied, ids, err := applySelections(working, statBlock, chosen, byID, pool, sections, resolver)
+func applySelectionsThenStrip(creature, working, statBlock map[string]any, chosen []SelectionChoice, byID map[string]selectRef, pool, sections []any, resolver SpellResolver, missing *[]MissingRemoval) ([]PatchGroup, []string, error) {
+	applied, ids, err := applySelections(working, statBlock, chosen, byID, pool, sections, resolver, missing)
 	if err != nil {
 		return nil, nil, err
 	}
