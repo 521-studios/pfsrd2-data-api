@@ -296,18 +296,19 @@ func addPriceRangeFilter(conds []string, args []any, minCp, maxCp *int) ([]strin
 	return conds, args
 }
 
-// searchOrder: an explicit price sort wins; otherwise rank by FTS BM25 when
-// Q is set, else by name. BM25 requires joining the FTS table directly.
-func searchOrder(p SearchParams) (ftsJoin, orderBy string) {
+// searchOrder: an explicit price sort wins; otherwise, for a text query, an exact name first, then BM25 with a
+// match in the name counting ten times one elsewhere; else by name. BM25 only scores the table that MATCH is on.
+// Every order ends in the row id, so pages never overlap.
+func searchOrder(p SearchParams, ftsQuery string) (orderBy string, args []any) {
 	switch {
 	case p.SortByPrice == "asc":
-		return "", "json_extract(e.attrs,'$.price_cp') IS NULL, json_extract(e.attrs,'$.price_cp') ASC, e.name ASC"
+		return "json_extract(e.attrs,'$.price_cp') IS NULL, json_extract(e.attrs,'$.price_cp') ASC, e.name ASC, e.id", nil
 	case p.SortByPrice == "desc":
-		return "", "json_extract(e.attrs,'$.price_cp') IS NULL, json_extract(e.attrs,'$.price_cp') DESC, e.name ASC"
-	case p.Q != "":
-		return "JOIN entries_fts ON entries_fts.rowid = e.id", "bm25(entries_fts) ASC"
+		return "json_extract(e.attrs,'$.price_cp') IS NULL, json_extract(e.attrs,'$.price_cp') DESC, e.name ASC, e.id", nil
+	case ftsQuery != "":
+		return "e.name = ? COLLATE NOCASE DESC, bm25(entries_fts, 10.0) ASC, e.name ASC, e.id", []any{strings.TrimSpace(p.Q)}
 	}
-	return "", "e.name ASC"
+	return "e.name ASC, e.id", nil
 }
 
 // Search runs a hybrid FTS5 + structured-filter query over entries.
@@ -319,10 +320,14 @@ func Search(ctx context.Context, db *sql.DB, p SearchParams) (*SearchResult, err
 	args := []any{}
 	conds := []string{}
 
-	// FTS5 match — uses the entries_fts virtual table with BM25 ranking
-	if q := ftsPrefixQuery(p.Q); q != "" {
-		conds = append(conds, "e.id IN (SELECT rowid FROM entries_fts WHERE entries_fts MATCH ?)")
-		args = append(args, q)
+	// FTS5 match, joined so that searchOrder can rank by it. CROSS JOIN makes SQLite run the match first: left to
+	// choose, it can walk entries and run the match again for each one, which takes seconds.
+	from := "entries e"
+	ftsQuery := ftsPrefixQuery(p.Q)
+	if ftsQuery != "" {
+		from = "entries_fts CROSS JOIN entries e ON e.id = entries_fts.rowid"
+		conds = append(conds, "entries_fts MATCH ?")
+		args = append(args, ftsQuery)
 	}
 
 	// Structured filters
@@ -381,26 +386,25 @@ func Search(ctx context.Context, db *sql.DB, p SearchParams) (*SearchResult, err
 	}
 
 	// Count query
-	countSQL := fmt.Sprintf("SELECT COUNT(*) FROM entries e WHERE %s", where)
+	countSQL := fmt.Sprintf("SELECT COUNT(*) FROM %s WHERE %s", from, where)
 	var total int
 	if err := scanKeyed(ctx, db, countSQL, args, &total); err != nil {
 		return nil, fmt.Errorf("count: %w", err)
 	}
 
-	ftsJoin, orderBy := searchOrder(p)
+	orderBy, orderArgs := searchOrder(p, ftsQuery)
 
 	dataSQL := fmt.Sprintf(`
 		SELECT e.id, {e.entry_id}, e.game_id, e.aonid, e.type, e.name,
 		       e.current_schema_version, e.base_path, e.s3_key,
 		       e.level, e.source, e.source_page, e.edition,
 		       e.image_s3_key, e.attrs, e.indexed_at
-		FROM entries e
-		%s
+		FROM %s
 		WHERE %s
 		ORDER BY %s
 		LIMIT ? OFFSET ?
-	`, ftsJoin, where, orderBy)
-	dataArgs := append(args, p.Limit, p.Offset)
+	`, from, where, orderBy)
+	dataArgs := append(append(args, orderArgs...), p.Limit, p.Offset)
 
 	rows, err := queryKeyed(ctx, db, dataSQL, dataArgs...)
 	if err != nil {

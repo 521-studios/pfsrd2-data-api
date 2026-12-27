@@ -916,6 +916,32 @@ func TestSearch_FTSQuery(t *testing.T) {
 	}
 }
 
+// The best match is stored last: an exact name, then a name holding the word, then a mention (9163).
+func TestSearch_RanksByRelevance(t *testing.T) {
+	db := testDB(t)
+	if _, err := db.Exec(`INSERT INTO entries(id, game_id, type, name, current_schema_version, base_path, s3_key, source, search_text) VALUES
+			(901, 'r1', 'monsters', 'Flame Drake', '1.3', '', '', 'Bestiary', 'fireball breath'),
+			(902, 'r2', 'equipment', 'Necklace of Fireballs', '1.3', '', '', 'Bestiary', 'fireballs fireball fireball fireball'),
+			(903, 'r3', 'spells', 'Fireball', '1.3', '', '', 'Bestiary', 'evocation');
+		INSERT INTO entries_fts(entries_fts) VALUES('rebuild')`); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []SearchParams{{Q: "fireball"}, {Q: " FIREBALL "}} {
+		res, err := Search(context.Background(), db, p)
+		if got := strings.Join(searchNames(t, res, err), ","); got != "Fireball,Necklace of Fireballs,Flame Drake" || res.Total != 3 {
+			t.Errorf("q=%q: got %s, total %d", p.Q, got, res.Total)
+		}
+	}
+	var paged []string
+	for i := range 3 {
+		res, err := Search(context.Background(), db, SearchParams{Q: "fire", Limit: 1, Offset: i})
+		paged = append(paged, searchNames(t, res, err)...)
+	}
+	if got := strings.Join(paged, ","); got != "Fireball,Necklace of Fireballs,Flame Drake" {
+		t.Errorf("pages: got %s", got)
+	}
+}
+
 func TestSearch_TypeFilter(t *testing.T) {
 	db := testDB(t)
 	result, err := Search(context.Background(), db, SearchParams{Types: []string{"monsters"}})
