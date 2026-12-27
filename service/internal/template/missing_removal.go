@@ -15,39 +15,49 @@ type MissingRemoval struct {
 	Target      string `json:"target"`
 }
 
-// missingRemoval is eff's report if it's an option's removal that would find
-// nothing on the creature as it is now, else nil. The client's own effects
+// missingRemoval is eff's report if it's an option's removal: one for each name it
+// wouldn't find on the creature as it is now. The client's own effects
 // aren't reported.
 func missingRemoval(statBlock map[string]any, selectionID string, eff Effect) []MissingRemoval {
-	if eff.Option == nil || !removalMissing(statBlock, eff) {
+	if eff.Option == nil {
 		return nil
 	}
-	return []MissingRemoval{{SelectionID: selectionID, OptionIndex: *eff.Option, Name: eff.Name, Target: eff.Target}}
+	var out []MissingRemoval
+	for _, name := range namesMissing(statBlock, eff) {
+		out = append(out, MissingRemoval{SelectionID: selectionID, OptionIndex: *eff.Option, Name: name, Target: eff.Target})
+	}
+	return out
 }
 
-// removalMissing reports whether eff is a remove_item with nothing to remove. A
+// namesMissing is the names a remove_item wouldn't find, nil for any other effect. A
 // false conditional isn't missing; a target that resolves to nothing, or to no
 // array, is. With several lists (a wildcard) it's missing only if none of those
 // its conditional holds for has the name.
-func removalMissing(statBlock map[string]any, eff Effect) bool {
+func namesMissing(statBlock map[string]any, eff Effect) []string {
 	if eff.Operation != "remove_item" {
-		return false
+		return nil
+	}
+	names, err := removalNames(eff)
+	if err != nil {
+		return nil // picking the option fails on it
 	}
 	wildcard := containsWildcard(eff.Target)
 	if !wildcard && !evaluateConditional(statBlock, eff.Conditional, -1) {
-		return false
+		return nil
 	}
 	resolved, err := resolvePath(statBlock, eff.Target)
 	if err != nil {
-		return false // not a readable target: picking the option fails on it
+		return nil // not a readable target: picking the option fails on it
 	}
 	lists := slices.DeleteFunc(slices.Clone(resolved), func(rv ResolvedValue) bool {
 		return wildcard && !evaluateConditional(statBlock, eff.Conditional, rv.ArrayIndex)
 	})
 	if len(resolved) > 0 && len(lists) == 0 {
-		return false
+		return nil
 	}
-	return !slices.ContainsFunc(lists, func(rv ResolvedValue) bool { return listHasName(rv.Get(), eff.Name) })
+	return slices.DeleteFunc(slices.Clone(names), func(name string) bool {
+		return slices.ContainsFunc(lists, func(rv ResolvedValue) bool { return listHasName(rv.Get(), name) })
+	})
 }
 
 // listHasName matches names as applyRemoveItem does: exactly.
@@ -95,8 +105,10 @@ func missingNames(statBlock map[string]any, opt any, target string) []string {
 	}
 	var names []string
 	for _, e := range effects {
-		if removalMissing(statBlock, e) && !slices.Contains(names, e.Name) {
-			names = append(names, e.Name)
+		for _, name := range namesMissing(statBlock, e) {
+			if !slices.Contains(names, name) {
+				names = append(names, name)
+			}
 		}
 	}
 	return names

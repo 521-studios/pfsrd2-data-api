@@ -3,7 +3,10 @@ package jsengine
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
+
+	"github.com/521studios/pfsrd2-data-api/internal/template"
 )
 
 // An option that replaces something the creature lacks is marked before the pick and reported after it, by Go and
@@ -35,6 +38,9 @@ func TestMissingRemovals(t *testing.T) {
 			`[{"selection_id":"c1/e0","option_index":0,"name":"howl","target":"` + oa + `"}]`},
 		{"a list of strings", opt(rm("$.traits", "Beast", "") + "," + rm("$.traits", "Fire", "")), pick0, `[["Fire"]]`,
 			`[{"selection_id":"c1/e0","option_index":0,"name":"Fire","target":"$.traits"}]`},
+		{"a list of names", opt(`{"operation":"remove_item","target":"$.traits","names":["Fire","Beast","Cold"]}`), pick0, `[["Fire","Cold"]]`,
+			`[{"selection_id":"c1/e0","option_index":0,"name":"Fire","target":"$.traits"},
+				{"selection_id":"c1/e0","option_index":0,"name":"Cold","target":"$.traits"}]`},
 		{"false conditional", opt(rm(oa, "Gust", `,"conditional":"$.level >= 9"`)), pick0, `[null]`, `null`},
 		{"no such list", opt(rm("$.defense.reactions", "Gust", "")), pick0, `[["Gust"]]`,
 			`[{"selection_id":"c1/e0","option_index":0,"name":"Gust","target":"$.defense.reactions"}]`},
@@ -91,6 +97,48 @@ func TestUnreadableRemovalTargetFailsWhenPicked(t *testing.T) {
 			`[{"id":"c0/e0","option_indices":[0]}]`)
 		if err == nil {
 			t.Errorf("target %q: no error", target)
+		}
+	}
+}
+
+// A remove_item with names removes each, exactly, and skips what isn't there (c6b6). Both name and names, or
+// names that aren't a list of at least one string, fail in both engines.
+func TestRemoveItemNames(t *testing.T) {
+	const creature = `{"stat_block":{"types":["Human","Humanoid","Elf","human"],"traits":[{"name":"Human"},{"name":"Medium"},{"name":"Elf"}]}}`
+	apply := func(t *testing.T, names string) (*template.ApplyResult, error) {
+		return applyBothWith(t, creature, fmt.Sprintf(`{"monster_template":{"changes":[{"effects":[
+			{"operation":"remove_item","target":"$.types",%[1]s},{"operation":"remove_item","target":"$.traits",%[1]s}]}]}}`, names), `null`)
+	}
+	got, err := apply(t, `"names":["Elf","Dwarf","Human"]`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sb := got.Creature["stat_block"].(map[string]any)
+	sameJSON(t, "types", sb["types"], `["Humanoid","human"]`)
+	sameJSON(t, "traits", sb["traits"], `[{"name":"Medium"}]`)
+	sameJSON(t, "missing_removals", got.PatchDoc.MissingRemovals, `null`)
+
+	for _, bad := range []string{`"name":"Elf","names":["Human"]`, `"names":[]`} {
+		if _, err := apply(t, bad); err == nil {
+			t.Errorf("%s: no error", bad)
+		}
+	}
+}
+
+// An option with a bad names isn't marked, and picking it fails.
+func TestBadRemoveItemNamesInAnOption(t *testing.T) {
+	for _, bad := range []string{`"name":"Elf","names":["Human"]`, `"names":[]`, `"names":"Elf"`, `"names":["Elf",7]`} {
+		tmpl := `{"monster_template":{"changes":[{"effects":[{"operation":"select","target":"$.types","selection":{"options":[
+			{"effects":[{"operation":"remove_item","target":"$.types",` + bad + `}]}]}}]}]}}`
+		got, err := applyBothWith(t, `{"stat_block":{"types":["Beast"]}}`, tmpl, `null`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s, _ := json.Marshal(got.PatchDoc.Selections); strings.Contains(string(s), `"missing"`) {
+			t.Errorf("%s: marked: %s", bad, s)
+		}
+		if _, err := applyBothWith(t, `{"stat_block":{"types":["Beast"]}}`, tmpl, `[{"id":"c0/e0","option_indices":[0]}]`); err == nil {
+			t.Errorf("%s: no error when picked", bad)
 		}
 	}
 }

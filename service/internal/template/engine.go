@@ -9,6 +9,7 @@ import (
 	"math"
 	"reflect"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -1460,6 +1461,10 @@ func keepKeys(old any, eff Effect) any {
 // For string arrays, removes the matching string.
 // For object arrays, removes objects where .name matches.
 func applyRemoveItem(rv ResolvedValue, eff Effect) error {
+	names, err := removalNames(eff)
+	if err != nil {
+		return err
+	}
 	current := rv.Get()
 	arr, ok := current.([]any)
 	if !ok {
@@ -1468,22 +1473,31 @@ func applyRemoveItem(rv ResolvedValue, eff Effect) error {
 
 	filtered := make([]any, 0, len(arr))
 	for _, elem := range arr {
-		switch v := elem.(type) {
-		case string:
-			if v != eff.Name {
-				filtered = append(filtered, elem)
-			}
-		case map[string]any:
-			if name, ok := v["name"].(string); !ok || name != eff.Name {
-				filtered = append(filtered, elem)
-			}
-		default:
+		name := elem
+		if m, ok := elem.(map[string]any); ok {
+			name = m["name"]
+		}
+		if s, ok := name.(string); !ok || !slices.Contains(names, s) {
 			filtered = append(filtered, elem)
 		}
 	}
 
 	rv.Set(filtered)
 	return nil
+}
+
+// removalNames is what a remove_item removes: its name, or each of its names (c6b6).
+func removalNames(eff Effect) ([]string, error) {
+	if eff.Names == nil {
+		return []string{eff.Name}, nil
+	}
+	if eff.Name != "" {
+		return nil, errors.New("remove_item: name and names together")
+	}
+	if len(eff.Names) == 0 {
+		return nil, errors.New("remove_item: names must be a non-empty list of strings")
+	}
+	return eff.Names, nil
 }
 
 // applyRemoveAllExcept keeps only array items matching a field value and removes the rest.
