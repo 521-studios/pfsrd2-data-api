@@ -984,7 +984,8 @@ func pickID(r *http.Request, entryID, gameID string) string {
 func (h *handler) spellFinder(r *http.Request) jsengine.SpellFinder {
 	return func(ctx context.Context, gameID string) (map[string]any, error) {
 		entry, err := findEntry(r.WithContext(ctx), gameID, "spells")
-		if errors.Is(err, db.ErrGone) || (entry == nil && err == nil) {
+		var shared *db.SharedIDError // two spells, so the id doesn't say which
+		if errors.Is(err, db.ErrGone) || errors.As(err, &shared) || (entry == nil && err == nil) {
 			return nil, nil // both engines call it a bad selection
 		}
 		if err != nil {

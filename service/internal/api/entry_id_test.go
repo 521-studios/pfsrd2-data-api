@@ -180,6 +180,14 @@ func TestSpellSwapToSharedGameIDTakesTheSpell(t *testing.T) {
 	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"name":"shared spell"`) {
 		t.Errorf("got %d %s", w.Code, w.Body)
 	}
+
+	// Two spells with one game_id: a bad selection, not a server error.
+	mustExec(t, db.Global(), `UPDATE entries SET type = 'spells' WHERE game_id = 'shared'; UPDATE entry_aliases SET type = 'spells' WHERE alias = 'shared'`)
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, swapRequest(t, "shared"))
+	if w.Code != http.StatusBadRequest {
+		t.Errorf("two spells: got %d %s", w.Code, w.Body)
+	}
 }
 
 // Every id route takes a game_id, an older alias and an entry_id, on an
