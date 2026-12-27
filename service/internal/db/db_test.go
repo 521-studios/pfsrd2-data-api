@@ -727,6 +727,33 @@ func TestDeduplicateUnified_LegacyFirstKeepsRemasteredFullRow(t *testing.T) {
 	}
 }
 
+// Two legacy printings share one remaster: the second is listed on its own, not dropped (154t).
+func TestDeduplicateUnified_SharedAlternate(t *testing.T) {
+	legacy, remastered := "legacy", "remastered"
+	remaster := UnifiedSuggestion{GameID: "NEW", Name: "Shadow Giant", Edition: &remastered}
+	first := UnifiedSuggestion{GameID: "OLD1", Name: "Shadow Giant", Edition: &legacy}
+	second := UnifiedSuggestion{GameID: "OLD2", Name: "Shadow Giant", Edition: &legacy}
+	rawRows := []unifiedRawRow{
+		{primary: remaster, alternate: &first},
+		{primary: first, alternate: &remaster},
+		{primary: second, alternate: &remaster},
+	}
+	for range rawRows {
+		results := deduplicateUnified(rawRows, 15)
+		shown := map[string]int{}
+		for _, r := range results {
+			shown[r.GameID]++
+			if r.Alternate != nil {
+				shown[r.Alternate.GameID]++
+			}
+		}
+		if len(results) != 2 || len(shown) != 3 || shown["NEW"] != 1 || shown["OLD1"] != 1 || shown["OLD2"] != 1 {
+			t.Errorf("starting with %s: each entry should be shown once, got %v in %d rows", rawRows[0].primary.GameID, shown, len(results))
+		}
+		rawRows = append(rawRows[1:], rawRows[0])
+	}
+}
+
 func TestSuggestUnified_ShortQuery(t *testing.T) {
 	db := testDB(t)
 	// 2-char query should work via LIKE
