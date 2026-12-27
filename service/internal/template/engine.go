@@ -1380,7 +1380,7 @@ func applyAddItem(rv ResolvedValue, eff Effect) error {
 		item := deepCopy(m).(map[string]any)
 		arr = append(arr, item)
 	} else if s := eff.ItemString(); s != "" {
-		// Item is a string (e.g., spell notes like "+4 damage (Elite, limited use)")
+		// Item is a string (e.g., spell notes like "damage +2 at will or +4 limited use (Elite)")
 		arr = append(arr, s)
 	} else if eff.Name != "" {
 		// Determine if target is a string array or object array.
