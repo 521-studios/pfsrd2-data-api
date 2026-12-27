@@ -1,4 +1,4 @@
-// 521-engine commit 40d9b3f6157a32c9d2f1ceb05b7278a341b7cb83
+// 521-engine commit 2654fab1059c46eb500e7ad4e1a8f6030cdf791a
 // 521-engine for goja: go run . bundle <root> in 521-engine/goja wrote this; don't edit it by hand.
 'use strict';
 const { refsOf, build } = (() => {
@@ -49,8 +49,11 @@ function refsOf(root, steps, loadRecord = () => undefined) {
 }
 
 // loadRecord(ref): the record, null (no such record) or undefined (not fetched yet). options: registry (compute
-// modules), lists ({ skills: [...] }: the lists a filter may name).
+// modules), lists ({ skills: [...] }: the lists a filter may name; an entry is an id, or { id, name } where the id
+// alone can't give the printed name: 'mi_go' is "Mi-Go" (fc82.1)).
 function build(root, steps, loadRecord, { registry, lists = {} } = {}) {
+  const listed = (list, id) => (typeof id !== 'string' ? undefined
+    : (own(lists, list) ?? []).find((e) => (typeof e === 'string' ? e : typeof e?.id === 'string' ? e.id : undefined) === id));
   const marks = [];
   const mark = (code, fields) => marks.push({ code, ...fields });
   const missing = new Map();
@@ -172,7 +175,8 @@ function build(root, steps, loadRecord, { registry, lists = {} } = {}) {
       ex.by = s.id;
       for (const d of Object.values(ex.obj.nodes)) d.data.label = pick.name ?? pick.value;
     }
-    picks.push({ step: s, slot, choice, app: path, value: pick.value, level: at, effects });
+    const name = choice.from?.list !== undefined ? listed(choice.from.list, pick.value)?.name : undefined;
+    picks.push({ step: s, slot, choice, app: path, value: pick.value, level: at, effects, ...(typeof name === 'string' ? { name } : {}) });
     return true;
   };
   const superseded = (s) => s.kind === 'choice' && s.params?.slot === 'root/level' && levelSteps.includes(s) && s !== top;
@@ -321,7 +325,7 @@ function build(root, steps, loadRecord, { registry, lists = {} } = {}) {
   function offList(c, pick, slot) {
     if ('value' in pick) {
       if (c.options && !c.options.includes(pick.value)) return { reason: 'not in options' };
-      if (c.from?.list !== undefined) return (own(lists, c.from.list) ?? []).includes(pick.value) ? undefined : { reason: `not on list ${c.from.list}` };
+      if (c.from?.list !== undefined) return listed(c.from.list, pick.value) !== undefined ? undefined : { reason: `not on list ${c.from.list}` };
       return undefined;
     }
     const record = loadRecord(pick);
@@ -367,7 +371,7 @@ function build(root, steps, loadRecord, { registry, lists = {} } = {}) {
     graph,
     level,
     applications: [...apps].map(([path, { record, level: at, from }]) => ({ path, record, level: at, ...from })),
-    picks: picks.map((p) => ({ step: p.step.id, slot: p.slot, value: p.value, level: p.level, choice: p.choice })),
+    picks: picks.map((p) => ({ step: p.step.id, slot: p.slot, value: p.value, ...(p.name ? { name: p.name } : {}), level: p.level, choice: p.choice })),
     steps: steps.map((s) => ({ id: s.id, ...status.get(s.id) })),
     marks,
     open,
@@ -1096,7 +1100,7 @@ class Registry {
 
 return { Registry };
 })();
-const { tagItems, untagItems, raisedNote, shieldStats, strikeTraits, strikeLabel, modeKind, gearEntry, gearKind, proseSpan, moveItem, applyStep } = (() => {
+const { tagItems, untagItems, raisedNote, shieldStats, strikeTraits, strikeLabel, modeKind, gearEntry, gearKind, proseSpan, damageWordsSpan, moveItem, applyStep } = (() => {
 // Monster Lab steps on a pfsrd2 creature document (521-architect monster-lab.md §1-2).
 // Targets are JSON Pointers in which a list item is written @<lab_id>, never by index.
 // applyStep never changes its input and never throws for a step it can't apply.
@@ -1645,6 +1649,21 @@ function proseSpan(ability, entry) {
   return hits.length === 1 ? hits[0] : null;
 }
 
+// h1hn.65: the words a damage entry is printed as, '2d6+2 force' or '1d6 persistent fire', as 3,389 of 3,621 plain
+// entries and 391 of 401 persistent ones in pfsrd2-data say them exactly once. The span where its ability's prose
+// says them (any degree or stage), or null if not exactly once, or another entry of the ability shares them: then a
+// change to its type or persistence leaves the text alone, which the Lab shows.
+const damageWords = (e) => (isObject(e) && typeof e.formula === 'string' && typeof e.damage_type === 'string' && e.formula !== '' && e.damage_type !== ''
+  ? `${e.formula} ${e.persistent ? 'persistent ' : ''}${e.damage_type}` : undefined);
+function damageWordsSpan(ability, entry, list = ability?.damage) {
+  const words = damageWords(entry);
+  if (!isObject(ability) || words === undefined || !Array.isArray(list)) return null;
+  if (list.filter((e) => damageWords(e) === words).length > 1) return null;
+  // Not the tail of a longer formula: '4 fire' is not in '1d6+4 fire', nor '2d6 fire' in '1d6+2d6 fire'.
+  const hits = hitsIn(ability, words).filter((h) => !/[+-]/.test(valueAt(ability, h.field)[h.start - 1] ?? ''));
+  return hits.length === 1 ? hits[0] : null;
+}
+
 // Printed text that repeats a changed number follows it: a speed's name, a save's text, and its ability's prose
 // unless another entry has the old or the new number, or the prose no longer states another entry's (it is stale,
 // and whose number a match is can't be told). A DC said twice changes both; damage only where it is said once, since a
@@ -1654,7 +1673,6 @@ function follow(doc, pointer, was) {
   const up = (n) => keys.slice(0, -n).reduce((v, k) => v?.[k], doc);
   const [entry, field, list, ability] = [up(1), keys.at(-1), keys.at(-3), up(3)];
   const now = entry?.[field];
-  if (!isObject(entry) || now === was || typeof now !== typeof was) return;
   const reword = (obj, hits, to) => {
     for (const f of new Set(hits.map((h) => h.field))) {
       const path = f.split('/');
@@ -1662,6 +1680,17 @@ function follow(doc, pointer, was) {
       holder[path.at(-1)] = swapAt(holder[path.at(-1)], hits.filter((h) => h.field === f), to);
     }
   };
+  // A damage type or persistence: the words that say the entry before the change become the words after (h1hn.65).
+  if (list === 'damage' && (field === 'damage_type' || field === 'persistent') && isObject(ability) && ability.subtype === 'ability' && Array.isArray(ability.damage)) {
+    const old = { ...entry, [field]: was };
+    const [from, to] = [damageWords(old), damageWords(entry)];
+    // Not onto another entry's words either: the text would then say them twice, and neither could follow again.
+    const hit = from !== to && to !== undefined && !ability.damage.some((e) => e !== entry && damageWords(e) === to)
+      && damageWordsSpan(ability, old, ability.damage.map((e) => (e === entry ? old : e)));
+    if (hit) reword(ability, [hit], to);
+    return;
+  }
+  if (!isObject(entry) || now === was || typeof now !== typeof was) return;
   const own = (f, from) => wholeAt(entry[f], from).map((start) => ({ field: f, start, end: start + from.length }));
   if (field === 'value' && entry.subtype === 'speed') reword(entry, own('name', `${was} feet`), `${now} feet`);
   if (pointer === '/stat_block/defense/ac/value' && Array.isArray(entry.modifiers)) {
@@ -2295,7 +2324,7 @@ function applyStep(doc, step) {
   return done(out);
 }
 
-return { tagItems, untagItems, raisedNote, shieldStats, strikeTraits, strikeLabel, modeKind, gearEntry, gearKind, proseSpan, moveItem, applyStep };
+return { tagItems, untagItems, raisedNote, shieldStats, strikeTraits, strikeLabel, modeKind, gearEntry, gearKind, proseSpan, damageWordsSpan, moveItem, applyStep };
 })();
 const { SIZE_AT, characterDocument } = (() => {
 // The character document (format 0.1, labs.md §7 and §13 step 3; doc 14, step 4 PR 4): build()'s result written as
@@ -2358,7 +2387,7 @@ function characterDocument(result, { name, license } = {}) {
   const traits = (ancestry.traits ?? []).filter((t) => !RARITY.has(String(t.name).toLowerCase())).map((t) => ({ name: t.name, type: 'trait' }));
   const languages = [
     ...(ancestry.languages?.granted ?? []).map((l) => l.name),
-    ...picks.filter((p) => p.choice.from?.list === 'languages').map((p) => title(p.value)),
+    ...picks.filter((p) => p.choice.from?.list === 'languages').map((p) => p.name ?? title(p.value)),
   ].filter((l, i, all) => all.indexOf(l) === i).map((l) => section('language', { name: l })).sort(byName('Common'));
   const senses = (ancestry.senses ?? []).map((s) => section('ability', { name: s.name, ability_type: 'special_sense' }));
 
@@ -3793,7 +3822,12 @@ function groupEffects(effects) {
 function applySingleEffect(statBlock, effect) {
   const eff = withComputedValue(statBlock, effect);
   if (eff === undefined) return;
-  let resolved = resolvePath(statBlock, eff.target);
+  // add_item on a filtered target makes the missing list on every matching element, as [*] does, not only when no
+  // element has one yet (761r: King Merlokrep's first spell block missed its note).
+  // A filter as the last segment names elements, not a list to make, so it resolves as before.
+  const segs = typeof eff.target === 'string' ? segmentsOf(eff.target) : [];
+  const filtered = eff.operation === 'add_item' && segs.slice(0, -1).some(isFilter);
+  let resolved = filtered ? resolveOrCreate(statBlock, eff.target) : resolvePath(statBlock, eff.target);
   if (resolved.length === 0 && (eff.operation === 'add_item' || eff.operation === 'set_tradition_skill')) resolved = resolveOrCreate(statBlock, eff.target);
   if (resolved.length === 0 && !CREATES.has(eff.operation)) warn(`${eff.operation}: ${eff.target} resolves to nothing on this creature`);
   withTextBatch(() => { for (const rv of resolved) applyOperation(statBlock, rv, eff); });
