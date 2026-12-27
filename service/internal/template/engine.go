@@ -587,11 +587,11 @@ func applySingleEffect(statBlock map[string]any, eff Effect, arrayIdx int) error
 	return nil
 }
 
-// resolveTargets is where eff applies, making the array an add_item or set_tradition_skill needs.
+// resolveTargets resolves eff.Target, creating the array an add_item or set_tradition_skill needs. add_item on a
+// filtered target creates it on every match, not only when no match has one (761r).
 // (add_items never reaches here — applyChange intercepts those groups.)
 func resolveTargets(statBlock map[string]any, eff Effect) ([]ResolvedValue, error) {
 	creates := eff.Operation == "add_item" || eff.Operation == "set_tradition_skill"
-	// A filter can match elements with the array and without it: make it on each (761r).
 	if eff.Operation == "add_item" && strings.Contains(eff.Target, "[?(") {
 		if made := resolveOrCreate(statBlock, eff.Target); len(made) > 0 {
 			return made, nil
