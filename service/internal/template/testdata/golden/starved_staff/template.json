@@ -7,6 +7,7 @@
   },
   "aonid": 1,
   "edition": "legacy",
+  "entry-id": "531cbdc3-df90-409c-bf61-b15c7a654e4d",
   "game-id": "2aea13153cc5d4532c3bd96989e4266b",
   "game-obj": "MonsterTemplates",
   "license": {
@@ -208,9 +209,9 @@
             "target": "$.offense.offensive_actions[*].ability.damage"
           },
           {
-            "item": "+4 damage (Elite, limited use)",
+            "item": "damage +2 at will or +4 limited use (Elite)",
             "operation": "add_item",
-            "target": "$.offense.offensive_actions[*].spells.notes"
+            "target": "$.offense.offensive_actions[?(@.spells.spell_type != 'Rituals')].spells.notes"
           }
         ],
         "subtype": "change",
