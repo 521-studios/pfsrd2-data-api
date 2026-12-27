@@ -1335,10 +1335,14 @@ components:
           description: |
             Entry ID to look up template from S3. Read before `template_game_id`,
             which is used if no live entry has this id.
+            Exactly this entry is applied, whatever the creature's edition.
           type: string
           format: uuid
         template_game_id:
-          description: "Game ID to look up template from S3 (e.g. MonsterTemplates:22)"
+          description: |
+            Game ID to look up template from S3 (e.g. MonsterTemplates:22). A template
+            of another edition than the creature's is swapped for its counterpart in
+            the creature's edition, if it has one.
           type: string
         template_version:
           description: Schema version for the template (defaults to current)

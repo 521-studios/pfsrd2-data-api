@@ -675,8 +675,9 @@ func TestApplyAllRealFamilies(t *testing.T) {
 		"name": "Smoke",
 		"stat_block": map[string]any{
 			"creature_type": map[string]any{"level": float64(5)},
-			"defense":       map[string]any{},
+			"defense":       map[string]any{"hitpoints": []any{map[string]any{}}},
 			"offense":       map[string]any{},
+			"senses":        map[string]any{},
 		},
 	}
 	n := 0

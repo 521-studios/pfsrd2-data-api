@@ -946,6 +946,9 @@ func (h *handler) applyTemplateInline(w http.ResponseWriter, r *http.Request) {
 		tmpl = *body.Template
 	} else if id := pickID(r, body.TemplateEntryID, body.TemplateGameID); id != "" {
 		creatureEdition := creatureEditionFromJSON(body.Creature)
+		if id == body.TemplateEntryID {
+			creatureEdition = nil // an exact pick: no swap to the creature's edition (jkgv)
+		}
 		fetched, err := h.fetchTemplateFromS3(w, r, id, body.TemplateVer, creatureEdition)
 		if err != nil {
 			return
