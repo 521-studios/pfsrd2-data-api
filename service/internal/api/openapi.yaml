@@ -768,9 +768,9 @@ paths:
         `template_entry_id` or `template_game_id` to look up from S3. Returns a multipart/mixed
         response with the patch document and modified creature as separate parts.
 
-        When the template is looked up, edition auto-resolution applies: if the
-        creature's `edition` field differs from the template's edition, the API
-        looks up the same-edition alternate automatically.
+        A template looked up by `template_entry_id` is applied exactly. One looked up
+        by `template_game_id` is swapped for its counterpart in the creature's
+        `edition`, if its own edition differs and it has one.
 
         Supports chaining: submit the creature part from a previous response
         as `creature` with a new template.
@@ -1340,9 +1340,8 @@ components:
           format: uuid
         template_game_id:
           description: |
-            Game ID to look up template from S3 (e.g. MonsterTemplates:22). A template
-            of another edition than the creature's is swapped for its counterpart in
-            the creature's edition, if it has one.
+            Game ID to look up template from S3 (e.g. MonsterTemplates:22). May be
+            swapped for the creature's edition.
           type: string
         template_version:
           description: Schema version for the template (defaults to current)
