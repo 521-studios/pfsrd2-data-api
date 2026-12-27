@@ -590,14 +590,13 @@ func applySingleEffect(statBlock map[string]any, eff Effect, arrayIdx int) error
 }
 
 // resolveTargets resolves eff.Target, creating the array an add_item or set_tradition_skill needs. add_item on a
-// filtered target creates it on every match, not only when no match has one (761r).
+// filtered target creates it on every match, not only when no match has one (761r), unless the target ends in a
+// bracket: that names elements, not a list to make (2g2h).
 // (add_items never reaches here — applyChange intercepts those groups.)
 func resolveTargets(statBlock map[string]any, eff Effect) ([]ResolvedValue, error) {
 	creates := eff.Operation == "add_item" || eff.Operation == "set_tradition_skill"
-	if eff.Operation == "add_item" && strings.Contains(eff.Target, "[?(") {
-		if made := resolveOrCreate(statBlock, eff.Target); len(made) > 0 {
-			return made, nil
-		}
+	if eff.Operation == "add_item" && strings.Contains(eff.Target, "[?(") && !strings.HasSuffix(eff.Target, "]") {
+		return resolveOrCreate(statBlock, eff.Target), nil
 	}
 	resolved, err := resolveFor(eff.Operation)(statBlock, eff.Target)
 	if err == nil && creates && len(resolved) == 0 {
@@ -1286,7 +1285,7 @@ func appendItemsAt(statBlock map[string]any, target string, items []any) error {
 	if err != nil {
 		return fmt.Errorf("resolve add_items target %q: %w", target, err)
 	}
-	// A target ending in [*] or a filter names elements, not a list to make.
+	// A target ending in [*], [N] or a filter names elements, not a list to make.
 	if len(resolved) == 0 || !strings.HasSuffix(target, "]") {
 		resolved = resolveOrCreate(statBlock, target)
 	}
