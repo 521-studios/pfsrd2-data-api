@@ -1377,7 +1377,7 @@ func deduplicateUnified(rawRows []unifiedRawRow, limit int) []UnifiedSuggestion 
 			seen[alt.key()] = true
 		}
 
-		seen[s.key()] = true
+		seen[r.primary.key()] = true
 		results = append(results, s)
 		if len(results) >= limit {
 			break

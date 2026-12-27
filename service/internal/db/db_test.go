@@ -754,6 +754,22 @@ func TestDeduplicateUnified_SharedAlternate(t *testing.T) {
 	}
 }
 
+// An entry with two partners has a row for each: shown as the first's alternate, it isn't listed again (154t).
+func TestDeduplicateUnified_TwoAlternates(t *testing.T) {
+	legacy, remastered := "legacy", "remastered"
+	old := UnifiedSuggestion{GameID: "OLD", Name: "Python", Edition: &legacy}
+	first := UnifiedSuggestion{GameID: "NEW1", Name: "Python", Edition: &remastered}
+	second := UnifiedSuggestion{GameID: "NEW2", Name: "Python", Edition: &remastered}
+	results := deduplicateUnified([]unifiedRawRow{
+		{primary: second},
+		{primary: old, alternate: &first},
+		{primary: old, alternate: &second},
+	}, 15)
+	if len(results) != 2 || results[0].GameID != "NEW2" || results[1].GameID != "NEW1" {
+		t.Errorf("want NEW2, then NEW1 with OLD, got %+v", results)
+	}
+}
+
 func TestSuggestUnified_ShortQuery(t *testing.T) {
 	db := testDB(t)
 	// 2-char query should work via LIKE
