@@ -337,24 +337,33 @@ func groupEffects(effects []Effect) [][]Effect {
 	return groups
 }
 
+func applyAddItemsGroup(statBlock map[string]any, effects []Effect, pool []any, sections []any) error {
+	for _, eff := range effects {
+		if err := applyAddItems(statBlock, eff, pool, sections); err != nil {
+			ident := eff.Source
+			if eff.Item != nil {
+				ident = "ability " + abilityName(eff.Item)
+			}
+			return fmt.Errorf("add_items (%s, target %q): %w", ident, eff.Target, err)
+		}
+	}
+	return nil
+}
+
 // applyChange applies all effects within a single Change to the stat_block.
 // pool is the template's full ability collection for add_items sources.
 func applyChange(statBlock map[string]any, change Change, pool []any, sections []any) error {
+	if err := checkRemovals(change.Effects); err != nil {
+		return err
+	}
 	oldLevel, _ := resolveScalar(statBlock, "$.creature_type.level")
 	for _, effects := range groupEffects(change.Effects) {
 		// add_items is special — it draws items from the template's ability
 		// pool. Grouping is keyed by target+operation, so an add_items group
 		// contains only add_items effects.
 		if effects[0].Operation == "add_items" {
-			for _, eff := range effects {
-				if err := applyAddItems(statBlock, eff, pool, sections); err != nil {
-					ident := eff.Source
-					if eff.Item != nil {
-						ident = "ability " + abilityName(eff.Item)
-					}
-					return fmt.Errorf("add_items (%s, target %q): %w",
-						ident, eff.Target, err)
-				}
+			if err := applyAddItemsGroup(statBlock, effects, pool, sections); err != nil {
+				return err
 			}
 			continue
 		}
@@ -1498,6 +1507,19 @@ func removalNames(eff Effect) ([]string, error) {
 		return nil, errors.New("remove_item: names must be a non-empty list of strings")
 	}
 	return eff.Names, nil
+}
+
+// checkRemovals fails a change on a malformed remove_item before anything in it applies, even one that
+// wouldn't have run: its target resolves to nothing, or its conditional is false.
+func checkRemovals(effects []Effect) error {
+	for _, eff := range effects {
+		if eff.Operation == "remove_item" {
+			if _, err := removalNames(eff); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // applyRemoveAllExcept keeps only array items matching a field value and removes the rest.

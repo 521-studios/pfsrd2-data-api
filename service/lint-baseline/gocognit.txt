@@ -11,7 +11,6 @@
 15 db Search internal/db/db.go
 15 template applyEffectGroup internal/template/engine.go
 16 template ApplyWithSelectionsResolver internal/template/engine.go
-17 template applyChange internal/template/engine.go
 17 template applySizeIncrement internal/template/engine.go
 18 main main cmd/defects/main.go
 18 template sectionAbilities internal/template/engine.go
