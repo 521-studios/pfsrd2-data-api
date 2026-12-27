@@ -23,6 +23,7 @@ func TestAddItemsEveryBlockParity(t *testing.T) {
 			`{"x":[[{"name":"Void Healing"}],[{"name":"Void Healing"}]]},{"x":{"k":1}}`},
 		{"a target that ends in a filter", "$.hitpoints[*].x[?(@ == 'a')]", `{"x":["a","b"]},{"x":{"k":1}}`,
 			`{"x":[[{"name":"Void Healing"}],"b"]},{"x":{"k":1}}`},
+		{"the block an index names", "$.hitpoints[1].automatic_abilities", body + "," + head, body + "," + grown},
 		{"no block has a list", "$.hitpoints[*].automatic_abilities", body + `,{"hp":60}`, both + `,{"automatic_abilities":[{"name":"Void Healing"}],"hp":60}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
