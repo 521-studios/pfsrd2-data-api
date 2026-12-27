@@ -1,4 +1,4 @@
-// 521-engine commit 2654fab1059c46eb500e7ad4e1a8f6030cdf791a
+// 521-engine commit 4149dbb05ff21a8be01cd9434585ba99e13f1a2e
 // 521-engine for goja: go run . bundle <root> in 521-engine/goja wrote this; don't edit it by hand.
 'use strict';
 const { refsOf, build } = (() => {
@@ -787,7 +787,9 @@ class DAG {
     const rank = isRank(node);
     const added = new Map(); // entry -> its place in the order the modifiers were added: the last set added wins
     const all = this.#targeting(name)
-      .filter((m) => Object.entries(m.where ?? {}).every(([k, v]) => node.data?.[k] === v))
+      // An absent where is skipped: Object.entries on an empty object for every modifier was about half of the many_cycles
+      // bench in goja (1,000 cycles: 877 to about 460 ms on ares); realistic and stress don't change.
+      .filter((m) => !m.where || Object.entries(m.where).every(([k, v]) => node.data?.[k] === v))
       .map((m, i) => {
         const entry = { source: m.source, bonus_type: m.bonus_type ?? 'untyped' };
         added.set(entry, i);
@@ -3354,7 +3356,11 @@ function applyAdjustment(statBlock, rv, eff) {
 }
 
 const lowerOf = (v) => (typeof v === 'string' ? v.toLowerCase() : undefined);
-const nameIn = (arr, name) => arr.some((e) => lowerOf(typeof e === 'string' ? e : isObject(e) ? e.name : undefined) === name.toLowerCase());
+// The entry an added item matches, if any: by name, any case; an item with an attack also by attack.weapon, any case, a
+// missing weapon "", and only an entry with an attack, since every Strike is named Melee or Ranged (ph0y, as Go).
+const weaponOf = (e) => (typeof e.attack.weapon === 'string' ? e.attack.weapon.toLowerCase() : '');
+const sameItem = (arr, name, item) => arr.find((e) => lowerOf(typeof e === 'string' ? e : isObject(e) ? e.name : undefined) === name.toLowerCase()
+  && (!isObject(item?.attack) || (isObject(e) && isObject(e.attack) && weaponOf(e) === weaponOf(item))));
 // A speed's name around its value: 'swim 15 feet', or bare '25 feet' for walk.
 function setMovementName(item, value) {
   if (typeof item.movement_type !== 'string' || !isNumber(value)) return;
@@ -3363,8 +3369,8 @@ function setMovementName(item, value) {
 }
 
 // add_item: appends a copy of the item (or a string, or eff.name) to the list, made if missing. A movement of a
-// type already there raises it if faster, else nothing; a name already there (any case) raises a lower value, else
-// nothing.
+// type already there raises it if faster, else nothing; a name already there (any case; a Strike by its weapon too,
+// sameItem) raises a lower value, else nothing.
 function applyAddItem(rv, eff) {
   const arr = Array.isArray(get(rv)) ? get(rv) : [];
   const item = isObject(eff.item) ? eff.item : undefined;
@@ -3380,10 +3386,10 @@ function applyAddItem(rv, eff) {
       return;
     }
   }
-  if (addName !== '' && nameIn(arr, addName)) {
+  if (addName !== '' && sameItem(arr, addName, item) !== undefined) {
     if (!isNumber(item?.value)) return;
     if (item.subtype === 'resistance' || item.subtype === 'weakness') return addResistance(rv, arr, item, addName);
-    const same = arr.find((e) => isObject(e) && lowerOf(e.name) === addName.toLowerCase());
+    const same = sameItem(arr.filter(isObject), addName, item);
     if (same && isNumber(same.value) && item.value > same.value) same.value = item.value;
     return;
   }
@@ -3981,7 +3987,7 @@ function applyAddItems(statBlock, effect, pool, sections) {
       const arr = Array.isArray(get(rv)) ? get(rv) : [];
       for (const item of i > 0 ? items.map(clone) : items) {
         const name = abilityNameOf(item);
-        if (name === '' || !nameIn(arr, name)) arr.push(item);
+        if (name === '' || sameItem(arr, name, item) === undefined) arr.push(item);
       }
       set(rv, arr);
     });

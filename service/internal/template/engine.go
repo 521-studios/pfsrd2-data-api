@@ -1290,7 +1290,7 @@ func appendItemsAt(statBlock map[string]any, target string, items []any) error {
 	return nil
 }
 
-// appendMissing appends items whose names aren't already present in the
+// appendMissing appends items that aren't already present (alreadyThere) in the
 // array at rv, coercing a non-array value to a fresh array.
 func appendMissing(rv ResolvedValue, items []any) {
 	arr, ok := rv.Get().([]any)
@@ -1298,8 +1298,7 @@ func appendMissing(rv ResolvedValue, items []any) {
 		arr = []any{}
 	}
 	for _, item := range items {
-		name := abilityName(item)
-		if name == "" || !arrayContainsName(arr, name) {
+		if name := abilityName(item); name == "" || !alreadyThere(arr, item, name) {
 			arr = append(arr, item)
 		}
 	}
@@ -1371,7 +1370,7 @@ func applyAddItem(rv ResolvedValue, eff Effect) error {
 		}
 	}
 
-	if addName != "" && arrayContainsName(arr, addName) {
+	if addName != "" && alreadyThere(arr, eff.ItemMap(), addName) {
 		rv.Set(mergeNamed(arr, eff.ItemMap(), addName))
 		return nil
 	}
@@ -1424,6 +1423,28 @@ func mergeNamed(arr []any, item map[string]any, name string) []any {
 		break
 	}
 	return arr
+}
+
+// alreadyThere reports whether arr has the item being added. Every Strike is
+// named Melee or Ranged, so one counts as there only when its weapon matches
+// too (ph0y); anything else matches by name.
+func alreadyThere(arr []any, item any, name string) bool {
+	weapon, strike := strikeWeapon(item)
+	if !strike {
+		return arrayContainsName(arr, name)
+	}
+	return slices.ContainsFunc(arr, func(el any) bool {
+		w, ok := strikeWeapon(el)
+		return ok && strings.EqualFold(w, weapon) && strings.EqualFold(abilityName(el), name)
+	})
+}
+
+// strikeWeapon is the weapon of an offensive action that is a Strike.
+func strikeWeapon(a any) (weapon string, ok bool) {
+	m, _ := a.(map[string]any)
+	attack, ok := m["attack"].(map[string]any)
+	weapon, _ = attack["weapon"].(string)
+	return weapon, ok
 }
 
 // arrayContainsName checks if an array already contains an item with the given name.
