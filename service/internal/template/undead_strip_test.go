@@ -55,8 +55,8 @@ func TestStripUndead(t *testing.T) {
 		wantTrts []string
 	}{
 		// Zombie: Swallow Whole stays (only skeletons lack a gut).
-		{"zombie", []string{"Undead", "Zombie"}, []string{"Swallow Whole", "Pack Attack", "Ghoul Fever"}, []string{"Medium", "Human", "Undead", "Zombie"}},
-		{"skeleton", []string{"Undead", "Skeleton"}, []string{"Pack Attack", "Ghoul Fever"}, []string{"Medium", "Human", "Undead", "Skeleton"}},
+		{"zombie", []string{"Undead", "Zombie"}, []string{"Swallow Whole", "Pack Attack", "Ghoul Fever"}, []string{"Medium", "Human", "Humanoid", "Undead", "Zombie"}},
+		{"skeleton", []string{"Undead", "Skeleton"}, []string{"Pack Attack", "Ghoul Fever"}, []string{"Medium", "Human", "Humanoid", "Undead", "Skeleton"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			base := stripFixture(baseTraits, nil)
@@ -76,9 +76,9 @@ func TestStripUndead(t *testing.T) {
 			stripUndead(base, result)
 
 			if got := names(ct["traits"]); !reflect.DeepEqual(got, tc.wantTrts) {
-				t.Errorf("traits = %v, want %v (ancestry kept, creature type gone)", got, tc.wantTrts)
+				t.Errorf("traits = %v, want %v (the creature keeps its own type)", got, tc.wantTrts)
 			}
-			if got := ct["creature_types"]; !reflect.DeepEqual(got, []any{"Human"}) {
+			if got := ct["creature_types"]; !reflect.DeepEqual(got, []any{"Human", "Humanoid"}) {
 				t.Errorf("creature_types = %v", got)
 			}
 			if got := names(off["offensive_actions"]); !reflect.DeepEqual(got, tc.wantOff) {

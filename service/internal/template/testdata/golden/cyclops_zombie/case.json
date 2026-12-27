@@ -18,6 +18,13 @@
     ],
     "senses": [
       "low-light vision"
+    ],
+    "traits": [
+      "giant",
+      "humanoid"
     ]
+  },
+  "notes": {
+    "creature type": "kgnp (Devon): an undead template keeps the creature's own type"
   }
 }

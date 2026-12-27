@@ -17,7 +17,8 @@
       "power of the mob"
     ],
     "traits": [
-      "human"
+      "human",
+      "humanoid"
     ]
   },
   "variant_authored": {
@@ -32,6 +33,7 @@
   },
   "notes": {
     "trimmed": "kdmm (Devon): keep what the rules keep; base abilities, senses and ancestry traits the published creature drops are space cuts",
-    "variant_authored": "published adds creature-family or author abilities the Book of the Dead template does not grant"
+    "variant_authored": "published adds creature-family or author abilities the Book of the Dead template does not grant",
+    "creature type": "kgnp (Devon): an undead template keeps the creature's own type"
   }
 }
