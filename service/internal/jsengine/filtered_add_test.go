@@ -30,6 +30,15 @@ func TestFilteredTargetRulesThatStay(t *testing.T) {
 	const skill = `{"name":"Arcana","subtype":"skill","type":"stat_block_section","value":9}`
 	for _, tc := range []struct{ name, op, target, x, want string }{
 		{"a filter at the end names elements", "add_item", "$.x[?(@.name == 'a')]", `[{"name":"a"},{"name":"b"}]`, `[["new"],{"name":"b"}]`},
+		{"and under an earlier filter (2g2h)", "add_item", "$.x[?(@.k == 1)].l[?(@ == 'a')]", `[{"k":1,"l":["a","b"]},{"k":2,"l":["c"]}]`,
+			`[{"k":1,"l":[["new"],"b"]},{"k":2,"l":["c"]}]`},
+		{"where one match has an object", "add_item", "$.x[?(@.k == 1)].l[?(@ == 'a')]", `[{"k":1,"l":["a","b"]},{"k":1,"l":{"z":1}}]`,
+			`[{"k":1,"l":[["new"],"b"]},{"k":1,"l":{"z":1}}]`},
+		{"where nothing matches", "add_item", "$.x[?(@.k == 2)].l[?(@ == 'zzz')]", `[{"k":2,"l":["c"]}]`, `[{"k":2,"l":["c"]}]`},
+		{"an index at the end names an element", "add_item", "$.x[?(@.k == 1)].l[0]", `[{"k":1,"l":["a","b"]},{"k":2,"l":["c"]}]`,
+			`[{"k":1,"l":[["new"],"b"]},{"k":2,"l":["c"]}]`},
+		{"an index past the end", "add_item", "$.x[?(@.k == 1)].l[2]", `[{"k":1,"l":["a","b"]}]`, `[{"k":1,"l":["a","b"]}]`},
+		{"an index on the way", "add_item", "$.x[1].l", `[{"l":["a"]},{"l":["c"]}]`, `[{"l":["a"]},{"l":["c","new"]}]`},
 		{"set_tradition_skill, no list", "set_tradition_skill", "$.x[?(@.name != 'b')].skills", `[{"name":"a"},{"name":"b"}]`,
 			`[{"name":"a","skills":[` + skill + `]},{"name":"b"}]`},
 		{"set_tradition_skill, one has a list", "set_tradition_skill", "$.x[?(@.name != 'b')].skills", `[{"name":"a"},{"name":"c","skills":[]}]`,

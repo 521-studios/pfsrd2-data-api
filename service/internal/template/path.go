@@ -45,6 +45,7 @@ func (rv ResolvedValue) Set(v any) {
 //	$.foo.bar.baz      → direct nested map traversal
 //	$.foo[*].bar.baz   → iterate array elements, then descend
 //	$.foo[*]           → each element of the array (used for bonuses arrays)
+//	$.foo[0]           → that element, or nothing when the array is shorter
 //
 // The path is relative to stat_block ($ = stat_block root).
 func resolvePath(statBlock map[string]any, path string) ([]ResolvedValue, error) {
@@ -129,7 +130,7 @@ func resolveFill(statBlock map[string]any, target string) ([]ResolvedValue, erro
 	return results, nil
 }
 
-// resolveSegments recursively walks the path segments, expanding [*] wildcards.
+// resolveSegments recursively walks the path segments, expanding [*] wildcards and filters.
 func resolveSegments(current any, segments []string, arrayIdx int) ([]ResolvedValue, error) {
 	if len(segments) == 0 {
 		return nil, fmt.Errorf("no segments to resolve")
@@ -138,45 +139,29 @@ func resolveSegments(current any, segments []string, arrayIdx int) ([]ResolvedVa
 	seg := segments[0]
 	rest := segments[1:]
 
-	// Filter expression: [?(@.field=='value')] or [?(@ == 'value')]
-	if strings.HasPrefix(seg, "[?(") && strings.HasSuffix(seg, ")]") {
+	if strings.HasPrefix(seg, "[") {
 		arr, ok := current.([]any)
 		if !ok {
 			return nil, nil
 		}
 		var results []ResolvedValue
 		for i, elem := range arr {
-			if matchesFilter(elem, seg) {
-				if len(rest) == 0 {
-					results = append(results, ResolvedValue{Parent: arr, Key: i, ArrayIndex: i})
-				} else {
-					sub, err := resolveSegments(elem, rest, i)
-					if err != nil {
-						return nil, err
-					}
-					results = append(results, sub...)
-				}
+			if !bracketPicks(seg, i, elem) {
+				continue
 			}
-		}
-		return results, nil
-	}
-
-	if seg == "[*]" {
-		arr, ok := current.([]any)
-		if !ok {
-			return nil, nil
-		}
-		var results []ResolvedValue
-		for i := range arr {
+			idx := i
+			if seg != "[*]" && !strings.HasPrefix(seg, "[?(") {
+				idx = arrayIdx // [N] is one element, not a loop
+			}
 			if len(rest) == 0 {
-				results = append(results, ResolvedValue{Parent: arr, Key: i, ArrayIndex: i})
-			} else {
-				sub, err := resolveSegments(arr[i], rest, i)
-				if err != nil {
-					return nil, err
-				}
-				results = append(results, sub...)
+				results = append(results, ResolvedValue{Parent: arr, Key: i, ArrayIndex: idx})
+				continue
 			}
+			sub, err := resolveSegments(elem, rest, idx)
+			if err != nil {
+				return nil, err
+			}
+			results = append(results, sub...)
 		}
 		return results, nil
 	}
@@ -196,6 +181,14 @@ func resolveSegments(current any, segments []string, arrayIdx int) ([]ResolvedVa
 	}
 
 	return resolveSegments(val, rest, arrayIdx)
+}
+
+// bracketPicks is whether a bracket segment, [*], [N] or a filter such as [?(@.field=='value')], picks element i.
+func bracketPicks(seg string, i int, elem any) bool {
+	if strings.HasPrefix(seg, "[?(") && strings.HasSuffix(seg, ")]") {
+		return matchesFilter(elem, seg)
+	}
+	return seg == "[*]" || seg == "["+strconv.Itoa(i)+"]"
 }
 
 // resolveOrCreate resolves a path, creating missing leaf fields as empty arrays.

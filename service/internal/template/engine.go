@@ -589,15 +589,19 @@ func applySingleEffect(statBlock map[string]any, eff Effect, arrayIdx int) error
 	return nil
 }
 
+// makesLists is whether an add makes the list it lacks on every block that a [*] or filter in target matches. A last
+// [*], [N] or filter names elements, not a list to make (2g2h).
+func makesLists(target string) bool {
+	return (containsWildcard(target) || strings.Contains(target, "[?(")) && !strings.HasSuffix(target, "]")
+}
+
 // resolveTargets resolves eff.Target, creating the array an add_item or set_tradition_skill needs. add_item on a
 // filtered target creates it on every match, not only when no match has one (761r).
 // (add_items never reaches here — applyChange intercepts those groups.)
 func resolveTargets(statBlock map[string]any, eff Effect) ([]ResolvedValue, error) {
 	creates := eff.Operation == "add_item" || eff.Operation == "set_tradition_skill"
-	if eff.Operation == "add_item" && strings.Contains(eff.Target, "[?(") {
-		if made := resolveOrCreate(statBlock, eff.Target); len(made) > 0 {
-			return made, nil
-		}
+	if eff.Operation == "add_item" && makesLists(eff.Target) {
+		return resolveOrCreate(statBlock, eff.Target), nil
 	}
 	resolved, err := resolveFor(eff.Operation)(statBlock, eff.Target)
 	if err == nil && creates && len(resolved) == 0 {
@@ -1275,7 +1279,8 @@ func applyAddItems(statBlock map[string]any, eff Effect, pool []any, sections []
 }
 
 // appendItemsAt appends items to the array(s) at target, creating the array
-// when absent and skipping items whose name already exists there. Locations
+// on every match that lacks one (oi7i: Orochi's body has no list, its head
+// does) and skipping items whose name already exists there. Locations
 // never share item maps — a [*] target (e.g. multi-headed creatures'
 // hitpoints entries) gets an independent copy per location. A target that
 // neither resolves nor can be created is a template-data error (a silent
@@ -1285,7 +1290,7 @@ func appendItemsAt(statBlock map[string]any, target string, items []any) error {
 	if err != nil {
 		return fmt.Errorf("resolve add_items target %q: %w", target, err)
 	}
-	if len(resolved) == 0 {
+	if len(resolved) == 0 || makesLists(target) {
 		resolved = resolveOrCreate(statBlock, target)
 	}
 	if len(resolved) == 0 {
