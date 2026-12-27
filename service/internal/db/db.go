@@ -306,7 +306,7 @@ func searchOrder(p SearchParams, ftsQuery string) (orderBy string, args []any) {
 	case p.SortByPrice == "desc":
 		return "json_extract(e.attrs,'$.price_cp') IS NULL, json_extract(e.attrs,'$.price_cp') DESC, e.name ASC, e.id", nil
 	case ftsQuery != "":
-		return "e.name = ? COLLATE NOCASE DESC, bm25(entries_fts, 10.0) ASC, e.name ASC, e.id", []any{strings.TrimSpace(p.Q)}
+		return "e.name = ? COLLATE NOCASE DESC, bm25(entries_fts, 10.0) ASC, e.name ASC, e.id", []any{strings.Join(strings.Fields(p.Q), " ")}
 	}
 	return "e.name ASC, e.id", nil
 }

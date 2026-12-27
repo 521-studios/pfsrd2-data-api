@@ -916,29 +916,41 @@ func TestSearch_FTSQuery(t *testing.T) {
 	}
 }
 
-// The best match is stored last: an exact name, then a name holding the word, then a mention (9163).
+// The best match is stored last (9163): the exact name, though BM25 alone puts the name with the word twice first,
+// then names holding the word, then a mention, though it repeats the word most.
 func TestSearch_RanksByRelevance(t *testing.T) {
 	db := testDB(t)
 	if _, err := db.Exec(`INSERT INTO entries(id, game_id, type, name, current_schema_version, base_path, s3_key, source, search_text) VALUES
-			(901, 'r1', 'monsters', 'Flame Drake', '1.3', '', '', 'Bestiary', 'fireball breath'),
-			(902, 'r2', 'equipment', 'Necklace of Fireballs', '1.3', '', '', 'Bestiary', 'fireballs fireball fireball fireball'),
-			(903, 'r3', 'spells', 'Fireball', '1.3', '', '', 'Bestiary', 'evocation');
+			(901, 'r1', 'monsters', 'Flame Drake', '1.3', '', '', 'Bestiary', 'fire ball fire ball fire ball fire ball fire ball fire ball'),
+			(902, 'r2', 'equipment', 'Necklace of Fire Ball Beads', '1.3', '', '', 'Bestiary', ''),
+			(903, 'r3', 'feats', 'Fire Ball Fire Ball', '1.3', '', '', 'Bestiary', ''),
+			(904, 'r4', 'spells', 'Fire Ball', '1.3', '', '', 'Bestiary', '');
 		INSERT INTO entries_fts(entries_fts) VALUES('rebuild')`); err != nil {
 		t.Fatal(err)
 	}
-	for _, p := range []SearchParams{{Q: "fireball"}, {Q: " FIREBALL "}} {
-		res, err := Search(context.Background(), db, p)
-		if got := strings.Join(searchNames(t, res, err), ","); got != "Fireball,Necklace of Fireballs,Flame Drake" || res.Total != 3 {
-			t.Errorf("q=%q: got %s, total %d", p.Q, got, res.Total)
+	const want = "Fire Ball,Fire Ball Fire Ball,Necklace of Fire Ball Beads,Flame Drake"
+	for _, q := range []string{"fire ball", "  FIRE   Ball "} {
+		var paged []string
+		for i := range 4 {
+			res, err := Search(context.Background(), db, SearchParams{Q: q, Limit: 1, Offset: i})
+			paged = append(paged, searchNames(t, res, err)...)
+			if res.Total != 4 {
+				t.Errorf("q=%q: total %d", q, res.Total)
+			}
+		}
+		if got := strings.Join(paged, ","); got != want {
+			t.Errorf("q=%q:\ngot  %s\nwant %s", q, got, want)
 		}
 	}
-	var paged []string
-	for i := range 3 {
-		res, err := Search(context.Background(), db, SearchParams{Q: "fire", Limit: 1, Offset: i})
-		paged = append(paged, searchNames(t, res, err)...)
-	}
-	if got := strings.Join(paged, ","); got != "Fireball,Necklace of Fireballs,Flame Drake" {
-		t.Errorf("pages: got %s", got)
+}
+
+// A q of only spaces is no q: every entry, by name.
+func TestSearch_BlankQuery(t *testing.T) {
+	db := testDB(t)
+	res, err := Search(context.Background(), db, SearchParams{Q: "  "})
+	none, noneErr := Search(context.Background(), db, SearchParams{})
+	if got, want := searchNames(t, res, err), searchNames(t, none, noneErr); !slices.Equal(got, want) {
+		t.Errorf("got %v, want %v", got, want)
 	}
 }
 
