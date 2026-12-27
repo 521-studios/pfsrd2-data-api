@@ -74,7 +74,7 @@ func TestDCForLevel(t *testing.T) {
 		level, rule string
 		want        float64
 	}{
-		{"-1", `"value_from":"$.creature_type.level | dc_for_level"`, 14},
+		{"-1", `"value_from":"$.creature_type.level | dc_for_level"`, 13},
 		{"0", `"value_from":"$.creature_type.level | dc_for_level"`, 14},
 		{"5", `"value_from":"$.creature_type.level | dc_for_level"`, 20},
 		{"25", `"value_from":"$.creature_type.level | dc_for_level"`, 50},
