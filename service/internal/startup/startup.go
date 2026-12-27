@@ -3,6 +3,7 @@ package startup
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"io"
 	"log"
@@ -93,11 +94,15 @@ func InitDB(ctx context.Context, cfg Config) error {
 
 	if localEtag != "" && localEtag == s3Etag {
 		log.Printf("[startup] DB up to date (etag=%s), skipping download", localEtag)
-		status.UpToDate = true
-		return openAndSet()
+		err := openAndSet()
+		if err == nil {
+			status.UpToDate = true
+			return nil
+		}
+		log.Printf("[startup] local DB unusable (%v), downloading it again", err)
+	} else {
+		log.Printf("[startup] DB etag changed (%s → %s), downloading …", localEtag, s3Etag)
 	}
-
-	log.Printf("[startup] DB etag changed (%s → %s), downloading …", localEtag, s3Etag)
 	if err := downloadDB(ctx, cfg.S3Client); err != nil {
 		// If download fails but we have a local copy, use it.
 		if _, statErr := os.Stat(dbPath); statErr == nil {
@@ -108,13 +113,12 @@ func InitDB(ctx context.Context, cfg Config) error {
 		return fmt.Errorf("download db: %w", err)
 	}
 
-	writeEtag(s3Etag)
-	status.LocalEtag = s3Etag
-	status.UpToDate = true
-	return openAndSet()
+	return openRefreshed(s3Etag, &status)
 }
 
-// downloadDB streams the DB from S3 to a temp file, then atomically renames.
+// downloadDB streams the DB from S3 to a temp file, checks that it is a
+// usable index, then atomically renames. A bad download leaves the local copy
+// alone.
 func downloadDB(ctx context.Context, s3c objectStore) error {
 	body, err := s3c.GetObject(ctx, s3.DBKey)
 	if err != nil {
@@ -136,18 +140,62 @@ func downloadDB(ctx context.Context, s3c objectStore) error {
 		os.Remove(tmp)
 		return fmt.Errorf("close tmp: %w", err)
 	}
+	sqlDB, err := openChecked(tmp)
+	if err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	if err := sqlDB.Close(); err != nil {
+		os.Remove(tmp)
+		return fmt.Errorf("close checked tmp: %w", err)
+	}
 	if err := os.Rename(tmp, dbPath); err != nil {
 		return fmt.Errorf("rename tmp: %w", err)
 	}
 	return nil
 }
 
+// openChecked opens the index at path and reads an entry from it: db.Open
+// alone never touches the file, so it accepts a corrupt or empty one.
+func openChecked(path string) (*sql.DB, error) {
+	sqlDB, err := db.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	var one int
+	if err := sqlDB.QueryRow("SELECT 1 FROM entries LIMIT 1").Scan(&one); err != nil {
+		sqlDB.Close()
+		return nil, fmt.Errorf("unusable index: %w", err)
+	}
+	return sqlDB, nil
+}
+
 func openAndSet() error {
-	sqlDB, err := db.Open(dbPath)
+	sqlDB, err := openChecked(dbPath)
 	if err != nil {
 		return err
 	}
 	db.SetGlobal(sqlDB)
+	return nil
+}
+
+// openRefreshed serves the DB just downloaded and only then records its ETag:
+// if it can't be opened, the old index is still the one being served, and the
+// next check must see a difference and try again (fdr0). An empty etag means
+// it is unknown, so the recorded one stays.
+func openRefreshed(etag string, status *DBStatus) error {
+	if err := openAndSet(); err != nil {
+		status.UpToDate = false
+		status.LastError = "reopen: " + err.Error()
+		return fmt.Errorf("reopen after refresh: %w", err)
+	}
+	if etag != "" {
+		writeEtag(etag)
+		status.LocalEtag = etag
+		status.S3Etag = etag
+		status.UpToDate = true
+	}
+	status.LastError = ""
 	return nil
 }
 
@@ -206,19 +254,11 @@ func forceRefresh(ctx context.Context, cfg Config, status *DBStatus) error {
 	s3Etag, err := cfg.S3Client.HeadObject(ctx, s3.DBKey)
 	if err != nil {
 		log.Printf("[startup] warn: could not fetch ETag after refresh: %v", err)
-	} else {
-		writeEtag(s3Etag)
-		status.LocalEtag = s3Etag
-		status.S3Etag = s3Etag
-		status.UpToDate = true
+		s3Etag = ""
 	}
-
-	if err := openAndSet(); err != nil {
-		status.UpToDate = false
-		status.LastError = "reopen: " + err.Error()
-		return fmt.Errorf("reopen after refresh: %w", err)
+	if err := openRefreshed(s3Etag, status); err != nil {
+		return err
 	}
-	status.LastError = ""
 	log.Printf("[startup] force refresh done (etag=%s)", s3Etag)
 	return nil
 }
