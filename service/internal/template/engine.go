@@ -572,15 +572,9 @@ func applySingleEffect(statBlock map[string]any, eff Effect, arrayIdx int) error
 		return err
 	}
 
-	resolved, err := resolvePath(statBlock, eff.Target)
+	resolved, err := resolveTargets(statBlock, eff)
 	if err != nil {
 		return fmt.Errorf("resolve %q: %w", eff.Target, err)
-	}
-
-	// For add_item on missing fields, create the target array
-	// (add_items never reaches here — applyChange intercepts those groups)
-	if len(resolved) == 0 && (eff.Operation == "add_item" || eff.Operation == "set_tradition_skill") {
-		resolved = resolveOrCreate(statBlock, eff.Target)
 	}
 
 	var texts textBatch
@@ -591,6 +585,23 @@ func applySingleEffect(statBlock map[string]any, eff Effect, arrayIdx int) error
 	}
 	texts.flush()
 	return nil
+}
+
+// resolveTargets resolves eff.Target, creating the array an add_item or set_tradition_skill needs. add_item on a
+// filtered target creates it on every match, not only when no match has one (761r).
+// (add_items never reaches here — applyChange intercepts those groups.)
+func resolveTargets(statBlock map[string]any, eff Effect) ([]ResolvedValue, error) {
+	creates := eff.Operation == "add_item" || eff.Operation == "set_tradition_skill"
+	if eff.Operation == "add_item" && strings.Contains(eff.Target, "[?(") {
+		if made := resolveOrCreate(statBlock, eff.Target); len(made) > 0 {
+			return made, nil
+		}
+	}
+	resolved, err := resolvePath(statBlock, eff.Target)
+	if err == nil && creates && len(resolved) == 0 {
+		resolved = resolveOrCreate(statBlock, eff.Target)
+	}
+	return resolved, err
 }
 
 // applyOperation performs the actual mutation on a resolved value.
