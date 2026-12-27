@@ -292,6 +292,38 @@ func TestEntryIDsAbsent(t *testing.T) {
 	}
 }
 
+// A template named by its entry_id is applied as picked; one named by game_id alone, or reached by
+// falling back to it, is swapped for its counterpart in the creature's edition (jkgv).
+func TestTemplateEntryIDIsAnExactPick(t *testing.T) {
+	setupTestDB(t)
+	toEntryIDs(t)
+	tmpl := func(text string) []byte {
+		return fmt.Appendf(nil, `{"name":"Elite","monster_template":{"changes":[{"change_category":"traits","text":%q,"effects":[
+			{"operation":"add_item","target":"$.creature_type.traits","item":{"name":"Elite"}}]}]}}`, text)
+	}
+	router := newTestRouterWithS3(&mockS3{objects: map[string][]byte{
+		"json/monster_templates/1.0/monster_core/elite.json": tmpl("remastered rules"),
+		"json/monster_templates/1.0/bestiary/elite.json":     tmpl("legacy rules"),
+	}})
+	legacy, remastered := rowID(t, "MonsterTemplates:1"), rowID(t, "MonsterTemplates:22")
+	for _, tc := range []struct{ name, edition, ids, want string }{
+		{"legacy entry on a remastered creature", "remastered", `"template_entry_id":"` + legacy + `"`, "legacy rules"},
+		{"remastered entry on a legacy creature", "legacy", `"template_entry_id":"` + remastered + `"`, "remastered rules"},
+		{"entry id beside its game id", "remastered", `"template_entry_id":"` + legacy + `","template_game_id":"MonsterTemplates:1"`, "legacy rules"},
+		{"game id alone", "remastered", `"template_game_id":"MonsterTemplates:1"`, "remastered rules"},
+		{"entry id sent as the game id", "remastered", `"template_game_id":"` + legacy + `"`, "remastered rules"},
+		{"unknown entry id falls back", "remastered", `"template_entry_id":"` + eid(999) + `","template_game_id":"MonsterTemplates:1"`, "remastered rules"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := do(router, "POST", "/api/pfsrd2/templates/apply",
+				`{"creature":{"name":"X","edition":"`+tc.edition+`","stat_block":{"creature_type":{"traits":[]}}},`+tc.ids+`}`)
+			if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), tc.want) {
+				t.Errorf("want 200 with %q, got %d: %s", tc.want, w.Code, w.Body)
+			}
+		})
+	}
+}
+
 // The terraform metric filter matches this log line.
 func TestAliasLookupIsLogged(t *testing.T) {
 	r := entryIDRouter(t)
