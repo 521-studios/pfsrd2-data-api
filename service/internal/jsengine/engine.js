@@ -1,10 +1,13 @@
-// 521-engine commit 2a34e2117249567e40268d3102b2c9ace2dd7196
+// 521-engine commit 00a1daeb20cf503bed45dd1735b498d38c97283b
 // 521-engine for goja: go run . bundle <root> in 521-engine/goja wrote this; don't edit it by hand.
 'use strict';
 const { DAG } = (() => {
 // Number nodes, damage nodes, typed modifiers, data-driven stacking, explain().
 // Modifier values are static (`value`), read another node (`from`), or come from a vetted
-// compute module (`compute`: a function of { graph }, where graph.resolve(name) reads a node).
+// compute module (`compute`: a function of { graph, args }, where graph.resolve(name) reads a node and args are the
+// effect's own). A node with data.fold 'rank' is a proficiency rank (doc 14 §3): it takes only ops rank and increase,
+// folded level by level. A failed resolve throws an Error with a code: 'cycle' (path, and the source that reads each
+// next node), 'missing_node' (a node a modifier reads; by names that modifier) or 'unknown_node'.
 
 const STRATEGIES = {
   highest: { bonus: 'highest', penalty: 'lowest' },
@@ -18,6 +21,15 @@ const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v)
 const overlaps = (p, q) => p === q || p.startsWith(`${q}/`) || q.startsWith(`${p}/`);
 
 const cmp = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+const fail = (code, message, fields) => Object.assign(new Error(message), { code, ...fields });
+const RANK_OPS = ['rank', 'increase'];
+const LEGENDARY = 4;
+const isRank = (node) => node?.data?.fold === 'rank';
+// A modifier's args are copied and frozen once, when added: every resolve hands the same object to its module.
+const frozen = (v) => {
+  if (v !== null && typeof v === 'object') Object.values(v).forEach(frozen);
+  return Object.freeze(v);
+};
 
 // `*` matches exactly one non-empty dot-separated segment: a.*.c matches a.b.c, not a.c or a.b.x.c.
 const matches = (target, name) => {
@@ -32,9 +44,23 @@ class DAG {
   #rules = new Map();
   #damage = new Map();
   #appends = [];
+  #byTarget = null; // #modifiers indexed for #explain: { exact: Map(target -> [i]), wild: Map(bucket -> [[i, segments]]) }; null when stale
+  #resolved = null; // the explain memo resolve(), resolveAll() and applyTo() share, until the graph changes. Sound because a
+  // compute module is a function of the graph alone (doc 06): nothing outside the graph can change a value.
+
+  // Every change to nodes, damage, modifiers or rules goes through here first.
+  #changed() {
+    this.#byTarget = null;
+    this.#resolved = null;
+  }
+
+  #memo() {
+    return (this.#resolved ??= new Map());
+  }
 
   // pointer: optional RFC 6901 path of this value in the host document (e.g. the stat block)
   addNode(name, opts) {
+    this.#changed();
     const owner = this.#owner(name);
     if (owner) throw new Error(`node ${name} belongs to damage ${owner}`);
     if (this.#damage.has(name)) throw new Error(`node ${name} already exists as damage`);
@@ -46,6 +72,12 @@ class DAG {
     if (pointer !== undefined) this.#checkPointer(`node ${name}`, pointer);
     if (data !== undefined && !isObject(data)) throw new Error(`node ${name} data must be an object, got ${JSON.stringify(data)}`);
     if (data?.min !== undefined && !Number.isFinite(data.min)) throw new Error(`node ${name} data.min must be a finite number, got ${JSON.stringify(data.min)}`);
+    if (data?.fold !== undefined && data.fold !== 'rank') throw new Error(`node ${name} data.fold must be 'rank', got ${JSON.stringify(data.fold)}`);
+    if (data?.fold === 'rank') {
+      if (!(Number.isInteger(base) && base >= 0 && base <= LEGENDARY)) throw new Error(`rank node ${name} needs a base from 0 to ${LEGENDARY}`);
+      const wrong = this.#modifiers.find((m) => m.target === name && !RANK_OPS.includes(m.op));
+      if (wrong) throw new Error(`rank node ${name}: ${wrong.source} already has op ${wrong.op} on it; a rank takes only rank and increase`);
+    }
     this.#nodes.set(name, { base, pointer, data: copy(data) });
   }
 
@@ -53,6 +85,7 @@ class DAG {
   // { count, die, flat, type, ...data }: count, die and flat become the number nodes
   // <name>.<i>.count, .die and .flat; data is kept as is. { passthrough: true } is a host entry left alone.
   addDamage(name, { pointer, components }) {
+    this.#changed();
     if (this.#damage.has(name) || this.#nodes.has(name)) throw new Error(`damage ${name} already exists`);
     this.#checkPointer(`damage ${name}`, pointer);
     const saved = new Map(this.#nodes);
@@ -119,10 +152,16 @@ class DAG {
   }
 
   #owner(name) {
-    for (const [d, { nodes, appendedNodes }] of this.#damage) if (nodes.includes(name) || appendedNodes.includes(name)) return d;
+    // A damage's nodes are named under it (<damage>.<i>.count), so only the name's own prefixes can own it.
+    for (let at = name.indexOf('.', 1); at !== -1; at = name.indexOf('.', at + 1)) {
+      const d = name.slice(0, at);
+      const rec = this.#damage.get(d);
+      if (rec && (rec.nodes.includes(name) || rec.appendedNodes.includes(name))) return d;
+    }
   }
 
   removeNode(name) {
+    this.#changed();
     const damage = this.#damage.get(name);
     if (damage) {
       this.#damage.delete(name);
@@ -141,11 +180,29 @@ class DAG {
 
   // against: a label (string) for the situation it applies in ('ranged attacks', 'the flanker'). Such a modifier never
   // counts in resolve(); explain() lists the node's value in each situation (situational effects, sfc6.3).
-  addModifier({ source, target, op = 'add', value, from, compute, module, bonus_type, where, against }) {
+  // level: the level the effect counts from (doc 14 §3); only a rank's fold reads it. args go to the compute module.
+  addModifier({ source, target, op = 'add', value, from, compute, module, args, bonus_type, where, against, level }) {
+    this.#changed();
     if (typeof source !== 'string') throw new Error(`modifier source must be a string, got ${source}`);
     if (typeof target !== 'string' || target === '') throw new Error(`modifier ${source} target must be a non-empty string, got ${target}`);
-    if (!['add', 'set', 'append'].includes(op)) throw new Error(`modifier ${source} on ${target}: op ${op} is not supported`);
-    if (op === 'append') return this.#addAppend({ source, target, value, from, compute, bonus_type, where, against });
+    if (!['add', 'set', 'append', ...RANK_OPS].includes(op)) throw new Error(`modifier ${source} on ${target}: op ${op} is not supported`);
+    if (level !== undefined && !(Number.isInteger(level) && level >= 0)) throw new Error(`modifier ${source} on ${target}: level must be a whole number, 0 or more`);
+    if (args !== undefined && !(isObject(args) && typeof compute === 'function')) throw new Error(`modifier ${source} on ${target}: args must be an object, with a compute`);
+    if (op === 'append') {
+      if (level !== undefined) throw new Error(`modifier ${source} on ${target}: append takes only a value`);
+      return this.#addAppend({ source, target, value, from, compute, bonus_type, where, against });
+    }
+    const node = this.#nodes.get(target);
+    if (RANK_OPS.includes(op)) {
+      const ok = op === 'rank' ? Number.isInteger(value) && value >= 0 && value <= LEGENDARY : value === undefined;
+      if (!ok || [from, compute, bonus_type, where, against].some((v) => v !== undefined)) {
+        throw new Error(`modifier ${source} on ${target}: ${op === 'rank' ? `rank takes only a value from 0 to ${LEGENDARY}` : 'increase takes no value'}, and a level`);
+      }
+      if (node && !isRank(node)) throw new Error(`modifier ${source} on ${target}: op ${op} needs a rank node (data.fold 'rank')`);
+      this.#modifiers.push({ source, target, op, value, level });
+      return;
+    }
+    if (isRank(node)) throw new Error(`modifier ${source} on ${target}: a rank node takes only ops rank and increase, not ${op}`);
     if (against !== undefined && (typeof against !== 'string' || against.trim() === '' || op !== 'add')) {
       throw new Error(`modifier ${source} on ${target}: against must be a non-empty string, on an add`);
     }
@@ -157,7 +214,7 @@ class DAG {
     if (where !== undefined && !(isObject(where) && Object.values(where).every((v) => ['string', 'number', 'boolean'].includes(typeof v)))) {
       throw new Error(`modifier ${source} on ${target}: where must be an object of strings, numbers or booleans`);
     }
-    this.#modifiers.push({ source, target, op, value, from, compute, module, bonus_type, where: copy(where), against });
+    this.#modifiers.push({ source, target, op, value, from, compute, module, args: args && frozen(copy(args)), bonus_type, where: copy(where), against, level });
   }
 
   #addAppend({ source, target, value, from, compute, bonus_type, where, against }) {
@@ -176,6 +233,7 @@ class DAG {
   }
 
   removeModifiersBySource(source) {
+    this.#changed();
     this.#modifiers = this.#modifiers.filter((m) => m.source !== source);
     this.#appends = this.#appends.filter((a) => a.source !== source);
     this.#syncAppends();
@@ -183,6 +241,7 @@ class DAG {
 
   // strategy: 'highest' | 'sum' | { bonus: 'highest'|'sum', penalty: 'lowest'|'sum' }
   registerStackingRule(bonusType, strategy) {
+    this.#changed();
     const rule = typeof strategy === 'string' ? STRATEGIES[strategy] : strategy;
     const ok = rule && ['highest', 'sum'].includes(rule.bonus) && ['lowest', 'sum'].includes(rule.penalty);
     if (!ok) throw new Error(`unknown stacking strategy: ${typeof strategy === 'string' ? strategy : JSON.stringify(strategy)}`);
@@ -191,12 +250,12 @@ class DAG {
 
   resolve(name) {
     if (this.#damage.has(name)) throw new Error(`${name} is damage, not a number`);
-    return this.explain(name).resolved;
+    return this.#explain(name, this.#memo()).resolved;
   }
 
   resolveAll() {
-    const memo = new Map();
-    return Object.fromEntries([...this.#nodes.keys()].map((n) => [n, this.#explain(n, memo, []).resolved]));
+    const memo = this.#memo();
+    return Object.fromEntries([...this.#nodes.keys()].map((n) => [n, this.#explain(n, memo).resolved]));
   }
 
   applyTo(doc) {
@@ -214,8 +273,8 @@ class DAG {
       const [parent, key] = at(pointer);
       parent[key] = value;
     };
-    const memo = new Map();
-    for (const [name, { pointer }] of this.#nodes) if (pointer !== undefined) write(pointer, this.#explain(name, memo, []).resolved);
+    const memo = this.#memo();
+    for (const [name, { pointer }] of this.#nodes) if (pointer !== undefined) write(pointer, this.#explain(name, memo).resolved);
     for (const name of this.#damage.keys()) {
       const { pointer, components } = this.#explainDamage(name, memo);
       const hosted = this.#damage.get(name).components.length;
@@ -229,20 +288,41 @@ class DAG {
     return out;
   }
 
-  // A game object: its stacking rules, nodes, damage nodes and effects (ops add, set and append).
+  // A game object: its stacking rules, nodes, damage nodes and effects (ops add, set, append, rank and increase).
   // Effects take the object's id as source; a compute names a module in the registry.
+  // app: the application id (doc 14 §1). Effects' source becomes <id>@<app>, and {app} in a node name, target or from is
+  // filled with it. level: the application's level; an effect counts from the higher of it and its own level (§3).
   // All or nothing: if any part throws, the DAG is left as it was.
-  load(obj, registry) {
-    const saved = [new Map(this.#nodes), [...this.#modifiers], new Map(this.#rules), new Map(this.#damage), [...this.#appends]];
+  load(obj, registry, { app, level } = {}) {
+    if (app !== undefined && (typeof app !== 'string' || app === '')) throw new Error(`${obj.id}: app must be a non-empty string`);
+    if (level !== undefined && !(Number.isInteger(level) && level >= 0)) throw new Error(`${obj.id}: level must be a whole number, 0 or more`);
+    const fill = (s) => (app === undefined || typeof s !== 'string' || !s.includes('{app}') ? s : s.replaceAll('{app}', () => app));
+    if (app !== undefined && Object.keys(obj.nodes ?? {}).some((n) => n.includes('{app}'))) {
+      obj = { ...obj, nodes: obj.nodes && Object.fromEntries(Object.entries(obj.nodes).map(([n, v]) => [fill(n), v])) };
+    }
+    this.#changed();
+    // Damage and appends rewrite other damage's nodes, so those objects save everything. The rest only add nodes and
+    // push modifiers, which undo by name and by length (a character loads ~120 objects; copying every map each time
+    // was most of a replay).
+    const whole = obj.damage !== undefined || (obj.effects ?? []).some((e) => e?.op === 'append');
+    const saved = whole
+      ? [new Map(this.#nodes), [...this.#modifiers], new Map(this.#rules), new Map(this.#damage), [...this.#appends]]
+      : [this.#modifiers.length, new Map(this.#rules), new Set(Object.keys(obj.nodes ?? {}).filter((n) => this.#nodes.has(n)))];
     try {
-      this.#load(obj, registry);
+      this.#load(obj, registry, app === undefined ? obj.id : `${obj.id}@${app}`, level, fill);
     } catch (err) {
-      [this.#nodes, this.#modifiers, this.#rules, this.#damage, this.#appends] = saved;
+      if (whole) [this.#nodes, this.#modifiers, this.#rules, this.#damage, this.#appends] = saved;
+      else {
+        for (const name of Object.keys(obj.nodes ?? {})) if (!saved[2].has(name)) this.#nodes.delete(name);
+        this.#modifiers.length = saved[0];
+        this.#rules = saved[1];
+      }
+      this.#changed();
       throw err;
     }
   }
 
-  #load(obj, registry) {
+  #load(obj, registry, source, level, fill) {
     for (const [type, strategy] of Object.entries(obj.stacking ?? {})) {
       const had = this.#rules.get(type);
       this.registerStackingRule(type, strategy);
@@ -257,9 +337,13 @@ class DAG {
     }
     for (const [name, damage] of Object.entries(obj.damage ?? {})) this.addDamage(name, damage);
     for (const e of obj.effects ?? []) {
-      if (!['add', 'set', 'append'].includes(e.op ?? 'add')) throw new Error(`${obj.id}: op ${e.op} is not supported yet`);
+      if (!['add', 'set', 'append', ...RANK_OPS].includes(e.op ?? 'add')) throw new Error(`${obj.id}: op ${e.op} is not supported yet`);
       if (e.condition !== undefined) throw new Error(`${obj.id}: conditions are not supported yet`);
-      const m = { source: obj.id, target: e.target, op: e.op, value: e.value, from: e.from, bonus_type: e.bonus_type, where: e.where, against: e.against };
+      if (e.level !== undefined && !(Number.isInteger(e.level) && e.level >= 0)) throw new Error(`${obj.id}: effect on ${e.target}: level must be a whole number, 0 or more`);
+      // An append has no level: it adds a damage component, which no fold reads.
+      const at = e.op === 'append' || (level === undefined && e.level === undefined) ? undefined : Math.max(level ?? 0, e.level ?? 0);
+      const args = e.args === undefined ? undefined : JSON.parse(JSON.stringify(e.args), (k, v) => fill(v));
+      const m = { source, target: fill(e.target), op: e.op, value: e.value, from: fill(e.from), args, bonus_type: e.bonus_type, where: e.where, against: e.against, level: at };
       if (e.compute !== undefined) {
         if (!registry) throw new Error(`${obj.id}: compute needs a registry`);
         Object.assign(m, { compute: registry.module(e.compute), module: e.compute });
@@ -269,13 +353,13 @@ class DAG {
   }
 
   explain(name) {
-    return this.#damage.has(name) ? this.#explainDamage(name, new Map()) : this.#explain(name, new Map(), []);
+    return this.#damage.has(name) ? this.#explainDamage(name, new Map()) : this.#explain(name, new Map());
   }
 
   #explainDamage(name, memo) {
     const { pointer, components, appended } = this.#damage.get(name);
     const part = (c, key) => {
-      const [count, die, flat] = ['count', 'die', 'flat'].map((k) => this.#explain(`${name}.${key}.${k}`, memo, []));
+      const [count, die, flat] = ['count', 'die', 'flat'].map((k) => this.#explain(`${name}.${key}.${k}`, memo));
       return { ...copy(c), formula: render(count.resolved, die.resolved, flat.resolved), count, die, flat };
     };
     const parts = components.map((c, i) => (c.passthrough ? { passthrough: true } : part(c, i)))
@@ -284,51 +368,129 @@ class DAG {
     return { node: name, pointer, formula, components: parts };
   }
 
-  #explain(name, memo, path) {
+  // path: the nodes being resolved that led here; via[i]: the modifier on path[i] that reads the next one. A cycle is
+  // reported from its smallest node name, so it reads the same whichever node the resolve started at.
+  #explain(name, memo, path = [], via = []) {
     if (memo.has(name)) return memo.get(name);
-    if (path.includes(name)) throw new Error(`cycle: ${[...path, name].join(' -> ')}`);
+    const start = path.indexOf(name);
+    if (start !== -1) {
+      const nodes = path.slice(start);
+      const edges = via.slice(start);
+      const k = nodes.indexOf([...nodes].sort()[0]);
+      const turn = (list) => [...list.slice(k), ...list.slice(0, k)];
+      const cycle = turn(nodes);
+      throw fail('cycle', `cycle: ${[...path, name].join(' -> ')}`, { path: [...cycle, cycle[0]], sources: turn(edges) });
+    }
     const node = this.#nodes.get(name);
-    if (!node) throw new Error(`unknown node: ${name}`);
+    if (!node) throw fail('unknown_node', `unknown node: ${name}`, { node: name });
 
     const added = new Map(); // entry -> its place in the order the modifiers were added: the last set added wins
-    const all = this.#modifiers
-      .filter((m) => matches(m.target, name) && Object.entries(m.where ?? {}).every(([k, v]) => node.data?.[k] === v))
+    const all = this.#targeting(name)
+      .filter((m) => Object.entries(m.where ?? {}).every(([k, v]) => node.data?.[k] === v))
       .map((m, i) => {
         const entry = { source: m.source, bonus_type: m.bonus_type ?? 'untyped' };
         added.set(entry, i);
-        if (m.op === 'set') entry.op = 'set';
-        const read = (n) => this.#explain(n, memo, [...path, name]).resolved;
+        if (m.op !== 'add') entry.op = m.op;
+        const read = (n) => {
+          if (!this.#nodes.has(n)) throw fail('missing_node', `unknown node: ${n} (read by ${m.source} on ${name})`, { node: n, by: { source: m.source, target: m.target, node: name } });
+          const edge = { source: m.source, target: m.target, ...(m.from !== undefined ? { from: m.from } : { module: m.module }) };
+          return this.#explain(n, memo, [...path, name], [...via, edge]).resolved;
+        };
         if (m.from !== undefined) Object.assign(entry, { value: read(m.from), from: m.from });
+        else if (m.op === 'increase') entry.value = 1;
         else if (m.compute === undefined) entry.value = m.value;
         else {
           const reads = [];
-          const value = m.compute({ graph: { resolve: (n) => (reads.push(n), read(n)) } });
+          const value = m.compute({ graph: { resolve: (n) => (reads.push(n), read(n)) }, ...(m.args ? { args: m.args } : {}) });
           if (!Number.isFinite(value)) throw new Error(`compute for ${name} from ${m.source} returned ${value}, not a finite number`);
-          Object.assign(entry, { value }, m.module === undefined ? {} : { module: m.module }, { reads });
+          Object.assign(entry, { value }, m.module === undefined ? {} : { module: m.module }, m.args ? { args: { ...m.args } } : {}, { reads });
         }
+        if (m.level !== undefined) entry.level = m.level;
         if (m.target !== name) entry.target = m.target;
         if (m.where !== undefined) entry.where = copy(m.where);
         if (m.against !== undefined) entry.against = m.against;
         return entry;
       })
       // Canonical order: explain() output, stacking ties and fractional sums don't depend on insertion order.
-      .sort((a, b) => cmp(a.source, b.source) || cmp(a.op ?? '', b.op ?? '') || cmp(a.from ?? '', b.from ?? '') || cmp(a.module ?? '', b.module ?? '') || cmp(a.bonus_type, b.bonus_type) || a.value - b.value || cmp(a.target ?? '', b.target ?? '') || cmp(JSON.stringify(a.where ?? {}), JSON.stringify(b.where ?? {})) || cmp(a.against ?? '', b.against ?? ''));
-    const { modifiers, resolved } = this.#total(node, all.filter((m) => m.against === undefined), added);
+      .sort((a, b) => cmp(a.source, b.source) || cmp(a.op ?? '', b.op ?? '') || cmp(a.from ?? '', b.from ?? '') || cmp(a.module ?? '', b.module ?? '') || cmp(a.bonus_type, b.bonus_type) || a.value - b.value || cmp(a.target ?? '', b.target ?? '') || cmp(JSON.stringify(a.where ?? {}), JSON.stringify(b.where ?? {})) || cmp(a.against ?? '', b.against ?? '') || (a.level ?? 0) - (b.level ?? 0) || cmp(JSON.stringify(a.args ?? {}), JSON.stringify(b.args ?? {})));
+    if (isRank(node)) {
+      const result = { node: name, base: node.base, ...this.#fold(node, all) };
+      if (node.pointer !== undefined) result.pointer = node.pointer;
+      result.data = copy(node.data);
+      memo.set(name, result);
+      return result;
+    }
+    // A rank op that reached a plain node (by wildcard, or added before the node) is listed, kept: false.
+    const misplaced = all.filter((m) => RANK_OPS.includes(m.op)).map((m) => ({ ...m, kept: false, reason: `${m.op}: ${name} is not a rank node` }));
+    const lines = all.filter((m) => !RANK_OPS.includes(m.op));
+    const { modifiers, resolved } = this.#total(node, lines.filter((m) => m.against === undefined), added);
+    modifiers.push(...misplaced);
     const result = { node: name, base: node.base, modifiers, resolved };
     if (node.pointer !== undefined) result.pointer = node.pointer;
     if (node.data !== undefined) result.data = copy(node.data);
     // Each situation: the node's own modifiers and that situation's, stacked together, so a situational status bonus
     // and a status bonus that always applies count once.
-    const labels = [...new Set(all.map((m) => m.against).filter((a) => a !== undefined))].sort();
-    if (labels.length) result.situational = labels.map((against) => ({ against, ...this.#total(node, all.filter((m) => m.against === undefined || m.against === against), added) }));
+    const labels = [...new Set(lines.map((m) => m.against).filter((a) => a !== undefined))].sort();
+    if (labels.length) result.situational = labels.map((against) => ({ against, ...this.#total(node, lines.filter((m) => m.against === undefined || m.against === against), added) }));
     memo.set(name, result);
     return result;
+  }
+
+  // A rank (doc 14 §3), level by level from the base: the highest grant at that level, then each increase, never past
+  // legendary. Lines that change nothing, or aren't rank ops, are kept: false with a reason. steps: the rank after each
+  // level that changed it, and the sources that did.
+  #fold(node, lines) {
+    const modifiers = lines.map((m) => ({ ...m, ...(m.where ? { where: { ...m.where } } : {}), ...(m.reads ? { reads: [...m.reads] } : {}), kept: true }));
+    for (const m of modifiers) if (!RANK_OPS.includes(m.op)) Object.assign(m, { kept: false, reason: `${m.op ?? 'add'}: a rank takes only rank and increase` });
+    const levels = [...new Set(modifiers.filter((m) => m.kept).map((m) => m.level ?? 0))].sort((a, b) => a - b);
+    let rank = node.base;
+    const steps = [];
+    for (const level of levels) {
+      const here = modifiers.filter((m) => m.kept && (m.level ?? 0) === level);
+      const sources = [];
+      // The highest grant first, so a lower one at the same level is the one listed as changing nothing.
+      for (const m of here.filter((x) => x.op === 'rank').sort((a, b) => b.value - a.value)) {
+        if (m.value > rank) {
+          rank = m.value;
+          sources.push(m.source);
+        } else Object.assign(m, { kept: false, reason: `rank: already ${rank} at level ${level}` });
+      }
+      for (const m of here.filter((x) => x.op === 'increase')) {
+        if (rank < LEGENDARY) {
+          rank += 1;
+          sources.push(m.source);
+        } else Object.assign(m, { kept: false, reason: `increase: already legendary (${LEGENDARY}) at level ${level}` });
+      }
+      if (sources.length) steps.push({ level, rank, sources });
+    }
+    return { modifiers, resolved: rank, steps };
+  }
+
+  // The modifiers aimed at name, exactly or by wildcard, in the order they were added.
+  #targeting(name) {
+    if (!this.#byTarget) {
+      const exact = new Map();
+      const wild = new Map(); // '<segments>:<first segment or *>' -> [[i, segments]]
+      const push = (map, key, v) => (map.has(key) ? map.get(key).push(v) : map.set(key, [v]));
+      this.#modifiers.forEach((m, i) => {
+        if (!m.target.includes('*')) return push(exact, m.target, i);
+        const t = m.target.split('.');
+        push(wild, `${t.length}:${t[0]}`, [i, t]);
+      });
+      this.#byTarget = { exact, wild };
+    }
+    const { exact, wild } = this.#byTarget;
+    const n = name.split('.');
+    const fits = ([, t]) => t.every((seg, k) => (seg === '*' ? n[k] !== '' : seg === n[k]));
+    const hits = [...(wild.get(`${n.length}:${n[0]}`) ?? []), ...(n[0] === '' || n[0] === '*' ? [] : wild.get(`${n.length}:*`) ?? [])].filter(fits).map(([i]) => i);
+    const at = exact.get(name) ?? [];
+    return (hits.length ? [...at, ...hits].sort((a, b) => a - b) : at).map((i) => this.#modifiers[i]);
   }
 
   // The node's value from these modifier lines: the last set, stacking, then data.min's floor. Marks each line kept or
   // not, on a copy.
   #total(node, lines, added) {
-    const modifiers = lines.map((m) => ({ ...copy(m), kept: true }));
+    const modifiers = lines.map((m) => ({ ...m, ...(m.where ? { where: { ...m.where } } : {}), ...(m.reads ? { reads: [...m.reads] } : {}), kept: true }));
     const sets = lines.filter((m) => m.op === 'set');
     const lastSet = sets.length ? modifiers[lines.indexOf(sets.reduce((a, b) => (added.get(b) > added.get(a) ? b : a)))] : undefined;
     for (const m of modifiers) {
@@ -353,9 +515,12 @@ class DAG {
 
   // Marks suppressed modifiers kept:false with a reason. Unknown types sum.
   #stack(modifiers) {
+    if (modifiers.length < 2) return;
     for (const [type, rule] of this.#rules) {
+      const ofType = modifiers.filter((m) => m.bonus_type === type);
+      if (ofType.length < 2) continue;
       for (const sign of ['bonus', 'penalty']) {
-        const group = modifiers.filter((m) => m.bonus_type === type && (m.value < 0) === (sign === 'penalty'));
+        const group = ofType.filter((m) => (m.value < 0) === (sign === 'penalty'));
         if (rule[sign] === 'sum' || group.length < 2) continue;
         const better = sign === 'bonus' ? (a, b) => a.value > b.value : (a, b) => a.value < b.value;
         const winner = group.reduce((w, m) => (better(m, w) ? m : w)); // ties: first in canonical order
@@ -2516,17 +2681,22 @@ function flushText() {
   }
 }
 
+// minimum on a plain adjustment (9ll5): "increase by 10 feet or to 40 feet, whichever is higher" floors an increase at
+// the minimum; "reduce by 10 feet, to a minimum of 15 feet" floors a reduction there, but never raises a value already
+// under it. With value_from, minimum belongs to the computed value (withComputedValue), not the result.
 function applyAdjustment(statBlock, rv, eff) {
   const adj = eff.value;
   if (!isNumber(adj)) throw new Error(`adjustment value is not numeric: ${adj}`);
+  const minimum = eff.value_from === undefined && isNumber(eff.minimum) ? eff.minimum : undefined;
+  const floor = (was, v) => (minimum === undefined ? v : Math.max(v, adj < 0 ? Math.min(was, minimum) : minimum));
   const cap = (v) => (isNumber(eff.maximum) && v > eff.maximum ? eff.maximum : v);
   const current = get(rv);
   if (isNumber(current)) {
-    const next = cap(current + adj);
+    const next = cap(floor(current, current + adj));
     set(rv, next);
     updateSiblingText(statBlock, eff.target, rv, current, next);
   } else if (Array.isArray(current)) {
-    current.forEach((v, i) => { if (isNumber(v)) current[i] = cap(v + adj); });
+    current.forEach((v, i) => { if (isNumber(v)) current[i] = cap(floor(v, v + adj)); });
   } else {
     throw new Error(`cannot adjust a non-number at ${eff.target}`);
   }
