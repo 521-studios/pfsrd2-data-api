@@ -284,6 +284,14 @@ func TestApplyMaterialAndSpell(t *testing.T) {
 	if w.Code != http.StatusConflict {
 		t.Fatalf("cantrip on a cantrip-excluding wand %d, want 409", w.Code)
 	}
+
+	// A staff's spells are fixed (wmaa).
+	insertEntry(t, "staff", "equipment", "Staff of Fire", "json/equipment/1.3/b/wand.json", "remastered", `{"spell_holder":"staff"}`)
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest("GET", "/api/pfsrd2/entries/staff/apply/fireball", nil))
+	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "only a scroll or wand takes a chosen spell") {
+		t.Fatalf("spell on a staff: %d %s, want 409 with the reason", w.Code, w.Body)
+	}
 }
 
 func insertSpell(t *testing.T, gameID, name, level, attrs string) {

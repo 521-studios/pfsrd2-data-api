@@ -491,8 +491,8 @@ paths:
       description: |
         Runes and materials are returned only
         when the item is a weapon/armor/shield host (`item.host` set); otherwise
-        both are empty. `spells` is present only when the item is itself a spell
-        holder (scroll/wand/staff). Candidates are scoped to the item's edition.
+        both are empty. `spells` is present only when the item is a scroll or
+        wand: a staff's spells are fixed. Candidates are scoped to the item's edition.
       parameters:
         - name: gameID
           in: path
@@ -1670,7 +1670,7 @@ components:
           items:
             $ref: "#/components/schemas/MaterialCandidate"
         spells:
-          description: Present only when the item is a spell holder
+          description: Present only when the item is a scroll or wand
           type: object
           required: [holder]
           properties:

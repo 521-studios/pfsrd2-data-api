@@ -4,8 +4,8 @@ import "encoding/json"
 
 // Response is the "what can I apply to this item?" payload. Runes are grouped by
 // form (fundamental potency/striking first, then property); materials are a flat
-// list carrying their grade caps; spells is present only when the item is itself a
-// spell holder (scroll/wand/staff).
+// list carrying their grade caps; spells is present only when the item is a scroll or
+// wand.
 type Response struct {
 	Item      ItemRef             `json:"item"`
 	Runes     RuneGroups          `json:"runes"`
@@ -152,8 +152,8 @@ func BuildMaterials(candidates []Candidate) []MaterialCandidate {
 	return out
 }
 
-// SpellsFor returns the holder's spell-slot constraints when the item is itself a
-// scroll/wand/staff, else nil.
+// SpellsFor returns the holder's spell-slot constraints when it takes a chosen spell,
+// else nil.
 func SpellsFor(attrs json.RawMessage) *SpellOptions {
 	var s struct {
 		Holder            string   `json:"spell_holder"`
@@ -164,7 +164,7 @@ func SpellsFor(attrs json.RawMessage) *SpellOptions {
 	if len(attrs) == 0 {
 		return nil
 	}
-	if err := json.Unmarshal(attrs, &s); err != nil || s.Holder == "" {
+	if err := json.Unmarshal(attrs, &s); err != nil || !takesChosenSpell(s.Holder) {
 		return nil
 	}
 	return &SpellOptions{

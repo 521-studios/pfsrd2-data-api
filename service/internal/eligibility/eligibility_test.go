@@ -2,6 +2,7 @@ package eligibility
 
 import (
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 )
@@ -153,6 +154,24 @@ func TestSpellsFor(t *testing.T) {
 		"spell_excluded_types":["cantrip"],"spell_has_constraint_text":true}`))
 	if s == nil || s.Holder != "wand" || !s.HasConstraintText {
 		t.Fatalf("spells = %+v", s)
+	}
+}
+
+func TestOnlyScrollsAndWandsTakeAChosenSpell(t *testing.T) {
+	for holder, want := range map[string]bool{"scroll": true, "wand": true, "staff": false, "spellbook": false, "": false} {
+		attrs := json.RawMessage(`{"spell_holder":"` + holder + `"}`)
+		if got := SpellsFor(attrs) != nil; got != want {
+			t.Errorf("%s: spells offered = %v, want %v", holder, got, want)
+		}
+		for _, cantrip := range []bool{false, true} {
+			err := SpellFits(attrs, 1, cantrip)
+			if (err == nil) != want {
+				t.Errorf("%s, cantrip %v: err = %v, want fits = %v", holder, cantrip, err, want)
+			}
+			if !want && !errors.Is(err, ErrIneligible) {
+				t.Errorf("%s: err = %v, want ErrIneligible", holder, err)
+			}
+		}
 	}
 }
 
