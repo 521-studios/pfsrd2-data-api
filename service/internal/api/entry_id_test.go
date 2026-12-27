@@ -103,7 +103,7 @@ func TestEntryLookupByAnyID(t *testing.T) {
 	}{
 		{eid(901), 200, eid(901), false},
 		{eid(901) + "?type=spells", 200, eid(901), false}, // an entry_id needs no type
-		{"shared", 200, eid(902), true},                   // the record served before entry ids
+		{"shared", 409, "", false},
 		{"shared?type=feats", 200, eid(901), true},
 		{"shared?type=spells", 200, eid(902), true},
 		{"shared?type=monsters", 404, "", false},
@@ -143,6 +143,50 @@ func TestEntryLookupByAnyID(t *testing.T) {
 				t.Errorf("%s: versions %+v", tc.id, body.Versions)
 			}
 		}
+	}
+}
+
+// A game_id that several entries share is a 409 on every route that takes an id, wherever the id is, naming the entries.
+func TestSharedGameIDWithoutTypeIsAConflict(t *testing.T) {
+	r := entryIDRouter(t)
+	want := `"candidates":[{"entry_id":"` + eid(902) + `","type":"spells","name":"Shared Spell"},{"entry_id":"` + eid(901) + `","type":"feats","name":"Shared Feat"}]`
+	for _, tc := range []struct{ method, url, body, want string }{
+		{"GET", "entries/shared", "", want},
+		{"GET", "entries/shared/full", "", want},
+		{"GET", "entries/shared/eligible", "", want},
+		{"GET", "entries/shared/apply/pot", "", want},
+		{"GET", "entries/rap/apply/shared", "", want},
+		{"GET", "creatures/shared/resolved", "", want},
+		{"GET", "creatures/Monsters:100/resolved?template=shared", "", `"error":"template shared: several entries share this id"`},
+		{"GET", "templates/shared/apply/MonsterTemplates:22", "", want},
+		{"GET", "templates/Monsters:100/apply/shared", "", want},
+		{"POST", "templates/apply", `{"creature":{"stat_block":{}},"template_game_id":"shared"}`, want},
+	} {
+		w := do(r, tc.method, "/api/pfsrd2/"+tc.url, tc.body)
+		if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), tc.want) || w.Header().Get("Content-Type") != "application/json" {
+			t.Errorf("%s: want 409 with %s, got %d %s", tc.url, tc.want, w.Code, w.Body)
+		}
+	}
+}
+
+// A spell swap can only mean the spell, so a game_id a feat shares with it still works.
+func TestSpellSwapToSharedGameIDTakesTheSpell(t *testing.T) {
+	entryIDRouter(t)
+	r := NewRouter(Config{JSTemplates: true, S3Client: &mockS3{objects: map[string][]byte{
+		"json/spells/1.0/b/s.json": []byte(`{"name":"Shared Spell","aonid":8,"spell":{"rank":1,"traits":[{"name":"Air"}]}}`),
+	}}})
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, swapRequest(t, "shared"))
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"name":"shared spell"`) {
+		t.Errorf("got %d %s", w.Code, w.Body)
+	}
+
+	// Two spells with one game_id: a bad selection, not a server error.
+	mustExec(t, db.Global(), `UPDATE entries SET type = 'spells' WHERE game_id = 'shared'; UPDATE entry_aliases SET type = 'spells' WHERE alias = 'shared'`)
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, swapRequest(t, "shared"))
+	if w.Code != http.StatusBadRequest {
+		t.Errorf("two spells: got %d %s", w.Code, w.Body)
 	}
 }
 

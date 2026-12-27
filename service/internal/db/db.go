@@ -454,11 +454,15 @@ func List(ctx context.Context, db *sql.DB, p ListParams) (*SearchResult, error) 
 // ErrGone means an id belonged to an entry that no longer exists.
 var ErrGone = errors.New("entry is gone")
 
+// SharedIDError means several live entries share an id that came with no type.
+type SharedIDError struct{ Candidates []Candidate }
+
+func (e *SharedIDError) Error() string { return "several entries share this id" }
+
 // GetEntry finds the entry an id names: its entry_id, or any id entry_aliases
 // knows (a game_id, a moved or pre-md5 id, a merged entry's id). typ, when set,
-// is the type the entry had under a non-UUID id. Several matches answer with
-// the type that sorts last, which is the record served when game_id was unique.
-// It returns nil for an unknown id and ErrGone for a retired one.
+// is the type the entry had under a non-UUID id. It returns nil for an unknown
+// id, ErrGone for a retired one, and a *SharedIDError when several entries match.
 func GetEntry(ctx context.Context, db *sql.DB, id, typ string) (*Entry, error) {
 	e, err := getByKey(ctx, db, id)
 	if e != nil || err != nil {
@@ -475,6 +479,9 @@ func GetEntry(ctx context.Context, db *sql.DB, id, typ string) (*Entry, error) {
 	if len(matches) == 0 || err != nil {
 		return nil, err
 	}
+	if len(matches) > 1 {
+		return nil, &SharedIDError{Candidates: matches}
+	}
 	return getByKey(ctx, db, matches[0].EntryID)
 }
 
@@ -489,8 +496,7 @@ type Candidate struct {
 	Name    string `json:"name"`
 }
 
-// Resolve returns the live entries an alias names, the one GetEntry serves
-// first: none for an unknown alias, ErrGone when all of them are gone. typ
+// Resolve returns the live entries an alias names: none for an unknown alias, ErrGone when all of them are gone. typ
 // limits it to entries that had that type under the alias. The index must have
 // entry ids.
 func Resolve(ctx context.Context, db *sql.DB, alias, typ string) ([]Candidate, error) {

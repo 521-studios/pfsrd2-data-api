@@ -45,7 +45,12 @@ func caller(r *http.Request) string {
 
 // entryFound writes the error response for a findEntry that found nothing.
 func entryFound(w http.ResponseWriter, r *http.Request, entry *db.Entry, err error, notFound string) bool {
+	var shared *db.SharedIDError
 	switch {
+	case errors.As(err, &shared):
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusConflict)
+		jsonOK(w, map[string]any{"error": shared.Error(), "candidates": shared.Candidates})
 	case errors.Is(err, db.ErrGone):
 		jsonError(w, "gone", http.StatusGone)
 	case err != nil:
