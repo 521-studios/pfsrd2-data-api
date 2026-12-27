@@ -192,8 +192,12 @@ func MaterialEligible(materialAttrs json.RawMessage, f ItemFacts) (bool, error) 
 	return f.Host != "" && m.UseHost == f.Host, nil
 }
 
+// takesChosenSpell excludes staves on purpose: a named staff's spells are fixed by its
+// entry (Devon, wmaa).
+func takesChosenSpell(holder string) bool { return holder == "scroll" || holder == "wand" }
+
 // SpellFits reports (nil == fits) whether a spell may be slotted into a holder: the
-// item must be a holder, the spell's rank must not exceed the holder's max_rank, and
+// item must be a scroll or wand, the spell's rank must not exceed the holder's max_rank, and
 // a cantrip is refused when the holder excludes cantrips. Boundary refusals wrap
 // ErrIneligible (→ 409) and carry the reason; a malformed-attrs failure is returned
 // bare (→ 500) so corrupt index data isn't reported as a client conflict. Enforced on
@@ -207,8 +211,8 @@ func SpellFits(holderAttrs json.RawMessage, spellRank int, isCantrip bool) error
 	if err := json.Unmarshal(holderAttrs, &h); err != nil {
 		return fmt.Errorf("holder attrs: %w", err)
 	}
-	if h.Holder == "" {
-		return fmt.Errorf("%w: this item is not a spell holder", ErrIneligible)
+	if !takesChosenSpell(h.Holder) {
+		return fmt.Errorf("%w: only a scroll or wand takes a chosen spell", ErrIneligible)
 	}
 	if isCantrip {
 		for _, e := range h.Excluded {
