@@ -1,4 +1,4 @@
-// 521-engine commit 7205e48081562cf1b56f7afaaff5b03ba53a907c
+// 521-engine commit 2a34e2117249567e40268d3102b2c9ace2dd7196
 // 521-engine for goja: go run . bundle <root> in 521-engine/goja wrote this; don't edit it by hand.
 'use strict';
 const { DAG } = (() => {
@@ -2561,6 +2561,7 @@ function applyAddItem(rv, eff) {
   }
   if (addName !== '' && nameIn(arr, addName)) {
     if (!isNumber(item?.value)) return;
+    if (item.subtype === 'resistance' || item.subtype === 'weakness') return addResistance(rv, arr, item, addName);
     const same = arr.find((e) => isObject(e) && lowerOf(e.name) === addName.toLowerCase());
     if (same && isNumber(same.value) && item.value > same.value) same.value = item.value;
     return;
@@ -2570,6 +2571,35 @@ function applyAddItem(rv, eff) {
   else if (eff.name) arr.push(arr.length > 0 && typeof arr[0] !== 'string' ? { name: eff.name } : eff.name);
   else throw new Error('add_item requires item or name');
   set(rv, arr);
+}
+
+// A resistance or weakness over same-name ones (ovqs). Only the highest applies (Player Core), and each entry keeps
+// its own modifiers. X covers Y when they share a name, X >= Y, and either their modifier sets are equal or X has
+// none and all of Y's are plain exceptions ('except silver'; not 'double resistance vs. non-magical' or 'see
+// Energy Ward'). An item something covers does nothing; else it raises the first entry with its modifiers, or
+// joins the end; then every other entry it covers goes. As Go's applyAddItem.
+const modsOf = (e) => (Array.isArray(e.modifiers) ? e.modifiers : []).map((m) => lowerOf(m?.name) ?? '').sort();
+const plainException = (m) => /^except\b[^;]*$/.test(m);
+function covers(x, y, name) {
+  if (!isObject(x) || !isObject(y) || lowerOf(x.name) !== name || lowerOf(y.name) !== name || !isNumber(x.value) || !isNumber(y.value) || x.value < y.value) return false;
+  const mx = modsOf(x), my = modsOf(y);
+  return mx.join('\n') === my.join('\n') || (mx.length === 0 && my.every(plainException));
+}
+function addResistance(rv, arr, item, addName) {
+  const name = addName.toLowerCase();
+  const added = { ...item, name: addName }; // compared under its add name (eff.name for a nameless item), as Go
+  if (!arr.some((e) => isObject(e) && lowerOf(e.name) === name)) return; // only a string of that name: as before
+  if (arr.some((e) => covers(e, added, name))) return;
+  const mods = modsOf(item).join('\n');
+  let kept = arr.find((e) => isObject(e) && lowerOf(e.name) === name && modsOf(e).join('\n') === mods);
+  if (kept) {
+    if (!isNumber(kept.value)) return;
+    kept.value = item.value;
+  } else {
+    kept = clone(item);
+    arr = [...arr, kept];
+  }
+  set(rv, arr.filter((e) => e === kept || !covers(added, e, name)));
 }
 
 // add_modifier: appends a copy of the modifier (no template uses it today).
