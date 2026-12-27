@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"io"
@@ -18,7 +19,10 @@ import (
 // switchStore is the S3 fake behind the watcher. The test sets err before each
 // request; the ForceRefresh channel hand-off orders that write before the
 // watcher's read.
-type switchStore struct{ err error }
+type switchStore struct {
+	err  error
+	body string
+}
 
 func (s *switchStore) HeadObject(context.Context, string) (string, error) {
 	return "etag-f34", s.err
@@ -28,7 +32,29 @@ func (s *switchStore) GetObject(context.Context, string) (io.ReadCloser, error) 
 	if s.err != nil {
 		return nil, s.err
 	}
-	return io.NopCloser(strings.NewReader("db bytes")), nil
+	return io.NopCloser(strings.NewReader(s.body)), nil
+}
+
+// smallIndex returns the bytes of an index with one entry; a refresh refuses
+// anything it can't read an entry from.
+func smallIndex(t *testing.T) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "x.db")
+	d, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec("CREATE TABLE entries (name TEXT); INSERT INTO entries VALUES ('x')"); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Close(); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
 }
 
 func serveDB(t *testing.T, method, path string) *httptest.ResponseRecorder {
@@ -42,7 +68,7 @@ func serveDB(t *testing.T, method, path string) *httptest.ResponseRecorder {
 // could take a request with the first one's store.
 func TestDBRefreshAndStatus(t *testing.T) {
 	dir := t.TempDir()
-	store := &switchStore{}
+	store := &switchStore{body: smallIndex(t)}
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	// Dir keeps the download off /tmp/pfsrd2.db.
@@ -69,8 +95,8 @@ func TestDBRefreshAndStatus(t *testing.T) {
 		if err := json.NewDecoder(w.Body).Decode(&got); err != nil || got["status"] != "refreshed" {
 			t.Errorf("body = %v (err %v), want status=refreshed", got, err)
 		}
-		if b, err := os.ReadFile(filepath.Join(dir, "pfsrd2.db")); err != nil || string(b) != "db bytes" {
-			t.Errorf("downloaded db = %q (err %v)", b, err)
+		if b, err := os.ReadFile(filepath.Join(dir, "pfsrd2.db")); err != nil || string(b) != store.body {
+			t.Errorf("downloaded db is not the stored index (%d bytes, err %v)", len(b), err)
 		}
 	})
 

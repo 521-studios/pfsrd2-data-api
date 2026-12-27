@@ -124,17 +124,11 @@ func checkAndRefresh(ctx context.Context, cfg Config, status *DBStatus) {
 		status.LastError = "refresh: " + err.Error()
 		return
 	}
-	writeEtag(s3Etag)
-	status.LocalEtag = s3Etag
-	status.LastRefreshed = time.Now().UTC().Format(time.RFC3339)
-
-	if err := openAndSet(); err != nil {
-		log.Printf("[watcher] reopen failed after refresh: %v", err)
-		status.LastError = "reopen: " + err.Error()
+	if err := openRefreshed(s3Etag, status); err != nil {
+		log.Printf("[watcher] %v", err)
 		return
 	}
-	status.UpToDate = true
-	status.LastError = ""
+	status.LastRefreshed = time.Now().UTC().Format(time.RFC3339)
 	log.Printf("[watcher] DB refreshed (etag=%s)", s3Etag)
 }
 
