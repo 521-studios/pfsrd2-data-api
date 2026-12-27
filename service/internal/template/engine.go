@@ -48,8 +48,9 @@ func ApplyWithSelectionsResolver(creature map[string]any, tmpl TemplateJSON, cho
 	var patches []PatchGroup
 
 	changes, pool := effectiveChanges(tmpl.Rules())
+	settled := settleBaseTerms(changes, statBlock)
 
-	for _, change := range changes {
+	for _, change := range settled {
 		// Snapshot before this change category
 		beforeBytes, err := json.Marshal(working)
 		if err != nil {
@@ -88,7 +89,7 @@ func ApplyWithSelectionsResolver(creature map[string]any, tmpl TemplateJSON, cho
 		}
 	}
 
-	selections, byID := offeredSelections(tmpl.Rules().Changes, statBlock)
+	selections, byID := offeredSelections(changes, settled, statBlock)
 
 	// NOTE: ids derive from change/effect indices — stable for a given
 	// template document. Clients storing selections long-term (deep links)
@@ -118,8 +119,8 @@ func ApplyWithSelectionsResolver(creature map[string]any, tmpl TemplateJSON, cho
 // client, keyed by a stable id the selections payload answers with. One is
 // offered only if its conditional holds on the creature as the changes left it
 // (4dqj: Air's sub-8th fly Speed at 9th). One not offered takes no default,
-// but stays in byID so a saved answer to it still applies.
-func offeredSelections(changes []Change, statBlock map[string]any) (selections []any, byID map[string]selectRef) {
+// but stays in byID so a saved answer to it still applies. settled is changes after settleBaseTerms.
+func offeredSelections(changes, settled []Change, statBlock map[string]any) (selections []any, byID map[string]selectRef) {
 	selections = []any{}
 	byID = map[string]selectRef{}
 	for ci, change := range changes {
@@ -128,9 +129,10 @@ func offeredSelections(changes []Change, statBlock map[string]any) (selections [
 				continue
 			}
 			id := fmt.Sprintf("c%d/e%d", ci, ei)
-			byID[id] = selectRef{change: change, eff: eff}
-			if evaluateConditional(statBlock, eff.Conditional, -1) {
-				selections = append(selections, selectionDoc(statBlock, id, change, eff))
+			live := settled[ci].Effects[ei]
+			byID[id] = selectRef{change: settled[ci], eff: live}
+			if evaluateConditional(statBlock, live.Conditional, -1) {
+				selections = append(selections, selectionDoc(statBlock, id, change, eff, live))
 			}
 		}
 	}
@@ -138,12 +140,12 @@ func offeredSelections(changes []Change, statBlock map[string]any) (selections [
 }
 
 // selectionDoc is one selection as the patch document lists it.
-func selectionDoc(statBlock map[string]any, id string, change Change, eff Effect) map[string]any {
+func selectionDoc(statBlock map[string]any, id string, change Change, eff, settled Effect) map[string]any {
 	sel := map[string]any{
 		"id":              id,
 		"change_category": change.ChangeCategory,
 		"target":          eff.Target,
-		"selection":       markMissing(statBlock, eff),
+		"selection":       markMissing(statBlock, eff, settled),
 	}
 	if eff.Conditional != "" {
 		sel["conditional"] = eff.Conditional
@@ -378,7 +380,7 @@ func applyChange(statBlock map[string]any, change Change, pool []any, sections [
 // isAccumulatingOp returns true for operations where multiple effects on the
 // same target should all apply (not first-match-wins).
 func isAccumulatingOp(op string) bool {
-	return op == "add_item" || op == "remove_item" || op == "add_modifier"
+	return op == "add_item" || op == "remove_item" || op == "add_modifier" || op == "fill"
 }
 
 // applyEffectGroup applies a group of effects sharing the same target.
@@ -424,7 +426,7 @@ func applyWildcardEffects(statBlock map[string]any, effects []Effect) error {
 	target := effects[0].Target
 
 	// Resolve the target to get all matching locations
-	resolved, err := resolvePath(statBlock, target)
+	resolved, err := resolveFor(effects[0].Operation)(statBlock, target)
 	if err != nil {
 		return fmt.Errorf("resolve wildcard %q: %w", target, err)
 	}
@@ -597,7 +599,7 @@ func resolveTargets(statBlock map[string]any, eff Effect) ([]ResolvedValue, erro
 			return made, nil
 		}
 	}
-	resolved, err := resolvePath(statBlock, eff.Target)
+	resolved, err := resolveFor(eff.Operation)(statBlock, eff.Target)
 	if err == nil && creates && len(resolved) == 0 {
 		resolved = resolveOrCreate(statBlock, eff.Target)
 	}
@@ -635,6 +637,8 @@ func applyOperation(statBlock map[string]any, rv ResolvedValue, eff Effect, text
 		return applySizeIncrement(statBlock, rv, eff)
 	case "set_moral_axis":
 		return applySetMoralAxis(statBlock, rv, eff)
+	case "fill":
+		return applyFill(rv, eff)
 	case "raise_to":
 		return applyRaiseTo(statBlock, rv, eff, texts)
 	case "set_tradition_skill":
@@ -651,6 +655,17 @@ func applyOperation(statBlock map[string]any, rv ResolvedValue, eff Effect, text
 func isFlatCheck(entry any) bool {
 	m, _ := entry.(map[string]any)
 	return m["save_type"] == "Flat Check"
+}
+
+// applyFill gives a key a value when it has none: absent or null. It never overwrites one (mot5).
+func applyFill(rv ResolvedValue, eff Effect) error {
+	if eff.Value == nil {
+		return errors.New("fill needs a value or value_from")
+	}
+	if rv.Get() == nil {
+		rv.Set(deepCopy(eff.Value))
+	}
+	return nil
 }
 
 // applyRaiseTo replaces a number only when the new value is higher, so a

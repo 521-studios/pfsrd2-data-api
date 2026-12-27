@@ -72,12 +72,12 @@ func listHasName(list any, name string) bool {
 
 // markMissing returns the selection with "missing": [names] on each option whose
 // removals would find nothing, so the picker can warn before the pick. It marks
-// copies: the template's own document is left alone.
-func markMissing(statBlock map[string]any, eff Effect) map[string]any {
-	opts := gslice(eff.Selection["options"])
+// copies: the template's own document is left alone. settled is eff after settleBaseTerms.
+func markMissing(statBlock map[string]any, eff, settled Effect) map[string]any {
+	opts, live := gslice(eff.Selection["options"]), gslice(settled.Selection["options"])
 	var marked []any
 	for i, opt := range opts {
-		names := missingNames(statBlock, opt, eff.Target)
+		names := missingNames(statBlock, live[i], eff.Target)
 		if len(names) == 0 {
 			continue
 		}

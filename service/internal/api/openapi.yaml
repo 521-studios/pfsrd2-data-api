@@ -1490,9 +1490,11 @@ components:
             When to apply this effect. Supports: "default", path comparisons
             (e.g. "$.creature_type.level <= 0"), && conjunctions, and null
             checks. Effects sharing a target AND operation form a first-match
-            chain, except item-accumulating operations (add_item, add_items,
-            remove_item, add_modifier), which always all apply; other
-            conditional effects evaluate independently.
+            chain, except accumulating operations (add_item, add_items,
+            remove_item, add_modifier, fill), which always all apply; other
+            conditional effects evaluate independently. The term
+            base_has_no_dc is about the creature before the template: no save
+            of its abilities or spells has a DC (flat checks don't count).
           type: string
           example: "$.creature_type.level <= 0"
         target:
@@ -1507,6 +1509,7 @@ components:
             - add_items
             - add_modifier
             - add_strike
+            - fill
             - no_op
             - raise_to
             - replace
@@ -1526,12 +1529,15 @@ components:
             also accepts {"baseline": B, "notable": N} — melee attacks without
             a Reach trait gain a copy of `item` at B feet, attacks with one
             are lowered to N feet (never raised).
+            fill writes it only where the target's last key is absent or null.
             Good, Neutral or Evil for set_moral_axis, which replaces the moral
             word of a legacy alignment (Neutral Good becomes Neutral Evil).
         value_from:
           description: |
             JSONPath expression computing the value from the creature
-            (supports "| max", "| min", "| max / N", "| high_for_level", "/ N").
+            (supports "| max", "| min", "| max / N", "/ N", and tables by the
+            creature's level such as "| high_for_level" or "| dc_for_level").
+            A piped form without "/ N" can end in "+ N" or "- N".
           type: string
         minimum:
           description: Floor applied to value_from results.

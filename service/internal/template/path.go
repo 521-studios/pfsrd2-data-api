@@ -97,6 +97,38 @@ func splitPath(path string) []string {
 	return segments
 }
 
+// resolveFor is how an operation finds its target: fill can write a key that isn't there yet.
+func resolveFor(operation string) func(map[string]any, string) ([]ResolvedValue, error) {
+	if operation == "fill" {
+		return resolveFill
+	}
+	return resolvePath
+}
+
+// resolveFill finds where fill may write: target's last key, there or not, on every object its parent path
+// matches. It creates no object on the way.
+func resolveFill(statBlock map[string]any, target string) ([]ResolvedValue, error) {
+	segments := splitPath(strings.TrimPrefix(target, "$."))
+	last := len(segments) - 1
+	if last < 0 || segments[last] == "$" || strings.HasPrefix(segments[last], "[") {
+		return nil, fmt.Errorf("fill needs a target that ends in a key, got %q", target)
+	}
+	if last == 0 {
+		return []ResolvedValue{{Parent: statBlock, Key: segments[0], ArrayIndex: -1}}, nil
+	}
+	parents, err := resolveSegments(statBlock, segments[:last], -1)
+	if err != nil {
+		return nil, err
+	}
+	var results []ResolvedValue
+	for _, p := range parents {
+		if m, ok := p.Get().(map[string]any); ok {
+			results = append(results, ResolvedValue{Parent: m, Key: segments[last], ArrayIndex: p.ArrayIndex})
+		}
+	}
+	return results, nil
+}
+
 // resolveSegments recursively walks the path segments, expanding [*] wildcards.
 func resolveSegments(current any, segments []string, arrayIdx int) ([]ResolvedValue, error) {
 	if len(segments) == 0 {

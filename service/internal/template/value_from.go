@@ -28,9 +28,10 @@ var ErrValueFromShape = errors.New("value_from values have wrong shape")
 //	$.path[*].field | min          — minimum of all resolved values
 //	$.path[*].field | max / 2      — aggregate, then divide (5-foot floor)
 //	$.path[?(@.x=='y')].field / 2 — single value divided by 2 (5-foot floor)
-//	$.path | high_for_level        — lookup from building rules table
+//	$.path | high_for_level        — lookup from a table by the creature's level
+//	$.path | dc_for_level + 2      — any of the piped forms, plus or minus N
 //
-// The minimum applies to every numeric result. Divisions floor to the
+// The minimum applies to every numeric result, last. Divisions floor to the
 // nearest 5 feet — the PF2 halved-Speed convention, and both division
 // consumers are speeds.
 func evaluateValueFrom(statBlock map[string]any, expr string, minimum *float64) (any, error) {
@@ -38,21 +39,7 @@ func evaluateValueFrom(statBlock map[string]any, expr string, minimum *float64) 
 
 	// Split on pipe or division operator
 	if idx := strings.LastIndex(expr, " | "); idx >= 0 {
-		path := strings.TrimSpace(expr[:idx])
-		op := strings.TrimSpace(expr[idx+3:])
-		// "max / 2" — aggregate then divide (sandbound: half the fastest speed)
-		if opIdx := strings.Index(op, " / "); opIdx >= 0 {
-			divisor, ok := toFloat64(parseRHS(op[opIdx+3:]))
-			if !ok || divisor == 0 {
-				return nil, fmt.Errorf("invalid divisor in value_from: %s", op)
-			}
-			num, err := evaluateAggregateOp(statBlock, path, strings.TrimSpace(op[:opIdx]))
-			if err != nil {
-				return nil, err
-			}
-			return applyMinimum(divideToFive(num, divisor), minimum), nil
-		}
-		num, err := evaluateAggregateOp(statBlock, path, op)
+		num, err := evaluatePiped(statBlock, strings.TrimSpace(expr[:idx]), strings.TrimSpace(expr[idx+3:]))
 		if err != nil {
 			return nil, err
 		}
@@ -60,17 +47,11 @@ func evaluateValueFrom(statBlock map[string]any, expr string, minimum *float64) 
 	}
 
 	if idx := strings.LastIndex(expr, " / "); idx >= 0 {
-		path := strings.TrimSpace(expr[:idx])
-		divisorStr := strings.TrimSpace(expr[idx+3:])
-		divisor, ok := toFloat64(parseRHS(divisorStr))
-		if !ok || divisor == 0 {
-			return nil, fmt.Errorf("invalid divisor in value_from: %s", divisorStr)
-		}
-		val, err := resolveSingleNumeric(statBlock, path)
+		num, err := evaluateDivided(statBlock, strings.TrimSpace(expr[:idx]), strings.TrimSpace(expr[idx+3:]))
 		if err != nil {
 			return nil, err
 		}
-		return applyMinimum(divideToFive(val, divisor), minimum), nil
+		return applyMinimum(num, minimum), nil
 	}
 
 	// Plain path — resolve single value
@@ -82,6 +63,53 @@ func evaluateValueFrom(statBlock map[string]any, expr string, minimum *float64) 
 		return applyMinimum(num, minimum), nil
 	}
 	return val, nil
+}
+
+// evaluateDivided divides the one value at path.
+func evaluateDivided(statBlock map[string]any, path, by string) (float64, error) {
+	divisor, ok := toFloat64(parseRHS(by))
+	if !ok || divisor == 0 {
+		return 0, fmt.Errorf("invalid divisor in value_from: %s", by)
+	}
+	val, err := resolveSingleNumeric(statBlock, path)
+	return divideToFive(val, divisor), err
+}
+
+// evaluatePiped evaluates what follows the pipe: "op", "op / N", "op + N" or "op - N".
+func evaluatePiped(statBlock map[string]any, path, op string) (float64, error) {
+	op, plus, err := splitPlus(op)
+	if err != nil {
+		return 0, err
+	}
+	// "max / 2" — aggregate then divide (sandbound: half the fastest speed)
+	name, by, divides := strings.Cut(op, " / ")
+	if !divides {
+		num, err := evaluateAggregateOp(statBlock, path, op)
+		return num + plus, err
+	}
+	divisor, ok := toFloat64(parseRHS(by))
+	if !ok || divisor == 0 {
+		return 0, fmt.Errorf("invalid divisor in value_from: %s", op)
+	}
+	num, err := evaluateAggregateOp(statBlock, path, strings.TrimSpace(name))
+	return divideToFive(num, divisor), err
+}
+
+// splitPlus splits "op + N" or "op - N" into the operator and the signed N, 0 when there is none.
+func splitPlus(op string) (string, float64, error) {
+	name, rest, ok := strings.Cut(op, " ")
+	rest = strings.TrimSpace(rest)
+	if !ok || !strings.ContainsAny(rest, "+-") {
+		return op, 0, nil
+	}
+	n, isNum := toFloat64(parseRHS(strings.TrimSpace(rest[1:])))
+	if !isNum || n < 0 || strings.Contains(rest, "/") || (rest[0] != '+' && rest[0] != '-') {
+		return "", 0, fmt.Errorf("invalid offset in value_from: %s", op)
+	}
+	if rest[0] == '-' {
+		n = -n
+	}
+	return name, n, nil
 }
 
 // divideToFive divides and rounds down to the nearest 5 feet — the PF2
@@ -108,24 +136,34 @@ func applyMaximum(v float64, maximum *float64) float64 {
 	return v
 }
 
+// levelTable is a column looked up by level, clamped to the levels the table covers.
+type levelTable struct {
+	byLevel   map[int]float64
+	low, high int
+	plus      float64
+}
+
+var levelTables = map[string]levelTable{
+	"high_for_level":                 {highSkill, -1, 24, 0},
+	"extreme_for_level":              {extremeSkill, -1, 24, 0},
+	"high_spell_dc_for_level":        {highSpellDC, -1, 24, 0},
+	"extreme_spell_dc_for_level":     {extremeSpellDC, -1, 24, 0},
+	"moderate_spell_dc_for_level":    {moderateSpellDC, -1, 24, 0},
+	"high_spell_attack_for_level":    {highSpellDC, -1, 24, -spellAttackBelowDC},
+	"extreme_spell_attack_for_level": {extremeSpellDC, -1, 24, -spellAttackBelowDC},
+	// GM Core's table starts at 0. The 13 at -1 is what every common level -1 creature prints for Recall Knowledge.
+	"dc_for_level": {levelDC, -1, 25, 0},
+}
+
 func evaluateAggregateOp(statBlock map[string]any, path, op string) (float64, error) {
+	if table, ok := levelTables[op]; ok {
+		return table.lookUp(statBlock, op)
+	}
 	switch op {
 	case "max":
 		return resolveAggregate(statBlock, path, math.Max)
 	case "min":
 		return resolveAggregate(statBlock, path, math.Min)
-	case "high_for_level":
-		return tableForLevel(statBlock, op, highSkill, 0)
-	case "extreme_for_level":
-		return tableForLevel(statBlock, op, extremeSkill, 0)
-	case "high_spell_dc_for_level":
-		return tableForLevel(statBlock, op, highSpellDC, 0)
-	case "extreme_spell_dc_for_level":
-		return tableForLevel(statBlock, op, extremeSpellDC, 0)
-	case "high_spell_attack_for_level":
-		return tableForLevel(statBlock, op, highSpellDC, -spellAttackBelowDC)
-	case "extreme_spell_attack_for_level":
-		return tableForLevel(statBlock, op, extremeSpellDC, -spellAttackBelowDC)
 	default:
 		return 0, fmt.Errorf("unknown value_from operator: %s", op)
 	}
@@ -210,12 +248,18 @@ var extremeSpellDC = map[int]float64{
 	19: 46, 20: 47, 21: 48, 22: 50, 23: 51, 24: 52,
 }
 
+var moderateSpellDC = map[int]float64{
+	-1: 13, 0: 13, 1: 14, 2: 15, 3: 17, 4: 18, 5: 19,
+	6: 21, 7: 22, 8: 23, 9: 25, 10: 26, 11: 27, 12: 29,
+	13: 30, 14: 31, 15: 33, 16: 34, 17: 35, 18: 37,
+	19: 38, 20: 39, 21: 41, 22: 42, 23: 43, 24: 45,
+}
+
 const spellAttackBelowDC = 8
 
-// tableForLevel looks up a building-rules column by the creature's level,
-// plus offset; levels outside -1..24 clamp to the column's ends. The
-// value_from path is unused: these operators always derive from level.
-func tableForLevel(statBlock map[string]any, op string, table map[int]float64, offset float64) (float64, error) {
+// lookUp finds the creature's level, as it is when the effect runs. The value_from path is unused:
+// these operators always derive from level.
+func (t levelTable) lookUp(statBlock map[string]any, op string) (float64, error) {
 	level, ok := resolveScalar(statBlock, "$.creature_type.level")
 	if !ok {
 		return 0, fmt.Errorf("%w: no creature level for %s", ErrValueFromPath, op)
@@ -224,5 +268,5 @@ func tableForLevel(statBlock map[string]any, op string, table map[int]float64, o
 	if !ok {
 		return 0, fmt.Errorf("%w: creature level is not numeric (%T: %v)", ErrValueFromShape, level, level)
 	}
-	return table[max(-1, min(24, int(lvl)))] + offset, nil
+	return t.byLevel[max(t.low, min(t.high, int(lvl)))] + t.plus, nil
 }

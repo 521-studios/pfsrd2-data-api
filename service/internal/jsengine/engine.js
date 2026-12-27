@@ -1,4 +1,4 @@
-// 521-engine commit 4149dbb05ff21a8be01cd9434585ba99e13f1a2e
+// 521-engine commit 084f586218d19727a0dd4719361bc3ed8ae41adf
 // 521-engine for goja: go run . bundle <root> in 521-engine/goja wrote this; don't edit it by hand.
 'use strict';
 const { refsOf, build } = (() => {
@@ -15,10 +15,12 @@ const entryOf = (ref) => ref.entry_id ?? ref.game_id ?? ref.id ?? JSON.stringify
 const keyOf = (ref) => `${entryOf(ref)}@${ref.version ?? ''}`;
 const cmp = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 const fill = (s, key, value) => (typeof s === 'string' ? s.replaceAll(key, () => value) : s);
-// A record's effects with key ({pick} or {new}) filled in target, from and args.
+// A record's effects with key ({pick} or {new}) filled in target, from, args and an entry's id (fc82.2).
+const filledEntry = (x, key, value) => (x === null || typeof x !== 'object' ? x : { ...x, id: fill(x.id, key, value) });
 const filled = (effects, key, value) => effects.map((e) => ({
   ...e, target: fill(e.target, key, value), ...(e.from !== undefined ? { from: fill(e.from, key, value) } : {}),
   ...(e.args !== undefined ? { args: JSON.parse(JSON.stringify(e.args), (k, v) => fill(v, key, value)) } : {}),
+  ...(e.entry !== undefined ? { entry: filledEntry(e.entry, key, value) } : {}),
 }));
 const own = (o, k) => (o !== null && typeof o === 'object' && Object.hasOwn(o, k) ? o[k] : undefined);
 // What a choice takes: a number, a value (options, effects or a list), or else a record.
@@ -152,7 +154,10 @@ function build(root, steps, loadRecord, { registry, lists = {} } = {}) {
       return addApp(s.id, record, at, undefined, { ref: pick, slot, via: choice }) || capped();
     }
     if (typeof pick.value !== 'string' || !NAME.test(pick.value)) return wait(s, 'not a valid name'), false;
-    const effects = filled(choice.effects ?? [], '{pick}', pick.value);
+    // An entry a list pick adds takes the list's printed name, if it has one (fc82.1).
+    const named = choice.from?.list !== undefined ? listed(choice.from.list, pick.value)?.name : undefined;
+    const effects = filled(choice.effects ?? [], '{pick}', pick.value).map((e) => (typeof named === 'string' && e.entry?.id === pick.value && e.entry.name === undefined
+      ? { ...e, entry: { ...e.entry, name: named } } : e));
     // A target, or a from, that doesn't exist waits: a record that adds it may still arrive. Under new, the root's
     // expansion makes the target, once, unless the root itself declares it: so whether it runs depends on the root
     // alone, never on which other record has applied (a record declaring the node shares it, §1).
@@ -175,8 +180,7 @@ function build(root, steps, loadRecord, { registry, lists = {} } = {}) {
       ex.by = s.id;
       for (const d of Object.values(ex.obj.nodes)) d.data.label = pick.name ?? pick.value;
     }
-    const name = choice.from?.list !== undefined ? listed(choice.from.list, pick.value)?.name : undefined;
-    picks.push({ step: s, slot, choice, app: path, value: pick.value, level: at, effects, ...(typeof name === 'string' ? { name } : {}) });
+    picks.push({ step: s, slot, choice, app: path, value: pick.value, level: at, effects, ...(typeof named === 'string' ? { name: named } : {}) });
     return true;
   };
   const superseded = (s) => s.kind === 'choice' && s.params?.slot === 'root/level' && levelSteps.includes(s) && s !== top;
@@ -229,7 +233,7 @@ function build(root, steps, loadRecord, { registry, lists = {} } = {}) {
         if (first.json !== json && !o.conflicts) mark('node_conflict', { app: o.app, node: n, with: first.app });
         return false;
       }));
-      const nodesOf = share(o.obj.nodes, 'node', (d) => [d.base ?? 0, d.data ?? null]);
+      const nodesOf = share(o.obj.nodes, 'node', (d) => [d.base ?? 0, d.data ?? null, d.list ?? false]);
       const damageOf = share(o.obj.damage, 'damage', (d) => d.components ?? null);
       o.conflicts = true; // marked once, on the first load
       try {
@@ -249,7 +253,7 @@ function build(root, steps, loadRecord, { registry, lists = {} } = {}) {
   // are dropped together. Dropping an effect never makes a new failure, so the nodes already passed stay good, and
   // each round drops at least one effect, so this ends. The graph is built once: a dropped effect is removed in place.
   const graph = load();
-  const names = graph.names().sort();
+  const names = [...graph.names(), ...graph.lists()].sort(); // a list's instead reads another list (fc82.2)
   for (let from = 0; from < names.length;) {
     const failures = [];
     const taken = new Set();
@@ -297,10 +301,12 @@ function build(root, steps, loadRecord, { registry, lists = {} } = {}) {
     return v === undefined ? undefined : Math.max(c.min ?? 0, v + (c.plus ?? 0));
   })());
   const slots = [...apps].flatMap(([path, { record }]) => (record.choices ?? []).filter((c) => (c.level ?? 0) <= level).map((c) => [`${path}/${c.id}`, choiceAt(path, c)]));
-  const pools = new Map(); // pool node -> applied steps across its choices, in stored order
+  const pools = new Map(); // pool node -> applied steps across its choices
   const counts = new Map();
   for (const [slot, c] of slots) {
-    const got = answers.get(slot) ?? [];
+    // Of picks past a count, a pool or a distinct value, the smallest step ids are kept and the rest marked: the most
+    // recent picks are the extra ones (Devon, labs.md §5), whatever the stored order (fc82.4).
+    const got = [...(answers.get(slot) ?? [])].sort((a, b) => cmp(a.id, b.id));
     const raw = c.pool !== undefined && c.count === undefined ? Infinity : countOf(slot, c.count);
     const count = raw === undefined || Number.isNaN(raw) ? undefined : Math.max(0, raw);
     counts.set(slot, count);
@@ -313,11 +319,35 @@ function build(root, steps, loadRecord, { registry, lists = {} } = {}) {
       if (why) mark('off_list', { step: s.id, slot, ...why });
     }
   }
+  // Lists (fc82.2): what the character holds, for the Lab to hide; a pick that adds what a grant or an earlier pick
+  // (smaller step id) already gave is marked already_has, and stays applied. A second pick of one value in one distinct
+  // slot is that slot's not_distinct, so it isn't marked again (decided by value, never by which pick not_distinct
+  // marked). Two sources giving an entry's field differently mark list_conflict.
+  const held = {};
+  const pickOf = new Map(picks.map((p) => [`${apps.get(p.app).record.id}@${p.step.id}`, p]));
+  const twice = (p, q) => p.slot === q.slot && p.value === q.value && p.choice.distinct;
+  for (const list of graph.lists().sort()) {
+    const { resolved, conflicts } = graph.explain(list);
+    held[list] = resolved;
+    for (const c of conflicts ?? []) mark('list_conflict', { list, id: c.id, field: c.field, app: owner.get(c.source)?.app });
+    for (const entry of resolved) {
+      const by = entry.sources.map((s) => pickOf.get(s));
+      const grant = by.some((p) => p === undefined);
+      const ps = by.filter(Boolean);
+      const before = (p) => ps.filter((q) => cmp(q.step.id, p.step.id) < 0);
+      for (const p of new Set(ps)) {
+        if (!grant && before(p).length === 0) continue;
+        if (before(p).some((q) => twice(p, q))) continue;
+        mark('already_has', { step: p.step.id, slot: p.slot, list, entry: entry.id, by: entry.sources.filter((s) => pickOf.get(s) !== p) });
+      }
+    }
+  }
+
   const left = new Map();
   for (const [pool, { slots: named, got }] of pools) {
     const size = read({ slots: named }, pool);
     if (size === undefined) continue;
-    const ordered = on.filter((s) => got.includes(s));
+    const ordered = [...got].sort((a, b) => cmp(a.id, b.id));
     for (const s of ordered.slice(Math.max(0, size))) mark('over_pool', { step: s.id, slot: s.params.slot, pool, size });
     left.set(pool, size - ordered.length);
   }
@@ -375,6 +405,7 @@ function build(root, steps, loadRecord, { registry, lists = {} } = {}) {
     steps: steps.map((s) => ({ id: s.id, ...status.get(s.id) })),
     marks,
     open,
+    held,
   };
 }
 
@@ -423,7 +454,9 @@ class DAG {
   #modifiers = [];
   #rules = new Map();
   #damage = new Map();
+  #lists = new Set(); // list nodes (fc82.2): named entries, such as a character's languages, traits and senses
   #appends = [];
+  #exact = null; // #modifiers by exact target, for the kind checks when a node is added; null after a removal
   #byTarget = null; // #modifiers indexed for #explain: { exact: Map(target -> [i]), wild: Map(bucket -> [[i, segments]]) }; null when stale
   #resolved = null; // the explain memo resolve(), resolveAll() and applyTo() share, until the graph changes. Sound because a
   // compute module is a function of the graph alone (doc 06): nothing outside the graph can change a value.
@@ -434,17 +467,51 @@ class DAG {
     this.#resolved = null;
   }
 
+  #push(m) {
+    this.#modifiers.push(m);
+    if (this.#exact) this.#exact.has(m.target) ? this.#exact.get(m.target).push(m) : this.#exact.set(m.target, [m]);
+  }
+
+  // The modifiers aimed at exactly name (a full scan per added node was an eighth of a goja replay).
+  #aimedAt(name) {
+    if (!this.#exact) {
+      this.#exact = new Map();
+      for (const m of this.#modifiers) this.#exact.has(m.target) ? this.#exact.get(m.target).push(m) : this.#exact.set(m.target, [m]);
+    }
+    return this.#exact.get(name) ?? [];
+  }
+
   #memo() {
     return (this.#resolved ??= new Map());
   }
 
   // pointer: optional RFC 6901 path of this value in the host document (e.g. the stat block)
+  // { list: true } declares a list node (fc82.2): no number, no pointer; effects add entries to it.
   addNode(name, opts) {
     this.#changed();
     const owner = this.#owner(name);
     if (owner) throw new Error(`node ${name} belongs to damage ${owner}`);
     if (this.#damage.has(name)) throw new Error(`node ${name} already exists as damage`);
-    this.#setNode(name, opts);
+    if (this.#lists.has(name)) throw new Error(`node ${name} already exists as a list`);
+    if (opts?.list === undefined) {
+      const wrong = this.#aimedAt(name).find((m) => m.entry !== undefined);
+      if (wrong) throw new Error(`node ${name}: ${wrong.source} already adds an entry to it; only a list takes entries`);
+      return this.#setNode(name, opts);
+    }
+    const { list, ...rest } = opts;
+    if (list !== true || Object.keys(rest).length) throw new Error(`list ${name} takes only list: true`);
+    if (this.#nodes.has(name)) throw new Error(`list ${name} already exists as a node`);
+    const wrong = this.#aimedAt(name).find((m) => m.entry === undefined);
+    if (wrong) throw new Error(`list ${name}: ${wrong.source} already has a ${wrong.op} on it; a list takes only entries`);
+    this.#lists.add(name);
+  }
+
+  hasList(name) {
+    return this.#lists.has(name);
+  }
+
+  lists() {
+    return [...this.#lists];
   }
 
   #setNode(name, { base = 0, pointer, data } = {}) {
@@ -456,7 +523,7 @@ class DAG {
     if (data?.fold === 'rank') {
       if (!(Number.isInteger(base) && base >= 0 && base <= LEGENDARY)) throw new Error(`rank node ${name} needs a base from 0 to ${LEGENDARY}`);
       if (data.min !== undefined) throw new Error(`rank node ${name} takes no data.min: a rank folds, it doesn't stack`);
-      const wrong = this.#modifiers.find((m) => m.target === name && !m.dropped && !RANK_OPS.includes(m.op));
+      const wrong = this.#aimedAt(name).find((m) => !m.dropped && !RANK_OPS.includes(m.op));
       if (wrong) throw new Error(`rank node ${name}: ${wrong.source} already has op ${wrong.op} on it; a rank takes only rank and increase`);
     }
     this.#nodes.set(name, { base, pointer, data: copy(data) });
@@ -467,7 +534,7 @@ class DAG {
   // <name>.<i>.count, .die and .flat; data is kept as is. { passthrough: true } is a host entry left alone.
   addDamage(name, { pointer, components }) {
     this.#changed();
-    if (this.#damage.has(name) || this.#nodes.has(name)) throw new Error(`damage ${name} already exists`);
+    if (this.#damage.has(name) || this.#nodes.has(name) || this.#lists.has(name)) throw new Error(`damage ${name} already exists`);
     // No pointer: a host places it and reads it through explain() (a character's Strikes, doc 14 §1).
     if (pointer !== undefined) this.#checkPointer(`damage ${name}`, pointer);
     const saved = new Map(this.#nodes);
@@ -553,7 +620,9 @@ class DAG {
     const owner = this.#owner(name);
     if (owner) throw new Error(`node ${name} belongs to damage ${owner}; remove the damage`);
     this.#nodes.delete(name);
+    this.#lists.delete(name);
     this.#modifiers = this.#modifiers.filter((m) => m.target !== name);
+    this.#exact = null;
   }
 
   hasNode(name) {
@@ -563,10 +632,14 @@ class DAG {
   // against: a label (string) for the situation it applies in ('ranged attacks', 'the flanker'). Such a modifier never
   // counts in resolve(); explain() lists the node's value in each situation (situational effects, sfc6.3).
   // level: the level the effect counts from (doc 14 §3); only a rank's fold reads it. args go to the compute module.
-  addModifier({ source, target, op = 'add', value, from, compute, module, args, bonus_type, where, against, level, effect }) {
+  // entry: an add to a list node, { id, name?, ...data } (fc82.2). instead: { has, in, entry }, the entry added in its
+  // place when list `in` has an entry with id `has` ('or darkvision if your ancestry already has low-light vision').
+  addModifier({ source, target, op = 'add', value, from, compute, module, args, bonus_type, where, against, level, effect, entry, instead }) {
     this.#changed();
     if (typeof source !== 'string') throw new Error(`modifier source must be a string, got ${source}`);
     if (typeof target !== 'string' || target === '') throw new Error(`modifier ${source} target must be a non-empty string, got ${target}`);
+    if (entry !== undefined || instead !== undefined) return this.#addEntry({ source, target, op, value, from, compute, bonus_type, against, level, effect, entry, instead, where });
+    if (this.#lists.has(target)) throw new Error(`modifier ${source} on ${target}: a list takes only an add with an entry`);
     if (!['add', 'set', 'append', ...RANK_OPS].includes(op)) throw new Error(`modifier ${source} on ${target}: op ${op} is not supported`);
     if (level !== undefined && !(Number.isInteger(level) && level >= 0)) throw new Error(`modifier ${source} on ${target}: level must be a whole number, 0 or more`);
     if (effect !== undefined && !(Number.isInteger(effect) && effect >= 0)) throw new Error(`modifier ${source} on ${target}: effect must be an index, 0 or more`);
@@ -582,7 +655,7 @@ class DAG {
         throw new Error(`modifier ${source} on ${target}: ${op === 'rank' ? `rank takes only a value from 0 to ${LEGENDARY}` : 'increase takes no value'}, and a level`);
       }
       if (node && !isRank(node)) throw new Error(`modifier ${source} on ${target}: op ${op} needs a rank node (data.fold 'rank')`);
-      this.#modifiers.push({ source, target, op, value, level });
+      this.#push({ source, target, op, value, level });
       return;
     }
     if (isRank(node)) throw new Error(`modifier ${source} on ${target}: a rank node takes only ops rank and increase, not ${op}`);
@@ -597,7 +670,29 @@ class DAG {
     if (where !== undefined && !(isObject(where) && Object.values(where).every((v) => ['string', 'number', 'boolean'].includes(typeof v)))) {
       throw new Error(`modifier ${source} on ${target}: where must be an object of strings, numbers or booleans`);
     }
-    this.#modifiers.push({ source, target, op, value, from, compute, module, args: args && frozen(copy(args)), bonus_type, where: copy(where), against, level, effect });
+    this.#push({ source, target, op, value, from, compute, module, args: args && frozen(copy(args)), bonus_type, where: copy(where), against, level, effect });
+  }
+
+  #addEntry({ source, target, op, value, from, compute, bonus_type, against, level, effect, entry, instead, where }) {
+    // where is refused below: a list has no data.
+    const bad = (why) => new Error(`modifier ${source} on ${target}: ${why}`);
+    // sources is the field resolve() gives each entry, so an entry can't carry its own.
+    const ok = (e) => isObject(e) && typeof e.id === 'string' && e.id !== '' && (e.name === undefined || typeof e.name === 'string') && !Object.hasOwn(e, 'sources');
+    if (op !== 'add' || [value, from, compute, bonus_type, against, level].some((v) => v !== undefined)) throw bad('an entry is an add with only entry, instead and where');
+    if (!ok(entry)) throw bad('entry needs a non-empty string id, a string name if any, and no sources');
+    if (instead !== undefined) {
+      const { has, in: list, entry: other, ...rest } = isObject(instead) ? instead : {};
+      if (typeof has !== 'string' || has === '' || typeof list !== 'string' || list === '' || !ok(other) || Object.keys(rest).length) throw bad('instead needs has, in and entry');
+      // No cycles: a list that instead reads never itself takes an instead.
+      if (matches(target, list) || matches(list, target)) throw bad(`instead reads ${list}, the list it adds to`);
+      const reader = this.#modifiers.find((m) => m.instead !== undefined && (matches(m.target, list) || matches(list, m.target)));
+      if (reader) throw bad(`instead reads ${list}, which ${reader.source} adds to with an instead`);
+      const read = this.#modifiers.find((m) => m.instead !== undefined && (matches(target, m.instead.in) || matches(m.instead.in, target)));
+      if (read) throw bad(`${target} is read by ${read.source}'s instead, so it can't take one`);
+    }
+    if (this.#nodes.has(target) || this.#damage.has(target)) throw bad(`only a list takes an entry, and ${target} is not one`);
+    if (where !== undefined) throw bad('a list has no data for where to read');
+    this.#push({ source, target, op, entry: frozen(copy(entry)), ...(instead ? { instead: frozen(copy(instead)) } : {}), effect });
   }
 
   #addAppend({ source, target, value, from, compute, bonus_type, where, against }) {
@@ -625,6 +720,7 @@ class DAG {
   removeModifiersBySource(source) {
     this.#changed();
     this.#modifiers = this.#modifiers.filter((m) => m.source !== source);
+    this.#exact = null;
     this.#appends = this.#appends.filter((a) => a.source !== source);
     this.#syncAppends();
   }
@@ -638,6 +734,7 @@ class DAG {
     this.#rules.set(bonusType, { bonus: rule.bonus, penalty: rule.penalty });
   }
 
+  // A list resolves to its entries (fc82.2); resolveAll() and names() are the number nodes only.
   resolve(name) {
     if (this.#damage.has(name)) throw new Error(`${name} is damage, not a number`);
     return this.#explain(name, this.#memo()).resolved;
@@ -706,17 +803,18 @@ class DAG {
     // was most of a replay).
     const whole = obj.damage !== undefined || (obj.effects ?? []).some((e) => e?.op === 'append');
     const saved = whole
-      ? [new Map(this.#nodes), [...this.#modifiers], new Map(this.#rules), new Map(this.#damage), [...this.#appends]]
-      : [this.#modifiers.length, new Map(this.#rules), new Set(Object.keys(obj.nodes ?? {}).filter((n) => this.#nodes.has(n)))];
+      ? [new Map(this.#nodes), [...this.#modifiers], new Map(this.#rules), new Map(this.#damage), [...this.#appends], new Set(this.#lists)]
+      : [this.#modifiers.length, new Map(this.#rules), new Set(Object.keys(obj.nodes ?? {}).filter((n) => this.#nodes.has(n) || this.#lists.has(n)))];
     try {
       this.#load(obj, registry, app === undefined ? obj.id : `${obj.id}@${app}`, level, fill);
     } catch (err) {
-      if (whole) [this.#nodes, this.#modifiers, this.#rules, this.#damage, this.#appends] = saved;
+      if (whole) [this.#nodes, this.#modifiers, this.#rules, this.#damage, this.#appends, this.#lists] = saved;
       else {
-        for (const name of Object.keys(obj.nodes ?? {})) if (!saved[2].has(name)) this.#nodes.delete(name);
+        for (const name of Object.keys(obj.nodes ?? {})) if (!saved[2].has(name)) this.#nodes.delete(name) || this.#lists.delete(name);
         this.#modifiers.length = saved[0];
         this.#rules = saved[1];
       }
+      this.#exact = null;
       this.#changed();
       throw err;
     }
@@ -732,7 +830,7 @@ class DAG {
       }
     }
     for (const [name, node] of Object.entries(obj.nodes ?? {})) {
-      if (this.#nodes.has(name)) throw new Error(`${obj.id}: node ${name} already exists`);
+      if (this.#nodes.has(name) || this.#lists.has(name)) throw new Error(`${obj.id}: node ${name} already exists`);
       this.addNode(name, node);
     }
     for (const [name, damage] of Object.entries(obj.damage ?? {})) this.addDamage(name, damage);
@@ -744,6 +842,7 @@ class DAG {
       const at = e.op === 'append' || (level === undefined && e.level === undefined) ? undefined : Math.max(level ?? 0, e.level ?? 0);
       const args = e.args === undefined ? undefined : JSON.parse(JSON.stringify(e.args), (k, v) => fill(v));
       const m = { source, target: fill(e.target), op: e.op, value: e.value, from: fill(e.from), args, bonus_type: e.bonus_type, where: e.where, against: e.against, level: at, effect: e.op === 'append' ? undefined : i };
+      if (e.entry !== undefined || e.instead !== undefined) Object.assign(m, { entry: e.entry, instead: e.instead && { ...e.instead, in: fill(e.instead.in) }, level: undefined });
       if (e.compute !== undefined) {
         if (!registry) throw new Error(`${obj.id}: compute needs a registry`);
         Object.assign(m, { compute: registry.module(e.compute), module: e.compute });
@@ -781,15 +880,22 @@ class DAG {
       const cycle = turn(nodes);
       throw fail('cycle', `cycle: ${[...path, name].join(' -> ')}`, { path: [...cycle, cycle[0]], sources: turn(edges) });
     }
+    if (this.#lists.has(name)) return this.#explainList(name, memo, path, via);
     const node = this.#nodes.get(name);
     if (!node) throw fail('unknown_node', `unknown node: ${name}`, { node: name });
 
     const rank = isRank(node);
     const added = new Map(); // entry -> its place in the order the modifiers were added: the last set added wins
-    const all = this.#targeting(name)
-      // An absent where is skipped: Object.entries on an empty object for every modifier was about half of the many_cycles
-      // bench in goja (1,000 cycles: 877 to about 460 ms on ares); realistic and stress don't change.
-      .filter((m) => !m.where || Object.entries(m.where).every(([k, v]) => node.data?.[k] === v))
+    // One pass, skipping an absent where (fc82.5). An entry that reached a number by wildcard is listed, kept: false
+    // (fc82.2).
+    const strays = [];
+    const here = [];
+    for (const m of this.#targeting(name)) {
+      if (m.where && !Object.entries(m.where).every(([k, v]) => node.data?.[k] === v)) continue;
+      if (m.entry === undefined) here.push(m);
+      else strays.push({ source: m.source, entry: copy(m.entry), ...(m.target !== name ? { target: m.target } : {}), kept: false, reason: `entry: ${name} is not a list` });
+    }
+    const all = here
       .map((m, i) => {
         const entry = { source: m.source, bonus_type: m.bonus_type ?? 'untyped' };
         added.set(entry, i);
@@ -822,6 +928,7 @@ class DAG {
       .sort((a, b) => cmp(a.source, b.source) || cmp(a.op ?? '', b.op ?? '') || cmp(a.from ?? '', b.from ?? '') || cmp(a.module ?? '', b.module ?? '') || cmp(a.bonus_type, b.bonus_type) || (a.value ?? 0) - (b.value ?? 0) || cmp(a.target ?? '', b.target ?? '') || cmp(JSON.stringify(a.where ?? {}), JSON.stringify(b.where ?? {})) || cmp(a.against ?? '', b.against ?? '') || (a.level ?? 0) - (b.level ?? 0) || cmp(JSON.stringify(a.args ?? {}), JSON.stringify(b.args ?? {})));
     if (rank) {
       const result = { node: name, base: node.base, ...this.#fold(node, all) };
+      result.modifiers.push(...strays);
       if (node.pointer !== undefined) result.pointer = node.pointer;
       result.data = copy(node.data);
       memo.set(name, result);
@@ -831,7 +938,7 @@ class DAG {
     const misplaced = all.filter((m) => RANK_OPS.includes(m.op)).map((m) => ({ ...m, kept: false, reason: `${m.op}: ${name} is not a rank node` }));
     const lines = all.filter((m) => !RANK_OPS.includes(m.op));
     const { modifiers, resolved } = this.#total(node, lines.filter((m) => m.against === undefined), added);
-    modifiers.push(...misplaced);
+    modifiers.push(...misplaced, ...strays);
     const result = { node: name, base: node.base, modifiers, resolved };
     if (node.pointer !== undefined) result.pointer = node.pointer;
     if (node.data !== undefined) result.data = copy(node.data);
@@ -839,6 +946,42 @@ class DAG {
     // and a status bonus that always applies count once.
     const labels = [...new Set(lines.map((m) => m.against).filter((a) => a !== undefined))].sort();
     if (labels.length) result.situational = labels.map((against) => ({ against, ...this.#total(node, lines.filter((m) => m.against === undefined || m.against === against), added) }));
+    memo.set(name, result);
+    return result;
+  }
+
+  // A list (fc82.2): its entries by id, each once, with every source that adds it, in the order they were added. The
+  // name and data come from the first source that gives each field, so a bare pick of 'common' and a grant of
+  // "Common" are one entry; two sources giving one field differently are listed in conflicts. An instead reads its
+  // list once that list resolves. A number effect that reached it by wildcard is listed, kept: false.
+  #explainList(name, memo, path, via) {
+    const lines = this.#targeting(name);
+    const byId = new Map();
+    const conflicts = [];
+    const modifiers = [];
+    for (const m of lines) {
+      if (m.entry === undefined) {
+        modifiers.push({ source: m.source, op: m.op, ...(m.target !== name ? { target: m.target } : {}), kept: false, reason: `${m.op}: ${name} is a list` });
+        continue;
+      }
+      let add = m.entry;
+      if (m.instead) {
+        const named = { source: m.source, target: m.target, ...(m.effect !== undefined ? { effect: m.effect } : {}) };
+        if (!this.#lists.has(m.instead.in)) throw fail('missing_node', `unknown list: ${m.instead.in} (read by ${m.source} on ${name})`, { node: m.instead.in, by: { ...named, node: name } });
+        const held = this.#explain(m.instead.in, memo, [...path, name], [...via, { ...named, instead: m.instead.in }]).resolved;
+        if (held.some((e) => e.id === m.instead.has)) add = m.instead.entry;
+      }
+      const { id, ...fields } = add;
+      const at = byId.get(id) ?? byId.set(id, { id, sources: [] }).get(id);
+      for (const [k, v] of Object.entries(fields)) {
+        if (!Object.hasOwn(at, k)) at[k] = copy(v);
+        else if (JSON.stringify(at[k]) !== JSON.stringify(v)) conflicts.push({ id, field: k, source: m.source });
+      }
+      at.sources.push(m.source);
+    }
+    const resolved = [...byId.values()].sort((a, b) => cmp(a.id, b.id));
+    const result = { node: name, list: true, resolved, modifiers };
+    if (conflicts.length) result.conflicts = conflicts;
     memo.set(name, result);
     return result;
   }
@@ -2335,6 +2478,7 @@ const { SIZE_AT, characterDocument } = (() => {
 // Every list is in a fixed order, whatever order the steps were stored in.
 
 
+
 const ATTRIBUTES = ['str', 'dex', 'con', 'int', 'wis', 'cha'];
 const KINDS = ['ancestry', 'class', 'skill', 'general', 'archetype', 'bonus'];
 const TOP = ['ancestry', 'heritage', 'background', 'class'];
@@ -2345,7 +2489,6 @@ const RANKS = {
   weapon_groups: {}, skills: {},
 };
 // An ancestry's or heritage's rarity is about access to it, not a trait of the character (521-architect, PR 4).
-const RARITY = new Set(['common', 'uncommon', 'rare', 'unique']);
 
 const cmp = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 const section = (subtype, rest = {}) => ({ ...rest, subtype, type: 'stat_block_section' });
@@ -2386,12 +2529,20 @@ function characterDocument(result, { name, license } = {}) {
   for (const t of TOP) {
     for (const s of top[t]?.record.json?.sources ?? []) if (!sources.some((o) => o.name === s.name && o.page === s.page)) sources.push(s);
   }
-  const traits = (ancestry.traits ?? []).filter((t) => !RARITY.has(String(t.name).toLowerCase())).map((t) => ({ name: t.name, type: 'trait' }));
-  const languages = [
-    ...(ancestry.languages?.granted ?? []).map((l) => l.name),
-    ...picks.filter((p) => p.choice.from?.list === 'languages').map((p) => p.name ?? title(p.value)),
-  ].filter((l, i, all) => all.indexOf(l) === i).map((l) => section('language', { name: l })).sort(byName('Common'));
-  const senses = (ancestry.senses ?? []).map((s) => section('ability', { name: s.name, ability_type: 'special_sense' }));
+  // Traits, languages and senses: the build's lists (fc82.2), each entry by its printed name, else its id in title case.
+  const held = (list) => (result.held?.[list] ?? []).map((e) => e.name ?? title(e.id));
+  const traits = held('traits').filter((t) => !RARITY.has(t.toLowerCase())).map((t) => ({ name: t, type: 'trait' }));
+  const languages = held('languages').map((l) => section('language', { name: l })).sort(byName('Common'));
+  // The strongest of a vision family shows; held keeps every entry.
+  const ids = new Set((result.held?.senses ?? []).map((e) => e.id));
+  const weaker = { low_light_vision: ['darkvision', 'greater_darkvision'], darkvision: ['greater_darkvision'] };
+  const senses = (result.held?.senses ?? []).filter((e) => !(weaker[e.id] ?? []).some((w) => ids.has(w)))
+    .map((e) => section('ability', {
+      name: e.name ?? title(e.id), ability_type: 'special_sense',
+      // As monsters in pfsrd2-data write "imprecise scent 30 feet": acuity a modifier, range in feet.
+      ...(typeof e.acuity === 'string' ? { modifiers: [section('modifier', { name: e.acuity })] } : {}),
+      ...(Number.isFinite(e.range) ? { range: section('range', { range: e.range, text: `${e.range} feet`, unit: 'feet' }) } : {}),
+    }));
 
   const stat_block = {
     name, type: 'stat_block', sources,
@@ -2944,6 +3095,61 @@ const DRAINED_HP = 'cmp:fa8096a61188';
 
 return { MODULES, HP_CON_SHARE, DRAINED_HP };
 })();
+const { entryId, RARITY, publishedEffects, mergeOverlay } = (() => {
+// Published records and their overlays (doc 14 §6). A host's loadRecord returns mergeOverlay(published, overlay):
+// the overlay's rules, the published record as json, and the effects the published record's structured fields give
+// (fc82.2), so an overlay never repeats a printed field.
+
+// An entry's id from its printed name: lower case, apostrophes dropped, any other run of punctuation or spaces one
+// '_' ("D'ziriak" is dziriak, Mi-Go is mi_go). Saved picks hold these ids, so the rule is fixed: no two of the 132
+// published languages or 582 traits share one. The host's lists use it too.
+const entryId = (name) => String(name).toLowerCase().replace(/['’]/g, '').replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+
+// Rarity is about access to an ancestry or heritage, not a trait of the character.
+const RARITY = new Set(['common', 'uncommon', 'rare', 'unique']);
+
+const add = (target, name) => ({ target, op: 'add', entry: { id: entryId(name), name } });
+
+// The list effects a published record's structured fields give: an ancestry's granted languages, its traits (rarity
+// left out) and its senses, which go to ancestry.senses too, for a heritage's "or darkvision if your ancestry already
+// has low-light vision". A heritage's printed traits are only ever a rarity, so they give nothing.
+function publishedEffects(published) {
+  const a = published?.ancestry;
+  if (a === null || typeof a !== 'object') return [];
+  const names = (list) => (Array.isArray(list) ? list : []).map((x) => x?.name).filter((n) => typeof n === 'string' && n !== '');
+  return [
+    ...names(a.languages?.granted).map((n) => add('languages', n)),
+    ...names(a.traits).filter((n) => !RARITY.has(n.toLowerCase())).map((n) => add('traits', n)),
+    ...names(a.senses).flatMap((n) => [add('senses', n), add('ancestry.senses', n)]),
+  ];
+}
+
+// The overlay's own effects come first, so a mark's effect index into them stays right. An overlay that adds an entry
+// the published record already gives that list is a mistake.
+// The record's own fields come from print: its id (the entry id, the primary key, which survives a corrected book or page; else the game id), name, type, level and trait ids (as filters
+// read them, rarity kept). A feat keeps its level and traits under feat, an ancestry under ancestry, an item under
+// stat_block. The overlay's own fields win; null or no overlay is a record with no rules (§6).
+function mergeOverlay(published, overlay) {
+  overlay ??= {};
+  const body = published?.[published?.type] ?? published?.stat_block;
+  const traits = (Array.isArray(body?.traits) ? body.traits : []).map((t) => t?.name).filter((n) => typeof n === 'string' && n !== '').map(entryId);
+  const own = {
+    ...((published?.['entry-id'] ?? published?.['game-id']) !== undefined ? { id: published['entry-id'] ?? published['game-id'] } : {}),
+    ...(typeof published?.name === 'string' ? { name: published.name } : {}),
+    ...(typeof published?.type === 'string' ? { type: published.type } : {}),
+    ...(Number.isInteger(body?.level) ? { level: body.level } : {}),
+    ...(traits.length ? { traits } : {}),
+  };
+  overlay = { ...own, ...overlay };
+  const given = publishedEffects(published);
+  const keys = new Set(given.map((e) => `${e.target}\u0000${e.entry.id}`));
+  const again = (overlay.effects ?? []).find((e) => e?.entry && keys.has(`${e.target}\u0000${e.entry.id}`));
+  if (again) throw new Error(`${overlay.id}: the overlay adds ${again.entry.id} to ${again.target}, which the published record gives`);
+  return { ...overlay, json: published, effects: [...(overlay.effects ?? []), ...given] };
+}
+
+return { entryId, RARITY, publishedEffects, mergeOverlay };
+})();
 const { PF2E_STACKING, SKILL_ATTRIBUTES, SAVE_ATTRIBUTES, PROPERTY_RUNE_DAMAGE, LEGACY_PROPERTY_RUNE_DAMAGE, ROAD_MAPS, RANKS, LEVEL_DCS, DEFAULT_RANKS } = (() => {
 // PF2e rules as data. The engine core knows none of these words.
 
@@ -3040,7 +3246,8 @@ const { applyTemplate, applyTemplateResult, unitRecorder, goDiff, templateObject
 // replace_highest_with, replace_one_die, set_reach, value_from and no_op (hgv6.3); set_moral_axis (3shq); add_item in full, add_modifier,
 // remove_item, remove_all_except, add_strike, value_from into an item, the undead strip, and add_items from the
 // template's ability pool or sections, set_tradition_skill, and selections with spell swaps and choose_skill
-// (hgv6.4).
+// (hgv6.4); fill, the dc_for_level and moderate_spell_dc_for_level tables, "| op ± N", and the base_has_no_dc
+// condition term (mot5).
 // templateObject() gives the same numeric changes as a game object, so explain() names the template on each.
 // Effects are data only: targets are JSONPath-like strings, conditionals a small comparison language, and
 // nothing in a template is evaluated as code.
@@ -3202,7 +3409,23 @@ function filterCompare(actual, expected) {
   return actual < b ? -1 : actual > b ? 1 : 0;
 }
 
-// ---- conditionals: "default", "$.a.b <= 1", "x != null && y == null" ----
+// ---- conditionals: "default", "$.a.b <= 1", "x != null && y == null", "base_has_no_dc && ..." ----
+
+// base_has_no_dc is a whole condition term: the creature, as the template received it, has no DC in any save of its
+// abilities or spells (mot5; Divine Warden). Every other term reads the stat block as the changes so far left it.
+// Its answer is set for the length of one applyTemplate call, worked out before the first change and only when
+// some conditional uses it; outside a call it is false (Go settles it the same way, settleBaseTerms).
+const BASE_HAS_NO_DC = 'base_has_no_dc';
+let baseHasNoDc;
+const SAVE_PATHS = ['$.offense.offensive_actions[*].ability.saving_throw', '$.offense.offensive_actions[*].spells.saving_throw',
+  '$.defense.automatic_abilities[*].saving_throw', '$.defense.reactive_abilities[*].saving_throw', '$.interaction_abilities[*].saving_throw'];
+// A save list or one save (a spell list has one); a Flat Check's DC is fixed, not the creature's. Knowledge DCs and the
+// family's own text are not saves, so they never count.
+const anySaveDc = (saves) => (Array.isArray(saves) ? saves.some(anySaveDc) : isObject(saves) && isNumber(saves.dc) && saves.save_type !== 'Flat Check');
+const hasSaveDc = (statBlock) => SAVE_PATHS.some((path) => resolvePath(statBlock, path).some((rv) => anySaveDc(get(rv))));
+// Whether any conditional in v, a select's options included, has the term.
+const usesBase = (v) => (Array.isArray(v) ? v.some(usesBase) : isObject(v) && Object.entries(v).some(([k, x]) => (k === 'conditional' && typeof x === 'string'
+  ? x.split('&&').some((t) => t.trim() === BASE_HAS_NO_DC) : usesBase(x))));
 
 function evaluateConditional(statBlock, cond, index = -1) {
   cond = (cond ?? '').trim();
@@ -3210,6 +3433,7 @@ function evaluateConditional(statBlock, cond, index = -1) {
   return cond.split('&&').every((part) => evaluateSingle(statBlock, part.trim(), index));
 }
 function evaluateSingle(statBlock, cond, index) {
+  if (cond === BASE_HAS_NO_DC) return baseHasNoDc === true;
   for (const op of ['!=', '>=', '<=', '==', '>', '<']) {
     const at = cond.indexOf(` ${op} `);
     if (at < 0) continue;
@@ -3722,28 +3946,48 @@ const OPERATIONS = {
   replace_one_die: (statBlock, rv, eff) => applyReplaceOneDie(rv, eff),
   set_reach: (statBlock, rv, eff) => applySetReach(rv, eff),
   no_op: () => {},
+  // A key with no value (absent or null) gets one; one that has a value keeps it (mot5).
+  fill: (statBlock, rv, eff) => {
+    if (eff.value === undefined || eff.value === null) throw new Error('fill needs a value or value_from');
+    if (get(rv) === undefined || get(rv) === null) set(rv, clone(eff.value));
+  },
 };
 
-// ---- value_from: "<path>", "<path> / N", "<path> | max|min|<table>_for_level", "<path> | op / N" ----
+// ---- value_from: "<path>", "<path> / N", "<path> | max|min|<table>_for_level", "<path> | op / N", "<path> | op ± N" ----
 
 class ValueFromMissing extends Error {}
 class ValueFromShape extends Error {}
 // Go's tables for the *_for_level operators are pf2e/tables.js's (level -1 to 24); a spell attack is the DC - 8.
-const forLevel = (table, column, offset = 0) => (statBlock) => {
+// dc_for_level is the DCs by Level (rules.js), clamped to -1..25. GM Core's table (p. 53) starts at 0; level -1 takes 13,
+// as the printed creatures do: all 109 level -1 Recall Knowledge DCs without a rarity adjustment are 13 (the others are
+// 15, 18 and 23: +2, +5, +10) (mot5; pm-521-studios, 2026-12-27).
+// The level is read when the effect runs, so a template's level change comes first.
+const byLevel = (row, low = -1, high = 24) => (statBlock) => {
   const level = resolveScalar(statBlock, '$.creature_type.level');
   if (level === undefined) throw new ValueFromMissing('no creature level');
   if (!isNumber(level)) throw new ValueFromShape('creature level is not numeric');
-  const t = TABLES[table];
-  return t.rows[Math.max(-1, Math.min(24, Math.trunc(level))) + 1][t.columns.indexOf(column)] + offset;
+  return row(Math.max(low, Math.min(high, Math.trunc(level))));
 };
+const forLevel = (table, column, offset = 0) => byLevel((l) => TABLES[table].rows[l + 1][TABLES[table].columns.indexOf(column)] + offset);
 const LEVEL_OPS = {
   high_for_level: forLevel('skill', 'high'),
   extreme_for_level: forLevel('skill', 'extreme'),
   high_spell_dc_for_level: forLevel('spell_dc', 'high'),
   extreme_spell_dc_for_level: forLevel('spell_dc', 'extreme'),
+  moderate_spell_dc_for_level: forLevel('spell_dc', 'moderate'),
   high_spell_attack_for_level: forLevel('spell_dc', 'high', -8),
   extreme_spell_attack_for_level: forLevel('spell_dc', 'extreme', -8),
+  dc_for_level: byLevel((l) => LEVEL_DCS[l + 1], -1, 25),
 };
+// "op + N" / "op - N" -> [op, ±N]; anything else -> [op, 0]. N is a non-negative number, and not with "/ N" (Go's splitPlus).
+function splitPlus(op) {
+  const space = op.indexOf(' ');
+  const rest = space < 0 ? '' : op.slice(space + 1).trim();
+  if (space < 0 || !/[+-]/.test(rest)) return [op, 0];
+  const n = parseRHS(rest.slice(1).trim());
+  if (!isNumber(n) || n < 0 || rest.includes('/') || (rest[0] !== '+' && rest[0] !== '-')) throw new Error(`invalid offset in value_from: ${op}`);
+  return [op.slice(0, space), rest[0] === '-' ? -n : n];
+}
 function aggregate(statBlock, path, op) {
   if (LEVEL_OPS[op]) return LEVEL_OPS[op](statBlock);
   if (op !== 'max' && op !== 'min') throw new Error(`unknown value_from operator: ${op}`);
@@ -3765,13 +4009,13 @@ function evaluateValueFrom(statBlock, expr, minimum) {
   const pipe = expr.lastIndexOf(' | ');
   if (pipe >= 0) {
     const path = expr.slice(0, pipe).trim();
-    const op = expr.slice(pipe + 3).trim();
+    const [op, plus] = splitPlus(expr.slice(pipe + 3).trim());
     const slash = op.indexOf(' / ');
     if (slash >= 0) {
       const divisor = divisorOf(op.slice(slash + 3)); // as Go: a bad divisor fails before the path is looked at
       return floor(toFive(aggregate(statBlock, path, op.slice(0, slash).trim()), divisor));
     }
-    return floor(aggregate(statBlock, path, op));
+    return floor(aggregate(statBlock, path, op) + plus);
   }
   const slash = expr.lastIndexOf(' / ');
   if (slash >= 0) {
@@ -3810,7 +4054,18 @@ function applyOperation(statBlock, rv, eff) {
   if (rv.key === 'dc' && rv.parent?.save_type === 'Flat Check') return;
   op(statBlock, rv, eff);
 }
-const ACCUMULATING = new Set(['add_item', 'remove_item', 'add_modifier']);
+const ACCUMULATING = new Set(['add_item', 'remove_item', 'add_modifier', 'fill']);
+
+// Where fill may write: the target's last key, there or not, on every object its parent path matches. Nothing on the
+// way is made (Go's resolveFill).
+function resolveFill(statBlock, target) {
+  const segments = segmentsOf(target);
+  const last = segments.at(-1);
+  if (last === undefined || last === '$' || last.startsWith('[')) throw new Error(`fill needs a target that ends in a key, got "${target}"`);
+  if (segments.length === 1) return [{ parent: statBlock, key: last, index: -1 }];
+  return resolveSegments(statBlock, segments.slice(0, -1), -1).filter((p) => isObject(get(p))).map((p) => ({ parent: get(p), key: last, index: p.index }));
+}
+const resolveFor = (operation) => (operation === 'fill' ? resolveFill : resolvePath);
 
 // ---- changes ----
 
@@ -3833,7 +4088,7 @@ function applySingleEffect(statBlock, effect) {
   // A filter as the last segment names elements, not a list to make, so it resolves as before.
   const segs = typeof eff.target === 'string' ? segmentsOf(eff.target) : [];
   const filtered = eff.operation === 'add_item' && segs.slice(0, -1).some(isFilter);
-  let resolved = filtered ? resolveOrCreate(statBlock, eff.target) : resolvePath(statBlock, eff.target);
+  let resolved = filtered ? resolveOrCreate(statBlock, eff.target) : resolveFor(eff.operation)(statBlock, eff.target);
   if (resolved.length === 0 && (eff.operation === 'add_item' || eff.operation === 'set_tradition_skill')) resolved = resolveOrCreate(statBlock, eff.target);
   if (resolved.length === 0 && !CREATES.has(eff.operation)) warn(`${eff.operation}: ${eff.target} resolves to nothing on this creature`);
   withTextBatch(() => { for (const rv of resolved) applyOperation(statBlock, rv, eff); });
@@ -3842,7 +4097,7 @@ function applySingleEffect(statBlock, effect) {
 // A wildcard target: each element takes every effect whose conditional holds there (adding), or the first.
 function applyWildcardEffects(statBlock, effects) {
   const { target, operation } = effects[0];
-  let resolved = resolvePath(statBlock, target);
+  let resolved = resolveFor(operation)(statBlock, target);
   if (operation === 'add_item') {
     const conditional = effects.some((e) => e.conditional && e.conditional !== 'default');
     resolved = conditional ? resolveOrCreateConditional(statBlock, target, effects) : resolveOrCreate(statBlock, target);
@@ -4300,6 +4555,16 @@ function applyTemplateNow(creature, template, selections, resolveSpell, recorder
   const statBlock = working.stat_block;
   if (!isObject(statBlock)) throw new Error('creature has no stat_block');
   const rules = rulesOf(template);
+  const saved = baseHasNoDc;
+  baseHasNoDc = usesBase(rules.changes) ? !hasSaveDc(statBlock) : undefined;
+  try {
+    return applyRulesNow(creature, template, selections, resolveSpell, working, patches, rules);
+  } finally {
+    baseHasNoDc = saved;
+  }
+}
+function applyRulesNow(creature, template, selections, resolveSpell, working, patches, rules) {
+  const statBlock = working.stat_block;
   const pool = abilityPool(rules);
   const changes = (rules.changes ?? []).length === 0 && pool.length > 0 ? [synthesizeAbilitiesChange(rules.abilities ?? [])] : rules.changes ?? [];
   if ((rules.changes ?? []).length > 0) warnUnconsumed(rules.changes, pool);
