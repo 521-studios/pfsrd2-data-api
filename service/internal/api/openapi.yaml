@@ -172,6 +172,8 @@ paths:
         (e.g. Orc Brute ↔ Orc Scrapper). When both editions match the query,
         they are deduplicated into a single result — whichever name matched
         is the primary, and the counterpart rides along as `alternate`.
+        An entry whose counterpart is already paired with another entry is
+        listed on its own, without an `alternate`.
 
         No minimum character requirement. 1-2 character queries use direct
         LIKE matching; 3+ characters use the trigram index.

@@ -1354,6 +1354,7 @@ func scanUnifiedRows(rows *sql.Rows) ([]unifiedRawRow, error) {
 // deduplicateUnified merges alternate pairs into single results.
 // When both editions matched: same name → remastered wins; different names → lexical order.
 // When only one matched, it stays primary.
+// An entry whose alternate is already shown, paired with another, is listed on its own (154t).
 func deduplicateUnified(rawRows []unifiedRawRow, limit int) []UnifiedSuggestion {
 	matched := map[string]UnifiedSuggestion{}
 	for _, r := range rawRows {
@@ -1371,16 +1372,12 @@ func deduplicateUnified(rawRows []unifiedRawRow, limit int) []UnifiedSuggestion 
 		s := r.primary
 		alt := r.alternate
 
-		if alt != nil && seen[alt.key()] {
-			continue
-		}
-
-		if alt != nil {
+		if alt != nil && !seen[alt.key()] {
 			s = pairAlternate(s, *alt, matched)
 			seen[alt.key()] = true
 		}
 
-		seen[s.key()] = true
+		seen[r.primary.key()] = true
 		results = append(results, s)
 		if len(results) >= limit {
 			break
