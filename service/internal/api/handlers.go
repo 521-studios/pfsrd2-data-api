@@ -945,11 +945,7 @@ func (h *handler) applyTemplateInline(w http.ResponseWriter, r *http.Request) {
 	if body.Template != nil {
 		tmpl = *body.Template
 	} else if id := pickID(r, body.TemplateEntryID, body.TemplateGameID); id != "" {
-		creatureEdition := creatureEditionFromJSON(body.Creature)
-		if id == body.TemplateEntryID {
-			creatureEdition = nil // an exact pick: no swap to the creature's edition (jkgv)
-		}
-		fetched, err := h.fetchTemplateFromS3(w, r, id, body.TemplateVer, creatureEdition)
+		fetched, err := h.fetchTemplateFromS3(w, r, id, body.TemplateVer, swapEdition(body.Creature, id, body.TemplateEntryID))
 		if err != nil {
 			return
 		}
@@ -1093,6 +1089,15 @@ func (h *handler) fetchTemplateFromS3(w http.ResponseWriter, r *http.Request, id
 		return tmpl, err
 	}
 	return tmpl, nil
+}
+
+// swapEdition returns the edition to swap template id to: the creature's, or none
+// when id is the entry_id the caller picked (jkgv).
+func swapEdition(creature map[string]any, id, entryID string) *string {
+	if id == entryID {
+		return nil
+	}
+	return creatureEditionFromJSON(creature)
 }
 
 // creatureEditionFromJSON reads the "edition" field from an inline creature JSON.
