@@ -56,6 +56,10 @@ func TestMissingRemovals(t *testing.T) {
 			`[{"selection_id":"c1/e0","option_index":0,"name":"Own","target":"$.traits"}]`},
 		{"the client's own effects", opt(rm(oa, "Howl", "")), `[{"id":"c1/e0","effects":[` + rm(oa, "Gust", "") + `]}]`, `[null]`, `null`},
 		{"an option that can't be applied", `{"note":"x"},"text",` + opt(rm(oa, "Gust", "")), `null`, `[null,null,["Gust"]]`, `null`},
+		{"no target, offered", opt(`{"operation":"remove_item","name":"Gust"}`), `null`, `[null]`, `null`},
+		{"a target of $, offered", opt(rm("$", "Gust", "")), `null`, `[null]`, `null`},
+		{"an empty path, offered", opt(rm("$.", "Gust", "")), `null`, `[null]`, `null`},
+		{"a target that isn't a string, offered", opt(`{"operation":"remove_item","name":"Gust","target":7}`), `null`, `[null]`, `null`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			// The template's own change adds Own and takes it away again, then looks for an Own that's gone.
@@ -76,6 +80,18 @@ func TestMissingRemovals(t *testing.T) {
 			sameJSON(t, "marks", marks, tc.marks)
 			sameJSON(t, "missing_removals", got.PatchDoc.MissingRemovals, tc.reports)
 		})
+	}
+}
+
+// Picking an option whose removal has no readable target fails in both engines.
+func TestUnreadableRemovalTargetFailsWhenPicked(t *testing.T) {
+	for _, target := range []string{``, `,"target":"$"`, `,"target":7`} {
+		_, err := applyBothWith(t, `{"stat_block":{"traits":[]}}`, fmt.Sprintf(`{"monster_template":{"changes":[{"effects":[
+			{"operation":"select","target":"$.traits","selection":{"options":[{"effects":[{"operation":"remove_item","name":"Gust"%s}]}]}}]}]}}`, target),
+			`[{"id":"c0/e0","option_indices":[0]}]`)
+		if err == nil {
+			t.Errorf("target %q: no error", target)
+		}
 	}
 }
 

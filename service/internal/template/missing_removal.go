@@ -37,8 +37,10 @@ func removalMissing(statBlock map[string]any, eff Effect) bool {
 	if !wildcard && !evaluateConditional(statBlock, eff.Conditional, -1) {
 		return false
 	}
-	// A target that can't be resolved has nothing to remove either.
-	resolved, _ := resolvePath(statBlock, eff.Target)
+	resolved, err := resolvePath(statBlock, eff.Target)
+	if err != nil {
+		return false // not a readable target: picking the option fails on it
+	}
 	lists := slices.DeleteFunc(slices.Clone(resolved), func(rv ResolvedValue) bool {
 		return wildcard && !evaluateConditional(statBlock, eff.Conditional, rv.ArrayIndex)
 	})
