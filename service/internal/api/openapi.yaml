@@ -23,7 +23,7 @@ paths:
       parameters:
         - name: q
           in: query
-          description: FTS5 prefix search query
+          description: "Full-text search; the last word matches as a prefix. Best match first: an entry with exactly this name, then matches in the name ahead of matches elsewhere."
           schema:
             type: string
         - name: type
