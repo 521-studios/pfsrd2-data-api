@@ -120,9 +120,6 @@ func ApplyWithSelectionsResolver(creature map[string]any, tmpl TemplateJSON, cho
 // offered only if its conditional holds on the creature as the changes left it
 // (4dqj: Air's sub-8th fly Speed at 9th). One not offered takes no default,
 // but stays in byID so a saved answer to it still applies. settled is changes after settleBaseTerms.
-//
-// ponytail: markMissing reads the unsettled options, so a removal conditional on base_has_no_dc is never marked
-// missing. No data has one.
 func offeredSelections(changes, settled []Change, statBlock map[string]any) (selections []any, byID map[string]selectRef) {
 	selections = []any{}
 	byID = map[string]selectRef{}
@@ -135,7 +132,7 @@ func offeredSelections(changes, settled []Change, statBlock map[string]any) (sel
 			live := settled[ci].Effects[ei]
 			byID[id] = selectRef{change: settled[ci], eff: live}
 			if evaluateConditional(statBlock, live.Conditional, -1) {
-				selections = append(selections, selectionDoc(statBlock, id, change, eff))
+				selections = append(selections, selectionDoc(statBlock, id, change, eff, live))
 			}
 		}
 	}
@@ -143,12 +140,12 @@ func offeredSelections(changes, settled []Change, statBlock map[string]any) (sel
 }
 
 // selectionDoc is one selection as the patch document lists it.
-func selectionDoc(statBlock map[string]any, id string, change Change, eff Effect) map[string]any {
+func selectionDoc(statBlock map[string]any, id string, change Change, eff, settled Effect) map[string]any {
 	sel := map[string]any{
 		"id":              id,
 		"change_category": change.ChangeCategory,
 		"target":          eff.Target,
-		"selection":       markMissing(statBlock, eff),
+		"selection":       markMissing(statBlock, eff, settled),
 	}
 	if eff.Conditional != "" {
 		sel["conditional"] = eff.Conditional
