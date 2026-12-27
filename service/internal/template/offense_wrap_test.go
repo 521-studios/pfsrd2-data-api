@@ -426,12 +426,12 @@ func TestValueFromAggregateWithDivision(t *testing.T) {
 			},
 		},
 	}
-	got, err := evaluateValueFrom(sb, "$.offense.speed.movement[*].value | max / 2", nil, nil)
+	got, err := evaluateValueFrom(sb, "$.offense.speed.movement[*].value | max / 2", nil)
 	if err != nil || got != float64(20) {
 		t.Errorf("got %v err %v want 20 (5-foot floor)", got, err)
 	}
 	min := floatPtr(30)
-	got, err = evaluateValueFrom(sb, "$.offense.speed.movement[*].value | max / 2", min, nil)
+	got, err = evaluateValueFrom(sb, "$.offense.speed.movement[*].value | max / 2", min)
 	if err != nil || got != float64(30) {
 		t.Errorf("minimum not applied: got %v err %v", got, err)
 	}
@@ -444,7 +444,7 @@ func TestValueFromSingleDivisionFloorsToFive(t *testing.T) {
 			map[string]any{"movement_type": "walk", "value": float64(35)},
 		}}},
 	}
-	got, err := evaluateValueFrom(sb, "$.offense.speed.movement[?(@.movement_type=='walk')].value / 2", nil, nil)
+	got, err := evaluateValueFrom(sb, "$.offense.speed.movement[?(@.movement_type=='walk')].value / 2", nil)
 	if err != nil || got != float64(15) {
 		t.Errorf("got %v err %v want 15", got, err)
 	}
@@ -458,11 +458,11 @@ func TestValueFromMinimumOnNonDivisionForms(t *testing.T) {
 		"creature_type": map[string]any{"level": float64(2)},
 	}
 	min := floatPtr(9)
-	got, err := evaluateValueFrom(sb, "$.statistics.skills[*].value | max", min, nil)
+	got, err := evaluateValueFrom(sb, "$.statistics.skills[*].value | max", min)
 	if err != nil || got != float64(9) {
 		t.Errorf("aggregate minimum: got %v err %v want 9", got, err)
 	}
-	got, err = evaluateValueFrom(sb, "$.creature_type.level", min, nil)
+	got, err = evaluateValueFrom(sb, "$.creature_type.level", min)
 	if err != nil || got != float64(9) {
 		t.Errorf("plain-path minimum: got %v err %v want 9", got, err)
 	}
@@ -470,13 +470,13 @@ func TestValueFromMinimumOnNonDivisionForms(t *testing.T) {
 
 func TestValueFromPlainPath(t *testing.T) {
 	sb := map[string]any{"creature_type": map[string]any{"level": float64(7), "size": "Large"}}
-	if got, err := evaluateValueFrom(sb, "$.creature_type.level", nil, nil); err != nil || got != float64(7) {
+	if got, err := evaluateValueFrom(sb, "$.creature_type.level", nil); err != nil || got != float64(7) {
 		t.Errorf("numeric: got %v err %v", got, err)
 	}
-	if got, err := evaluateValueFrom(sb, "$.creature_type.size", nil, nil); err != nil || got != "Large" {
+	if got, err := evaluateValueFrom(sb, "$.creature_type.size", nil); err != nil || got != "Large" {
 		t.Errorf("non-numeric passthrough: got %v err %v", got, err)
 	}
-	_, err := evaluateValueFrom(sb, "$.creature_type.missing", nil, nil)
+	_, err := evaluateValueFrom(sb, "$.creature_type.missing", nil)
 	if !errorsIs(err, ErrValueFromPath) {
 		t.Errorf("missing path should be sentinel, got %v", err)
 	}
@@ -503,20 +503,20 @@ func TestValueFromSentinelProducers(t *testing.T) {
 		{"$.creature_type.level / 2", ErrValueFromShape},                                               // single-path non-numeric
 	}
 	for i, c := range cases {
-		_, err := evaluateValueFrom(sb, c.expr, nil, nil)
+		_, err := evaluateValueFrom(sb, c.expr, nil)
 		if !errorsIs(err, c.want) {
 			t.Errorf("case %d (%s): got %v want sentinel %v", i, c.expr, err, c.want)
 		}
 	}
 	// missing creature level needs its own fixture: the shared one has a
 	// (non-numeric) level, which is the shape case, not the path case
-	_, err := evaluateValueFrom(map[string]any{}, "$.creature_type.level | high_for_level", nil, nil)
+	_, err := evaluateValueFrom(map[string]any{}, "$.creature_type.level | high_for_level", nil)
 	if !errorsIs(err, ErrValueFromPath) {
 		t.Errorf("missing level: got %v want path sentinel", err)
 	}
 	// an unknown aggregate operator is a malformed template: hard error,
 	// never a sentinel skip
-	_, err = evaluateValueFrom(sb, "$.statistics.skills[*].value | median", nil, nil)
+	_, err = evaluateValueFrom(sb, "$.statistics.skills[*].value | median", nil)
 	if err == nil || errorsIs(err, ErrValueFromPath) || errorsIs(err, ErrValueFromShape) {
 		t.Errorf("unknown operator: got %v want non-sentinel error", err)
 	}
@@ -578,7 +578,7 @@ func TestValueFromDivisionErrors(t *testing.T) {
 		"$.offense.speed.movement[*].value | max / zero",
 		"$.offense.speed.movement[?(@.movement_type=='walk')].value / 0",
 	} {
-		if _, err := evaluateValueFrom(sb, expr, nil, nil); err == nil {
+		if _, err := evaluateValueFrom(sb, expr, nil); err == nil {
 			t.Errorf("expected divisor error for %q", expr)
 		}
 	}

@@ -104,7 +104,7 @@ func TestSpellTableValueFrom(t *testing.T) {
 		{"extreme_spell_dc_for_level", 0, 19}, {"extreme_spell_attack_for_level", 24, 44}, {"high_spell_attack_for_level", 7, 17},
 	} {
 		sb := map[string]any{"creature_type": map[string]any{"level": tc.level}}
-		got, err := evaluateValueFrom(sb, "$.creature_type.level | "+tc.op, nil, nil)
+		got, err := evaluateValueFrom(sb, "$.creature_type.level | "+tc.op, nil)
 		if err != nil || got != tc.want {
 			t.Errorf("%s L%v: got %v (%v), want %v", tc.op, tc.level, got, err, tc.want)
 		}

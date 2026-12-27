@@ -597,7 +597,7 @@ func TestEvaluateValueFrom_Max(t *testing.T) {
 			},
 		},
 	}
-	val, err := evaluateValueFrom(sb, "$.statistics.skills[*].value | max", nil, nil)
+	val, err := evaluateValueFrom(sb, "$.statistics.skills[*].value | max", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -617,7 +617,7 @@ func TestEvaluateValueFrom_Division(t *testing.T) {
 		},
 	}
 	min15 := float64(15)
-	val, err := evaluateValueFrom(sb, "$.offense.speed.movement[?(@.movement_type=='walk')].value / 2", &min15, nil)
+	val, err := evaluateValueFrom(sb, "$.offense.speed.movement[?(@.movement_type=='walk')].value / 2", &min15)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -627,7 +627,7 @@ func TestEvaluateValueFrom_Division(t *testing.T) {
 
 	// Test with value above minimum
 	sb["offense"].(map[string]any)["speed"].(map[string]any)["movement"].([]any)[0].(map[string]any)["value"] = float64(50)
-	val, err = evaluateValueFrom(sb, "$.offense.speed.movement[?(@.movement_type=='walk')].value / 2", &min15, nil)
+	val, err = evaluateValueFrom(sb, "$.offense.speed.movement[?(@.movement_type=='walk')].value / 2", &min15)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -641,7 +641,7 @@ func TestEvaluateValueFrom_HighForLevel(t *testing.T) {
 		"creature_type": map[string]any{"level": float64(5)},
 		"statistics":    map[string]any{"skills": []any{}},
 	}
-	val, err := evaluateValueFrom(sb, "$.statistics.skills | high_for_level", nil, nil)
+	val, err := evaluateValueFrom(sb, "$.statistics.skills | high_for_level", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -657,7 +657,7 @@ func TestEvaluateValueFrom_HighForLevel(t *testing.T) {
 func TestEvaluateValueFrom_ExtremeForLevel(t *testing.T) {
 	for level, want := range map[float64]float64{4: 15, 7: 20, 12: 28, -2: 8, 25: 48} {
 		sb := map[string]any{"creature_type": map[string]any{"level": level}}
-		val, err := evaluateValueFrom(sb, "$.statistics.skills | extreme_for_level", nil, nil)
+		val, err := evaluateValueFrom(sb, "$.statistics.skills | extreme_for_level", nil)
 		if err != nil {
 			t.Fatal(err)
 		}

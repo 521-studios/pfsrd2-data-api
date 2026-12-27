@@ -48,8 +48,9 @@ func ApplyWithSelectionsResolver(creature map[string]any, tmpl TemplateJSON, cho
 	var patches []PatchGroup
 
 	changes, pool := effectiveChanges(tmpl.Rules())
+	settled := settleBaseTerms(changes, statBlock)
 
-	for _, change := range changes {
+	for _, change := range settled {
 		// Snapshot before this change category
 		beforeBytes, err := json.Marshal(working)
 		if err != nil {
@@ -88,7 +89,7 @@ func ApplyWithSelectionsResolver(creature map[string]any, tmpl TemplateJSON, cho
 		}
 	}
 
-	selections, byID := offeredSelections(tmpl.Rules().Changes, statBlock)
+	selections, byID := offeredSelections(changes, settled, statBlock)
 
 	// NOTE: ids derive from change/effect indices — stable for a given
 	// template document. Clients storing selections long-term (deep links)
@@ -118,8 +119,11 @@ func ApplyWithSelectionsResolver(creature map[string]any, tmpl TemplateJSON, cho
 // client, keyed by a stable id the selections payload answers with. One is
 // offered only if its conditional holds on the creature as the changes left it
 // (4dqj: Air's sub-8th fly Speed at 9th). One not offered takes no default,
-// but stays in byID so a saved answer to it still applies.
-func offeredSelections(changes []Change, statBlock map[string]any) (selections []any, byID map[string]selectRef) {
+// but stays in byID so a saved answer to it still applies. settled is changes after settleBaseTerms.
+//
+// ponytail: markMissing reads the unsettled options, so a removal conditional on base_has_no_dc is never marked
+// missing. No data has one.
+func offeredSelections(changes, settled []Change, statBlock map[string]any) (selections []any, byID map[string]selectRef) {
 	selections = []any{}
 	byID = map[string]selectRef{}
 	for ci, change := range changes {
@@ -128,8 +132,9 @@ func offeredSelections(changes []Change, statBlock map[string]any) (selections [
 				continue
 			}
 			id := fmt.Sprintf("c%d/e%d", ci, ei)
-			byID[id] = selectRef{change: change, eff: eff}
-			if evaluateConditional(statBlock, eff.Conditional, -1) {
+			live := settled[ci].Effects[ei]
+			byID[id] = selectRef{change: settled[ci], eff: live}
+			if evaluateConditional(statBlock, live.Conditional, -1) {
 				selections = append(selections, selectionDoc(statBlock, id, change, eff))
 			}
 		}
@@ -378,7 +383,7 @@ func applyChange(statBlock map[string]any, change Change, pool []any, sections [
 // isAccumulatingOp returns true for operations where multiple effects on the
 // same target should all apply (not first-match-wins).
 func isAccumulatingOp(op string) bool {
-	return op == "add_item" || op == "remove_item" || op == "add_modifier"
+	return op == "add_item" || op == "remove_item" || op == "add_modifier" || op == "fill"
 }
 
 // applyEffectGroup applies a group of effects sharing the same target.
@@ -526,9 +531,9 @@ func setMovementName(item map[string]any, computed any) {
 // means the effect has nothing to apply on this creature.
 func withComputedValue(statBlock map[string]any, eff Effect) (Effect, bool, error) {
 	if eff.ValueFrom == "" {
-		return eff, false, noLevelOffset(eff.LevelOffset)
+		return eff, false, nil
 	}
-	computed, err := evaluateValueFrom(statBlock, eff.ValueFrom, eff.Minimum, eff.LevelOffset)
+	computed, err := evaluateValueFrom(statBlock, eff.ValueFrom, eff.Minimum)
 	if errors.Is(err, ErrValueFromPath) {
 		// The creature lacks the source field entirely. A published
 		// "minimum N feet" clause floors the result, so the grant still

@@ -31,23 +31,19 @@ var ErrValueFromShape = errors.New("value_from values have wrong shape")
 //	$.path | high_for_level        — lookup from a table by the creature's level
 //	$.path | dc_for_level + 2      — any of the piped forms, plus or minus N
 //
-// levelOffset shifts the level a *_for_level operator looks up. The minimum
-// applies to every numeric result, last. Divisions floor to the nearest
-// 5 feet — the PF2 halved-Speed convention, and both division consumers are
-// speeds.
-func evaluateValueFrom(statBlock map[string]any, expr string, minimum, levelOffset *float64) (any, error) {
+// The minimum applies to every numeric result, last. Divisions floor to the
+// nearest 5 feet — the PF2 halved-Speed convention, and both division
+// consumers are speeds.
+func evaluateValueFrom(statBlock map[string]any, expr string, minimum *float64) (any, error) {
 	expr = strings.TrimSpace(expr)
 
 	// Split on pipe or division operator
 	if idx := strings.LastIndex(expr, " | "); idx >= 0 {
-		num, err := evaluatePiped(statBlock, strings.TrimSpace(expr[:idx]), strings.TrimSpace(expr[idx+3:]), levelOffset)
+		num, err := evaluatePiped(statBlock, strings.TrimSpace(expr[:idx]), strings.TrimSpace(expr[idx+3:]))
 		if err != nil {
 			return nil, err
 		}
 		return applyMinimum(num, minimum), nil
-	}
-	if err := noLevelOffset(levelOffset); err != nil {
-		return nil, err
 	}
 
 	if idx := strings.LastIndex(expr, " / "); idx >= 0 {
@@ -69,16 +65,6 @@ func evaluateValueFrom(statBlock map[string]any, expr string, minimum, levelOffs
 	return val, nil
 }
 
-var errLevelOffset = errors.New("level_offset needs a value_from with a *_for_level operator")
-
-// noLevelOffset is the error for a level_offset where no level is looked up.
-func noLevelOffset(levelOffset *float64) error {
-	if levelOffset != nil {
-		return errLevelOffset
-	}
-	return nil
-}
-
 // evaluateDivided divides the one value at path.
 func evaluateDivided(statBlock map[string]any, path, by string) (float64, error) {
 	divisor, ok := toFloat64(parseRHS(by))
@@ -90,7 +76,7 @@ func evaluateDivided(statBlock map[string]any, path, by string) (float64, error)
 }
 
 // evaluatePiped evaluates what follows the pipe: "op", "op / N", "op + N" or "op - N".
-func evaluatePiped(statBlock map[string]any, path, op string, levelOffset *float64) (float64, error) {
+func evaluatePiped(statBlock map[string]any, path, op string) (float64, error) {
 	op, plus, err := splitPlus(op)
 	if err != nil {
 		return 0, err
@@ -98,14 +84,14 @@ func evaluatePiped(statBlock map[string]any, path, op string, levelOffset *float
 	// "max / 2" — aggregate then divide (sandbound: half the fastest speed)
 	name, by, divides := strings.Cut(op, " / ")
 	if !divides {
-		num, err := evaluateAggregateOp(statBlock, path, op, levelOffset)
+		num, err := evaluateAggregateOp(statBlock, path, op)
 		return num + plus, err
 	}
 	divisor, ok := toFloat64(parseRHS(by))
 	if !ok || divisor == 0 {
 		return 0, fmt.Errorf("invalid divisor in value_from: %s", op)
 	}
-	num, err := evaluateAggregateOp(statBlock, path, strings.TrimSpace(name), levelOffset)
+	num, err := evaluateAggregateOp(statBlock, path, strings.TrimSpace(name))
 	return divideToFive(num, divisor), err
 }
 
@@ -169,12 +155,9 @@ var levelTables = map[string]levelTable{
 	"dc_for_level": {levelDC, 0, 25, 0},
 }
 
-func evaluateAggregateOp(statBlock map[string]any, path, op string, levelOffset *float64) (float64, error) {
+func evaluateAggregateOp(statBlock map[string]any, path, op string) (float64, error) {
 	if table, ok := levelTables[op]; ok {
-		return table.lookUp(statBlock, op, levelOffset)
-	}
-	if err := noLevelOffset(levelOffset); err != nil {
-		return 0, err
+		return table.lookUp(statBlock, op)
 	}
 	switch op {
 	case "max":
@@ -274,16 +257,9 @@ var moderateSpellDC = map[int]float64{
 
 const spellAttackBelowDC = 8
 
-// lookUp finds the creature's level, as it is when the effect runs, plus levelOffset. The value_from path is
-// unused: these operators always derive from level.
-func (t levelTable) lookUp(statBlock map[string]any, op string, levelOffset *float64) (float64, error) {
-	offset := 0
-	if levelOffset != nil {
-		offset = int(*levelOffset)
-		if float64(offset) != *levelOffset {
-			return 0, fmt.Errorf("level_offset must be a whole number, got %v", *levelOffset)
-		}
-	}
+// lookUp finds the creature's level, as it is when the effect runs. The value_from path is unused:
+// these operators always derive from level.
+func (t levelTable) lookUp(statBlock map[string]any, op string) (float64, error) {
 	level, ok := resolveScalar(statBlock, "$.creature_type.level")
 	if !ok {
 		return 0, fmt.Errorf("%w: no creature level for %s", ErrValueFromPath, op)
@@ -292,5 +268,5 @@ func (t levelTable) lookUp(statBlock map[string]any, op string, levelOffset *flo
 	if !ok {
 		return 0, fmt.Errorf("%w: creature level is not numeric (%T: %v)", ErrValueFromShape, level, level)
 	}
-	return t.byLevel[max(t.low, min(t.high, int(lvl)+offset))] + t.plus, nil
+	return t.byLevel[max(t.low, min(t.high, int(lvl)))] + t.plus, nil
 }

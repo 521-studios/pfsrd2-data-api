@@ -72,7 +72,6 @@ type Effect struct {
 	Names        []string       `json:"names,omitempty"`
 	Source       string         `json:"source,omitempty"`
 	ValueFrom    string         `json:"value_from,omitempty"`
-	LevelOffset  *float64       `json:"level_offset,omitempty"`
 	Minimum      *float64       `json:"minimum,omitempty"`
 	Maximum      *float64       `json:"maximum,omitempty"`
 	Selection    map[string]any `json:"selection,omitempty"`
