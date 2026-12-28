@@ -592,7 +592,7 @@ func (h *handler) dispatchApply(w http.ResponseWriter, r *http.Request, itemDoc 
 			return
 		}
 		h.applyMutation(w, itemDoc, "material", effectEntry.Name, func() error {
-			return itemapply.ApplyMaterial(itemDoc, effectEntry.Attrs, facts, pick)
+			return itemapply.ApplyMaterial(itemDoc, entryRef(effectEntry), effectEntry.Attrs, facts, pick)
 		})
 	case itemapply.KindSpell:
 		h.applySpell(w, r, itemDoc, itemEntry, effectEntry)
@@ -618,6 +618,10 @@ func (h *handler) applySpell(w http.ResponseWriter, r *http.Request, itemDoc map
 		return itemapply.ApplySpell(itemDoc, holder.Attrs, spell.Name,
 			int64Deref(spell.AonID), rank, castRank, isCantrip)
 	})
+}
+
+func entryRef(e *db.Entry) itemapply.Ref {
+	return itemapply.Ref{Name: e.Name, AonID: e.AonID, GameID: e.GameID, EntryID: e.EntryID}
 }
 
 func (h *handler) applyRune(w http.ResponseWriter, r *http.Request, itemDoc map[string]any, rune *db.Entry, facts eligibility.ItemFacts) {
@@ -659,7 +663,7 @@ func (h *handler) applyRune(w http.ResponseWriter, r *http.Request, itemDoc map[
 	// Diffed against the item as it was, so the patch applies to it: the first
 	// rune adds the whole stat_block.runes list, later ones append.
 	before, _ := json.Marshal(item)
-	if err := itemapply.AppendRune(item, runeDoc, grade, choices); err != nil {
+	if err := itemapply.AppendRune(item, runeDoc, grade, entryRef(rune), choices); err != nil {
 		internalError(w, r, "handler", err)
 		return
 	}

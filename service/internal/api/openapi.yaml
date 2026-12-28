@@ -1972,10 +1972,16 @@ components:
                   The full modified item document. Every applied rune, property
                   runes included (their mechanics are prose, so they change no
                   other field), is appended to `stat_block.runes` as
-                  `{name, level, price, form, slot}`, plus `choices` when the
-                  request gave them, and raises the item's
+                  `{name, level, price, form, slot, aonid, game-obj, game-id,
+                  entry-id}` (the ids are the rune's own), plus `choices` when
+                  the request gave them, and raises the item's
                   `stat_block.level` to the rune's when higher and adds the rune's
-                  price to `stat_block.price` (restated in gp).
+                  price to `stat_block.price` (restated in gp). An applied
+                  material is recorded in `stat_block.material`, replacing any
+                  earlier one: `{name, grade, aonid, game-obj, game-id,
+                  entry-id}`. `name` is the material alone ("Silver"), `grade` is
+                  there only when one was picked, and the ids are those of the
+                  entry applied (e.g. Silver Weapon).
                 type: object
               applied:
                 description: Label of the applied effect (variant name for runes)

@@ -244,6 +244,9 @@ func TestApplyMaterialAndSpell(t *testing.T) {
 	if mres.Applied != "Dawnsilver Weapon" {
 		t.Fatalf("applied = %q", mres.Applied)
 	}
+	if m := mres.Item["stat_block"].(map[string]any)["material"]; !reflect.DeepEqual(m, map[string]any{"name": "Dawnsilver", "game-id": "mat"}) {
+		t.Errorf("material = %v", m) // he5ov
+	}
 
 	// Spell apply on a wand → 200; over-rank → 409.
 	insertEntry(t, "wand", "equipment", "Magic Wand", "json/equipment/1.3/b/wand.json", "remastered",
@@ -354,7 +357,7 @@ func TestApplyEffectRune_AlsoRecorded(t *testing.T) {
 		t.Fatalf("code %d: %s", w.Code, w.Body)
 	}
 	body := w.Body.String()
-	if !strings.Contains(body, `"runes":[{"level":2,"name":"Weapon Potency (+1)"}]`) {
+	if !strings.Contains(body, `"runes":[{"game-id":"pot","level":2,"name":"Weapon Potency (+1)"}]`) {
 		t.Fatalf("potency not recorded in stat_block.runes: %s", body)
 	}
 }

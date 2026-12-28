@@ -28,7 +28,8 @@ func isRarity(name string) bool {
 // With a grade picked, the item also takes the grade's level (if higher) and price:
 // added to its own by default (low-grade cold iron longsword: 1 + 40 + 4/Bulk = 45 gp),
 // or in place of it when pick.Replace (7r9w).
-func ApplyMaterial(itemDoc map[string]any, materialAttrs json.RawMessage, facts eligibility.ItemFacts, pick MaterialPick) error {
+// The material is recorded in stat_block.material, replacing one already there.
+func ApplyMaterial(itemDoc map[string]any, ref Ref, materialAttrs json.RawMessage, facts eligibility.ItemFacts, pick MaterialPick) error {
 	ok, err := eligibility.MaterialEligible(materialAttrs, facts)
 	if err != nil {
 		return fmt.Errorf("material attrs: %w", err) // corrupt data, not a client refusal
@@ -37,6 +38,7 @@ func ApplyMaterial(itemDoc map[string]any, materialAttrs json.RawMessage, facts 
 		return fmt.Errorf("%w: this material cannot be made into this item", ErrIneligible)
 	}
 	var m struct {
+		Host         string                           `json:"material_use_host"`
 		GrantsTraits []string                         `json:"material_grants_traits"`
 		GradePrices  []eligibility.MaterialGradePrice `json:"material_use_grades"`
 	}
@@ -92,7 +94,19 @@ func ApplyMaterial(itemDoc map[string]any, materialAttrs json.RawMessage, facts 
 		kept = append(kept, map[string]any{"name": capitalize(winner)})
 	}
 	sb["traits"] = kept
+	sb["material"] = materialRecord(ref, m.Host, pick.Grade)
 	return applyGrade(sb, m.GradePrices, pick)
+}
+
+// materialRecord is {name, grade} and the ids of the material's use page. The page is
+// named for its host ("Silver Weapon"); the material is just "Silver".
+func materialRecord(ref Ref, host, grade string) map[string]any {
+	rec := map[string]any{"name": strings.TrimSuffix(ref.Name, " "+capitalize(host))}
+	if grade != "" {
+		rec["grade"] = strings.ToLower(grade)
+	}
+	ref.addIDs(rec)
+	return rec
 }
 
 // MaterialPick is the grade (low/standard/high), shield form and price mode chosen

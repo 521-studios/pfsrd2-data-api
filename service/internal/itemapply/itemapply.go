@@ -130,6 +130,26 @@ func variantAtLevel(variants []any, level int) map[string]any {
 	return nil
 }
 
+// Ref is the index entry of the rune or material being applied.
+type Ref struct {
+	Name            string
+	AonID           *int64
+	GameID, EntryID string // EntryID is "" on an index without entry ids
+}
+
+// addIDs writes the entry's ids on rec under the names a document's own ids have, so
+// a reader of the finished item can link what was applied. An id it lacks is left out.
+func (r Ref) addIDs(rec map[string]any) {
+	rec["game-id"] = r.GameID
+	if r.EntryID != "" {
+		rec["entry-id"] = r.EntryID
+	}
+	if r.AonID != nil {
+		rec["aonid"] = *r.AonID
+		rec["game-obj"] = "Equipment" // every rune and material is equipment (KindOf)
+	}
+}
+
 // ErrBadItem marks an item document a rune can't be recorded on (no stat_block,
 // or a stat_block.runes that isn't a list): a client error (400), checked before
 // anything is applied.
@@ -205,10 +225,10 @@ func choiceAnswer(v any) bool {
 }
 
 // AppendRune records an applied rune on the item, in stat_block.runes (created if
-// absent): {name, level, price, form, slot}, plus choices when there are any. Every rune
-// is recorded, so the card can list what was etched even when the rune changes no numbers
+// absent): {name, level, price, form, slot} and ref's ids, plus choices when there are
+// any. Every rune is recorded, so the card can list what was etched even when the rune changes no numbers
 // (property runes).
-func AppendRune(itemDoc, runeDoc map[string]any, grade int, choices map[string]any) error {
+func AppendRune(itemDoc, runeDoc map[string]any, grade int, ref Ref, choices map[string]any) error {
 	sb, ok := itemDoc["stat_block"].(map[string]any)
 	if !ok {
 		return fmt.Errorf("item has no stat_block")
@@ -222,6 +242,7 @@ func AppendRune(itemDoc, runeDoc map[string]any, grade int, choices map[string]a
 		return err
 	}
 	rec := runeRecord(runeDoc, rsb, v)
+	ref.addIDs(rec)
 	if len(choices) > 0 {
 		rec["choices"] = choices
 	}
