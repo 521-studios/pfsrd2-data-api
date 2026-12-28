@@ -632,6 +632,11 @@ func (h *handler) applyRune(w http.ResponseWriter, r *http.Request, itemDoc map[
 		jsonError(w, err.Error(), http.StatusBadRequest)
 		return
 	}
+	choices, err := itemapply.ParseChoices(r.URL.Query().Get("choices"))
+	if err != nil {
+		jsonError(w, err.Error(), http.StatusBadRequest)
+		return
+	}
 	runeDoc, err := h.fetchDoc(r, rune.S3Key)
 	if err != nil {
 		jsonError(w, err.Error(), http.StatusBadGateway)
@@ -654,7 +659,7 @@ func (h *handler) applyRune(w http.ResponseWriter, r *http.Request, itemDoc map[
 	// Diffed against the item as it was, so the patch applies to it: the first
 	// rune adds the whole stat_block.runes list, later ones append.
 	before, _ := json.Marshal(item)
-	if err := itemapply.AppendRune(item, runeDoc, grade); err != nil {
+	if err := itemapply.AppendRune(item, runeDoc, grade, choices); err != nil {
 		internalError(w, r, "handler", err)
 		return
 	}

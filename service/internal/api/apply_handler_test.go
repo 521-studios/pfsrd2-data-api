@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -422,5 +424,61 @@ func TestApplyToItemPost_SupersededItemBonusIsPatched(t *testing.T) {
 		res.Patches[0].Operations[0].Op != "remove" ||
 		res.Patches[0].Operations[0].Path != "/stat_block/offense/weapon_modes/0/modifiers/0" {
 		t.Fatalf("first patch must remove the superseded bonus: %s", w.Body)
+	}
+}
+
+// 3lz7g: what was chosen when the rune was made is copied onto its record, so two
+// copies of one rune with different answers stay distinct.
+func TestApplyRune_RecordsChoices(t *testing.T) {
+	setupTestDB(t)
+	r := newTestRouterWithS3(applyMock())
+	insertEntry(t, "rap", "weapons", "Rapier", "json/weapons/1.3/b/rapier.json", "remastered",
+		`{"weapon_types":["Melee"],"damage_types":["piercing"],"weapon_category":"Martial"}`)
+	insertEntry(t, "fla", "equipment", "Flaming", "json/equipment/1.3/b/flaming.json", "remastered",
+		`{"rune_form":"property","rune_slot":"property","rune_host":"weapon"}`)
+	do := func(method, choices, body string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest(method, "/api/pfsrd2/entries/rap/apply/fla?grade=8&choices="+url.QueryEscape(choices), strings.NewReader(body)))
+		return w
+	}
+	item := func(w *httptest.ResponseRecorder) (string, []any) {
+		t.Helper()
+		if w.Code != http.StatusOK {
+			t.Fatalf("code %d: %s", w.Code, w.Body)
+		}
+		var got struct {
+			Item json.RawMessage `json:"item"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+			t.Fatal(err)
+		}
+		var doc struct {
+			StatBlock struct {
+				Runes []any `json:"runes"`
+			} `json:"stat_block"`
+		}
+		if err := json.Unmarshal(got.Item, &doc); err != nil {
+			t.Fatal(err)
+		}
+		return string(got.Item), doc.StatBlock.Runes
+	}
+	first, _ := item(do("GET", `{"damage_type":"fire"}`, ""))
+	second, _ := item(do("POST", `{"creature_trait":["fungus","plant"]}`, first))
+	_, runes := item(do("POST", "", second))
+	if len(runes) != 3 {
+		t.Fatalf("runes = %v", runes)
+	}
+	for i, want := range []any{
+		map[string]any{"damage_type": "fire"},
+		map[string]any{"creature_trait": []any{"fungus", "plant"}},
+		nil,
+	} {
+		got, has := runes[i].(map[string]any)["choices"]
+		if has != (want != nil) || !reflect.DeepEqual(got, want) {
+			t.Errorf("runes[%d].choices = %v, want %v", i, got, want)
+		}
+	}
+	if w := do("GET", `{"damage_type":5}`, ""); w.Code != http.StatusBadRequest {
+		t.Errorf("malformed choices: code %d, want 400", w.Code)
 	}
 }
