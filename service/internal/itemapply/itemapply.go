@@ -150,10 +150,65 @@ func CheckRunesTarget(itemDoc map[string]any) error {
 	return nil
 }
 
+// Limits on a rune's choices: a few short words, well above what any rune prints.
+const (
+	maxChoices      = 8
+	maxChoiceValues = 20
+	maxChoiceLen    = 100 // bytes, for a key or a value
+)
+
+// ParseChoices reads what was chosen when a rune was made, a JSON object from what's
+// chosen to the answer or list of answers: {"damage_type":"fire"}. It checks shape and
+// size only, never whether the book allows the answer (521-architect content-ref.md).
+// An empty raw or an empty object is no choices (nil).
+func ParseChoices(raw string) (map[string]any, error) {
+	if raw == "" {
+		return nil, nil
+	}
+	var choices map[string]any
+	if err := json.Unmarshal([]byte(raw), &choices); err != nil {
+		return nil, fmt.Errorf("choices must be a JSON object: %w", err)
+	}
+	if len(choices) == 0 {
+		return nil, nil
+	}
+	if len(choices) > maxChoices {
+		return nil, fmt.Errorf("choices takes at most %d keys", maxChoices)
+	}
+	for k, v := range choices {
+		if !choiceWord(k) || !choiceAnswer(v) {
+			return nil, fmt.Errorf("choices: each key and answer must be 1 to %d bytes of text, and a list must have 1 to %d answers",
+				maxChoiceLen, maxChoiceValues)
+		}
+	}
+	return choices, nil
+}
+
+func choiceWord(s string) bool {
+	return strings.TrimSpace(s) != "" && len(s) <= maxChoiceLen
+}
+
+func choiceAnswer(v any) bool {
+	list, ok := v.([]any)
+	if !ok {
+		list = []any{v}
+	}
+	if len(list) == 0 || len(list) > maxChoiceValues {
+		return false
+	}
+	for _, el := range list {
+		if s, ok := el.(string); !ok || !choiceWord(s) {
+			return false
+		}
+	}
+	return true
+}
+
 // AppendRune records an applied rune on the item, in stat_block.runes (created if
-// absent): {name, level, price, form, slot}. Every rune is recorded, so the card can list
-// what was etched even when the rune changes no numbers (property runes).
-func AppendRune(itemDoc, runeDoc map[string]any, grade int) error {
+// absent): {name, level, price, form, slot}, plus choices when there are any. Every rune
+// is recorded, so the card can list what was etched even when the rune changes no numbers
+// (property runes).
+func AppendRune(itemDoc, runeDoc map[string]any, grade int, choices map[string]any) error {
 	sb, ok := itemDoc["stat_block"].(map[string]any)
 	if !ok {
 		return fmt.Errorf("item has no stat_block")
@@ -167,6 +222,9 @@ func AppendRune(itemDoc, runeDoc map[string]any, grade int) error {
 		return err
 	}
 	rec := runeRecord(runeDoc, rsb, v)
+	if len(choices) > 0 {
+		rec["choices"] = choices
+	}
 	runes, _ := sb["runes"].([]any)
 	newCp, priced := priceCp(rec["price"])
 	// A fundamental rune fills its slot once: +1 → +2 potency replaces the +1

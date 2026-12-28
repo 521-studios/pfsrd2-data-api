@@ -3,6 +3,9 @@ package itemapply
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
+	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/521studios/pfsrd2-data-api/internal/eligibility"
@@ -252,10 +255,10 @@ func TestAppendRune_RecordsGradeLevelPriceForm(t *testing.T) {
 			map[string]any{"level": float64(15), "name": "Flaming (Greater)", "price": map[string]any{"text": "6,500 gp", "value": float64(6500)}},
 		}}}
 	item := map[string]any{"stat_block": map[string]any{}}
-	if err := AppendRune(item, flaming, 15); err != nil {
+	if err := AppendRune(item, flaming, 15, nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := AppendRune(item, flaming, 0); err != nil { // unspecified → lowest grade
+	if err := AppendRune(item, flaming, 0, nil); err != nil { // unspecified → lowest grade
 		t.Fatal(err)
 	}
 	runes := item["stat_block"].(map[string]any)["runes"].([]any)
@@ -275,17 +278,17 @@ func TestAppendRune_RecordsGradeLevelPriceForm(t *testing.T) {
 	// Ungraded rune: name falls back to the doc, level/price from its stat_block.
 	plain := map[string]any{"name": "Ghost Touch", "stat_block": map[string]any{"level": float64(4)}}
 	item2 := map[string]any{"stat_block": map[string]any{}}
-	if err := AppendRune(item2, plain, 0); err != nil {
+	if err := AppendRune(item2, plain, 0, nil); err != nil {
 		t.Fatal(err)
 	}
 	g := item2["stat_block"].(map[string]any)["runes"].([]any)[0].(map[string]any)
 	if g["name"] != "Ghost Touch" || g["level"] != float64(4) {
 		t.Errorf("ungraded record = %v", g)
 	}
-	if err := AppendRune(map[string]any{}, flaming, 8); err == nil {
+	if err := AppendRune(map[string]any{}, flaming, 8, nil); err == nil {
 		t.Error("an item with no stat_block must error")
 	}
-	if err := AppendRune(item, flaming, 9); err == nil {
+	if err := AppendRune(item, flaming, 9, nil); err == nil {
 		t.Error("a grade that matches no variant must error")
 	}
 }
@@ -301,7 +304,7 @@ func TestAppendRune_RaisesLevelAndAddsPrice(t *testing.T) {
 		"price": map[string]any{"type": "stat_block_section", "subtype": "price", "currency": "gp", "value": float64(1), "text": "1 gp"},
 	}}
 	for _, r := range []map[string]any{potency, flaming} {
-		if err := AppendRune(item, r, 0); err != nil {
+		if err := AppendRune(item, r, 0, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -314,7 +317,7 @@ func TestAppendRune_RaisesLevelAndAddsPrice(t *testing.T) {
 		t.Errorf("price = %v, want 1 + 35 + 500 = 536 gp", p)
 	}
 	// A lower-level rune never lowers the level.
-	if err := AppendRune(item, potency, 0); err != nil {
+	if err := AppendRune(item, potency, 0, nil); err != nil {
 		t.Fatal(err)
 	}
 	if sb["level"] != float64(8) {
@@ -368,7 +371,7 @@ func TestAppendRune_UpgradeChargesDifference(t *testing.T) {
 		doc   map[string]any
 		grade int
 	}{{potency, 2}, {flaming, 0}, {potency, 10}} {
-		if err := AppendRune(item, step.doc, step.grade); err != nil {
+		if err := AppendRune(item, step.doc, step.grade, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -474,5 +477,51 @@ func TestApplySpell_CastRank(t *testing.T) {
 				t.Errorf("err = %v, spell = %v; want rank %d", err, spell, tc.want)
 			}
 		})
+	}
+}
+
+func TestParseChoices(t *testing.T) {
+	long := strings.Repeat("x", maxChoiceLen+1)
+	list := func(n int) string { return `{"k":["a"` + strings.Repeat(`,"a"`, n-1) + `]}` }
+	keys := func(n int) string {
+		var b strings.Builder
+		for i := range n {
+			fmt.Fprintf(&b, `,"k%d":"a"`, i)
+		}
+		return "{" + b.String()[1:] + "}"
+	}
+	for _, raw := range []string{
+		`{"damage_type":"fire"}`,
+		`{"creature_trait":["fungus","plant"]}`,
+		`{"damage_type":"not in the book"}`,
+		`{"k":"` + long[1:] + `"}`, `{"` + long[1:] + `":"a"}`, list(maxChoiceValues), keys(maxChoices),
+	} {
+		got, err := ParseChoices(raw)
+		if err != nil {
+			t.Errorf("%s: %v", raw, err)
+			continue
+		}
+		var want map[string]any
+		if err := json.Unmarshal([]byte(raw), &want); err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("%s = %v", raw, got)
+		}
+	}
+	for _, raw := range []string{"", "{}", "null"} {
+		if got, err := ParseChoices(raw); got != nil || err != nil {
+			t.Errorf("%q = %v, %v; want no choices", raw, got, err)
+		}
+	}
+	for _, raw := range []string{
+		`fire`, `"fire"`, `["fire"]`, `{"k":"a"} x`,
+		`{"k":1}`, `{"k":null}`, `{"k":{"a":"b"}}`, `{"k":["a",1]}`, `{"k":[["a"]]}`,
+		`{"k":""}`, `{"k":" "}`, `{"":"a"}`, `{"k":[]}`, `{"k":[""]}`,
+		`{"k":"` + long + `"}`, `{"` + long + `":"a"}`, list(maxChoiceValues + 1), keys(maxChoices + 1),
+	} {
+		if got, err := ParseChoices(raw); err == nil {
+			t.Errorf("%s = %v, want an error", raw, got)
+		}
 	}
 }
