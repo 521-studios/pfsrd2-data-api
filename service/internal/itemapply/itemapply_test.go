@@ -371,7 +371,7 @@ func TestAppendRune_UpgradeChargesDifference(t *testing.T) {
 		doc   map[string]any
 		grade int
 	}{{potency, 2}, {flaming, 0}, {potency, 10}} {
-		if err := AppendRune(item, step.doc, step.grade, Ref{}, nil); err != nil {
+		if err := AppendRune(item, step.doc, step.grade, Ref{GameID: fmt.Sprintf("g%d", step.grade)}, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -379,6 +379,9 @@ func TestAppendRune_UpgradeChargesDifference(t *testing.T) {
 	runes := sb["runes"].([]any)
 	if len(runes) != 2 || runes[0].(map[string]any)["name"] != "Weapon Potency (+2)" {
 		t.Errorf("runes = %v, want +2 in the +1's place, then Flaming", runes)
+	}
+	if id := runes[0].(map[string]any)["game-id"]; id != "g10" {
+		t.Errorf("upgraded rune's game-id = %v, want the new rune's", id)
 	}
 	if p := sb["price"].(map[string]any); p["value"] != float64(1436) {
 		t.Errorf("price = %v, want 1 + 935 + 500 = 1,436 gp", p["value"])

@@ -1981,7 +1981,8 @@ components:
                   earlier one: `{name, grade, aonid, game-obj, game-id,
                   entry-id}`. `name` is the material alone ("Silver"), `grade` is
                   there only when one was picked, and the ids are those of the
-                  entry applied (e.g. Silver Weapon).
+                  entry applied (e.g. Silver Weapon). An id the entry lacks is
+                  left out.
                 type: object
               applied:
                 description: Label of the applied effect (variant name for runes)
