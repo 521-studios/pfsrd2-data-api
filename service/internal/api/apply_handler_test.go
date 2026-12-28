@@ -244,6 +244,9 @@ func TestApplyMaterialAndSpell(t *testing.T) {
 	if mres.Applied != "Dawnsilver Weapon" {
 		t.Fatalf("applied = %q", mres.Applied)
 	}
+	if m := mres.Item["stat_block"].(map[string]any)["material"]; !reflect.DeepEqual(m, map[string]any{"name": "Dawnsilver", "game-id": "mat"}) {
+		t.Errorf("material = %v", m) // he5ov
+	}
 
 	// Spell apply on a wand → 200; over-rank → 409.
 	insertEntry(t, "wand", "equipment", "Magic Wand", "json/equipment/1.3/b/wand.json", "remastered",
@@ -354,7 +357,7 @@ func TestApplyEffectRune_AlsoRecorded(t *testing.T) {
 		t.Fatalf("code %d: %s", w.Code, w.Body)
 	}
 	body := w.Body.String()
-	if !strings.Contains(body, `"runes":[{"level":2,"name":"Weapon Potency (+1)"}]`) {
+	if !strings.Contains(body, `"runes":[{"game-id":"pot","level":2,"name":"Weapon Potency (+1)"}]`) {
 		t.Fatalf("potency not recorded in stat_block.runes: %s", body)
 	}
 }
@@ -480,5 +483,46 @@ func TestApplyRune_RecordsChoices(t *testing.T) {
 	}
 	if w := do("GET", `{"damage_type":5}`, ""); w.Code != http.StatusBadRequest {
 		t.Errorf("malformed choices: code %d, want 400", w.Code)
+	}
+}
+
+// he5ov: the ids recorded on the item are the applied entry's, not the item's.
+func TestApply_RecordsTheAppliedEntrysIDs(t *testing.T) {
+	setupTestDB(t)
+	r := newTestRouterWithS3(applyMock())
+	insertEntry(t, "rap", "weapons", "Rapier", "json/weapons/1.3/b/rapier.json", "remastered",
+		`{"weapon_types":["Melee"],"damage_types":["piercing"],"weapon_category":"Martial"}`)
+	insertEntry(t, "fla", "equipment", "Flaming", "json/equipment/1.3/b/flaming.json", "remastered",
+		`{"rune_form":"property","rune_slot":"property","rune_host":"weapon"}`)
+	insertEntry(t, "sil", "equipment", "Silver Weapon", "json/equipment/1.3/b/x.json", "remastered",
+		`{"material_use_host":"weapon"}`)
+	if _, err := db.Global().Exec(`UPDATE entries SET aonid = id + 1000`); err != nil {
+		t.Fatal(err)
+	}
+	toEntryIDs(t)
+	for _, c := range []struct{ gameID, at string }{{"fla", "runes"}, {"sil", "material"}} {
+		var entryID string
+		var aonid float64
+		if err := db.Global().QueryRow(`SELECT entry_id, aonid FROM entries WHERE game_id = ?`, c.gameID).Scan(&entryID, &aonid); err != nil {
+			t.Fatal(err)
+		}
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest("GET", "/api/pfsrd2/entries/rap/apply/"+c.gameID, nil))
+		var got struct {
+			Item struct {
+				StatBlock map[string]any `json:"stat_block"`
+			} `json:"item"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || w.Code != http.StatusOK {
+			t.Fatalf("%s: %d %v %s", c.gameID, w.Code, err, w.Body)
+		}
+		rec := got.Item.StatBlock[c.at]
+		if l, ok := rec.([]any); ok && len(l) == 1 {
+			rec = l[0]
+		}
+		m, _ := rec.(map[string]any)
+		if m["entry-id"] != entryID || m["aonid"] != aonid || m["game-id"] != c.gameID || m["game-obj"] != "Equipment" {
+			t.Errorf("%s = %v, want entry-id %s, aonid %v", c.at, rec, entryID, aonid)
+		}
 	}
 }
