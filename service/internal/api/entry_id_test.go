@@ -325,6 +325,7 @@ func TestResolveRefs(t *testing.T) {
 		{`{"entry_id":"` + eid(999) + `"}`, `{"game_id":"","entry_id":null}`},
 		{`{"entry_id":"shared"}`, `{"game_id":"","entry_id":null,"candidates":[{` + `"entry_id":"` + eid(902) + `","type":"spells","name":"Shared Spell"},` +
 			`{"entry_id":"` + eid(901) + `","type":"feats","name":"Shared Feat"}]}`},
+		{`{"entry_id":"shared","type":"feats"}`, `{"game_id":"","type":"feats",` + feat + `}`},
 		{`{}`, `{"game_id":"","entry_id":null}`},
 	} {
 		w := do(r, "POST", "/api/pfsrd2/resolve", `{"refs":[`+tc.ref+`]}`)
