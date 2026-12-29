@@ -846,10 +846,11 @@ paths:
   /resolve:
     post:
       operationId: resolveRefs
-      summary: Map stored game_ids to entry_ids
+      summary: Look up many entries by stored id
       description: |
-        For apps replacing the game_ids they have stored. Answers each ref in the
-        order sent. Older aliases (moved ids, `Monsters:2477`) resolve too.
+        For apps replacing the game_ids they have stored, or showing the names of
+        many entries. Answers each ref in the order sent; an unknown id doesn't
+        fail the call. Older aliases (moved ids, `Monsters:2477`) resolve too.
       requestBody:
         required: true
         content:
@@ -862,8 +863,14 @@ paths:
                   maxItems: 500
                   items:
                     type: object
-                    required: [game_id]
+                    description: Needs an entry_id, a game_id or both
+                    anyOf:
+                      - required: [entry_id]
+                      - required: [game_id]
                     properties:
+                      entry_id:
+                        type: string
+                        description: Tried first. The game_id is used when this names no live entry.
                       game_id:
                         type: string
                       type:
@@ -1063,6 +1070,7 @@ components:
       properties:
         game_id:
           type: string
+          description: As sent, or empty when the ref had none
         type:
           type: string
           description: As sent
@@ -1070,6 +1078,12 @@ components:
           type: [string, "null"]
           format: uuid
           description: Null when nothing matched, several entries did (see candidates), or the entry is gone
+        name:
+          description: The entry's name. Present only with an entry_id.
+          type: string
+        level:
+          description: The entry's level. Left out when it has none, or without an entry_id.
+          type: integer
         candidates:
           description: Present only when several entries match
           type: array

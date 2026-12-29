@@ -299,16 +299,38 @@ func TestSpellSwapToRetiredSpellIsBadRequest(t *testing.T) {
 
 func TestResolveRefs(t *testing.T) {
 	r := entryIDRouter(t)
+	mustExec(t, db.Global(), `UPDATE entries SET level = 0 WHERE entry_id = '`+eid(901)+`'`)
+	dragon, feat := `"entry_id":"`+rowID(t, "Monsters:100")+`","name":"Adult Red Dragon","level":14`, `"entry_id":"`+eid(901)+`","name":"Shared Feat","level":0`
 	w := do(r, "POST", "/api/pfsrd2/resolve", `{"refs":[{"game_id":"Monsters:100"},{"game_id":"shared"},
 		{"game_id":"shared","type":"feats"},{"game_id":"nope"},{"game_id":"lastgone"},{"game_id":"half"},{"game_id":"twotypes"}]}`)
-	want := `[{"game_id":"Monsters:100","entry_id":"` + rowID(t, "Monsters:100") + `"},` +
+	want := `[{"game_id":"Monsters:100",` + dragon + `},` +
 		`{"game_id":"shared","entry_id":null,"candidates":[{"entry_id":"` + eid(902) + `","type":"spells","name":"Shared Spell"},` +
 		`{"entry_id":"` + eid(901) + `","type":"feats","name":"Shared Feat"}]},` +
-		`{"game_id":"shared","type":"feats","entry_id":"` + eid(901) + `"},` +
+		`{"game_id":"shared","type":"feats",` + feat + `},` +
 		`{"game_id":"nope","entry_id":null},{"game_id":"lastgone","entry_id":null,"gone":true},` +
-		`{"game_id":"half","entry_id":"` + eid(901) + `"},{"game_id":"twotypes","entry_id":"` + eid(901) + `"}]`
+		`{"game_id":"half",` + feat + `},{"game_id":"twotypes",` + feat + `}]`
 	if got := strings.TrimSpace(w.Body.String()); w.Code != 200 || got != want {
 		t.Errorf("got %d %s\nwant %s", w.Code, got, want)
+	}
+	spell := `"entry_id":"` + eid(902) + `","name":"Shared Spell"` // it has no level
+	for _, tc := range []struct{ ref, want string }{
+		{`{"entry_id":"` + eid(902) + `"}`, `{"game_id":"",` + spell + `}`},
+		{`{"entry_id":"` + eid(902) + `","game_id":"half","type":"feats"}`, `{"game_id":"half","type":"feats",` + spell + `}`}, // entry_id wins
+		{`{"entry_id":"` + mergedID + `"}`, `{"game_id":"",` + spell + `}`},
+		{`{"entry_id":"` + eid(999) + `","game_id":"half"}`, `{"game_id":"half",` + feat + `}`},
+		{`{"entry_id":"` + retiredID + `","game_id":"half"}`, `{"game_id":"half",` + feat + `}`},
+		{`{"entry_id":"` + retiredID + `","game_id":"shared","type":"spells"}`, `{"game_id":"shared","type":"spells",` + spell + `}`},
+		{`{"entry_id":"` + retiredID + `","game_id":"nope"}`, `{"game_id":"nope","entry_id":null,"gone":true}`},
+		{`{"entry_id":"` + retiredID + `"}`, `{"game_id":"","entry_id":null,"gone":true}`},
+		{`{"entry_id":"` + eid(999) + `"}`, `{"game_id":"","entry_id":null}`},
+		{`{"entry_id":"shared"}`, `{"game_id":"","entry_id":null,"candidates":[{` + `"entry_id":"` + eid(902) + `","type":"spells","name":"Shared Spell"},` +
+			`{"entry_id":"` + eid(901) + `","type":"feats","name":"Shared Feat"}]}`},
+		{`{}`, `{"game_id":"","entry_id":null}`},
+	} {
+		w := do(r, "POST", "/api/pfsrd2/resolve", `{"refs":[`+tc.ref+`]}`)
+		if got := strings.TrimSpace(w.Body.String()); w.Code != 200 || got != "["+tc.want+"]" {
+			t.Errorf("%s: got %d %s\nwant [%s]", tc.ref, w.Code, got, tc.want)
+		}
 	}
 	refs := func(n int) string {
 		return `{"refs":[` + strings.TrimSuffix(strings.Repeat(`{"game_id":"x"},`, n), ",") + `]}`
