@@ -57,7 +57,7 @@ GET /sources
 GET /{type}?source=Bestiary&edition=legacy
 GET /{type}/{schema_version}/{book}/{filename}
 GET /entries/{id}?type=feats            → id is an entry_id or a deprecated alias (game_id); ?type= picks one of several entries sharing a game_id
-POST /resolve  {"refs":[{"game_id","type"?}]}  → [{game_id, type?, entry_id | null, candidates?, gone?}] in order; at most 500 refs; 503 until the index has entry ids
+POST /resolve  {"refs":[{"entry_id"?,"game_id"?,"type"?}]}  → [{game_id, type?, entry_id | null, name?, level?, candidates?, gone?}] in order; entry_id is tried first, then game_id; unknown ids stay as null; at most 500 refs; 503 until the index has entry ids
 GET /entries/{game_id}/full?version=1.3   → a version the entry doesn't have serves the current one, with header X-Version-Fallback: version=<served> (also on /creatures/{id}/resolved and, as monster_version/template_version, the template apply routes)
 GET /entries/by-aonid/{game-obj}/{aonid}   → resolve a stat-block link; one match = /entries/{game_id} shape, several (e.g. a reprinted trait) → {"matches":[{entry,versions},...]}; unindexed game-obj → 404; non-integer aonid → 400
 GET /entries/{item_game_id}/eligible                         → grouped runes/materials/spell options for an item (`spells` only for a scroll or wand; materials carry grade_prices from the index's material_use_grades)

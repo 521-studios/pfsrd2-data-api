@@ -81,23 +81,32 @@ func pathEntry(w http.ResponseWriter, r *http.Request, param, notFound string) *
 
 const maxResolveRefs = 500
 
-type resolveRef struct {
+// storedRef is the part of a ref that its answer repeats.
+type storedRef struct {
 	GameID string `json:"game_id"`
 	Type   string `json:"type,omitempty"`
 }
 
-// resolvedRef answers one ref: an entry_id, or candidates when several entries
-// match. A null entry_id with no candidates matched nothing, or, with gone set,
-// an entry that no longer exists.
+type resolveRef struct {
+	storedRef
+	EntryID string `json:"entry_id"` // tried before GameID
+}
+
+// resolvedRef answers one ref: a live entry's entry_id, name and level, or
+// candidates when several entries match. A null entry_id with no candidates
+// matched nothing, or, with gone set, an entry that no longer exists.
 type resolvedRef struct {
-	resolveRef
+	storedRef
 	EntryID    *string        `json:"entry_id"`
+	Name       string         `json:"name,omitempty"`
+	Level      *int           `json:"level,omitempty"`
 	Candidates []db.Candidate `json:"candidates,omitempty"`
 	Gone       bool           `json:"gone,omitempty"`
 }
 
-// resolveRefs is POST /resolve: it maps stored game_ids to entry_ids, for the
-// apps' backfills. These lookups don't count as alias use.
+// resolveRefs is POST /resolve: it maps stored ids to live entries, for the apps'
+// backfills and for naming many entries at once. These lookups don't count as
+// alias use.
 func (h *handler) resolveRefs(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Refs []resolveRef `json:"refs"`
@@ -131,16 +140,46 @@ func (h *handler) resolveRefs(w http.ResponseWriter, r *http.Request) {
 }
 
 func resolveOne(ctx context.Context, d *sql.DB, ref resolveRef) (resolvedRef, error) {
-	out := resolvedRef{resolveRef: ref}
+	out := resolvedRef{storedRef: ref.storedRef}
+	if ref.EntryID != "" {
+		entry, err := db.GetEntry(ctx, d, ref.EntryID, ref.Type)
+		var shared *db.SharedIDError
+		switch {
+		case entry != nil:
+			out.found(entry)
+			return out, nil
+		case errors.Is(err, db.ErrGone):
+			out.Gone = true
+		case errors.As(err, &shared):
+			out.Candidates = shared.Candidates
+			return out, nil
+		case err != nil:
+			return out, err
+		}
+		if ref.GameID == "" {
+			return out, nil
+		}
+	}
 	matches, err := db.Resolve(ctx, d, ref.GameID, ref.Type)
-	if errors.Is(err, db.ErrGone) {
+	switch {
+	case errors.Is(err, db.ErrGone):
 		out.Gone = true
 		return out, nil
+	case err != nil || len(matches) == 0:
+		return out, err
 	}
-	if len(matches) == 1 {
-		out.EntryID = &matches[0].EntryID
-	} else {
+	out.Gone = false // the game_id names something live, whatever became of the entry_id
+	if len(matches) > 1 {
 		out.Candidates = matches
+		return out, nil
+	}
+	entry, err := db.GetEntry(ctx, d, matches[0].EntryID, "")
+	if entry != nil {
+		out.found(entry)
 	}
 	return out, err
+}
+
+func (r *resolvedRef) found(e *db.Entry) {
+	r.EntryID, r.Name, r.Level = &e.EntryID, e.Name, e.Level
 }
