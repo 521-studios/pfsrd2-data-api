@@ -86,6 +86,12 @@ func TestLevelValue(t *testing.T) {
 		"fast healing merges as well": {"7", `{"automatic_abilities":[{"name":"Fast Healing","value":10}]}`, []string{lvAdd(lvHeal, `{"name":"fast healing",`+one+`}`), lvUp("3"), lvUp("1")},
 			`{"automatic_abilities":[{"name":"Fast Healing","value":11,` + mark(`"times":1,"minimum":10`) + `}]}`},
 
+		"printed 7 over a mark at 6, up two":    {"6", has(resist(`"value":7`)), []string{add(one), lvUp("1"), lvUp("1")}, has(resist(`"value":8,` + mark(`"times":1,"minimum":7`)))},
+		"and never drops under the printed one": {"6", has(resist(`"value":7`)), []string{add(one), lvUp("2"), lvUp("-4")}, has(resist(`"value":7,` + mark(`"times":1,"minimum":7`)))},
+		"half of level -1, then up":             {"-1", `{}`, []string{add(mark(`"times":0.5`)), lvUp("3")}, has(resist(`"value":1,` + mark(`"times":0.5`)))},
+		"added at level 0, then up":             {"0", `{}`, []string{lvAdd(lvHeal, `{"name":"fast healing",`+one+`}`), lvUp("1")}, `{"automatic_abilities":[{"name":"fast healing","value":1,` + one + `}]}`},
+		"the level change first":                {"7", `{}`, []string{lvUp("1"), add(one)}, has(resist(`"value":8,` + one))},
+
 		"no level, minimum":                 {"null", `{}`, []string{add(mark(`"times":1,"minimum":3`))}, has(resist(`"value":3,` + mark(`"times":1,"minimum":3`)))},
 		"no level, no minimum":              {"null", `{}`, []string{add(one)}, `{}`},
 		"a bad mark on the creature stays":  {"7", has(resist(`"value":7,` + mark(`"times":3`))), []string{lvUp("1")}, has(resist(`"value":7,` + mark(`"times":3`)))},
