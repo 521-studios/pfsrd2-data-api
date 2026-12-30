@@ -9,7 +9,7 @@ import (
 // cases are in internal/template/level_value_test.go.
 func TestLevelValuesMatch(t *testing.T) {
 	entry := func(rest string) string {
-		return `{"name":"all 7","text":"7 at 17","subtype":"resistance"` + rest + `}`
+		return `{"name":"all","text":"7 at 17","subtype":"resistance"` + rest + `}`
 	}
 	const silver = `,"modifiers":[{"name":"except silver"}]`
 	rests := []string{``, `,"value":7`, `,"value":3` + silver, `,"value":20`}
@@ -27,7 +27,7 @@ func TestLevelValuesMatch(t *testing.T) {
 			level, entry(have), entry(have), entry(`,"value":5`+silver))
 		add := fmt.Sprintf(`{"operation":%q,"target":"$.defense.hitpoints[*].resistances","item":%s}`, op, entry(item))
 		if nameless { // the effect names it instead
-			add = fmt.Sprintf(`{"operation":%q,"target":"$.defense.hitpoints[*].resistances","name":"all 7","item":{"subtype":"resistance"%s}}`, op, item)
+			add = fmt.Sprintf(`{"operation":%q,"target":"$.defense.hitpoints[*].resistances","name":"all","item":{"subtype":"resistance"%s}}`, op, item)
 		}
 		changes := fmt.Sprintf(`{"effects":[%s,%s]},{"effects":[%s]}`, step(1), add, step(-3))
 		if level == "null" {
