@@ -81,3 +81,21 @@ func applyResistance(t *testing.T, have []any, item map[string]any) []any {
 	hp := resp.Creature["stat_block"].(map[string]any)["defense"].(map[string]any)["hitpoints"].([]any)[0].(map[string]any)
 	return hp["resistances"].([]any)
 }
+
+// An item can be named only by its effect, and what it covers still goes.
+func TestANamelessResistanceDropsWhatItCovers(t *testing.T) {
+	silver := func(value float64) any {
+		return map[string]any{"name": "all", "subtype": "resistance", "value": value, "modifiers": []any{map[string]any{"name": "except silver"}}}
+	}
+	for name, item := range map[string]map[string]any{
+		"unmarked": {"subtype": "resistance", "value": 9.0},
+		"marked":   {"subtype": "resistance", "value": 9.0, "level_value": map[string]any{"times": 1.0}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := addProtection([]any{silver(3), silver(4)}, item, "all")
+			if want := []any{any(item)}; !reflect.DeepEqual(got, want) {
+				t.Errorf("got  %v\nwant %v", got, want)
+			}
+		})
+	}
+}

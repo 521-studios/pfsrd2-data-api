@@ -49,6 +49,7 @@ func isProtection(item map[string]any) bool {
 // addProtection adds a valued resistance or weakness whose name arr already has. Only the highest that applies
 // counts (Player Core), and each entry keeps its own modifiers (ovqs): an item something covers changes nothing;
 // else it raises the first entry with its modifiers, or joins the end, and every other entry it covers goes.
+// When either has a level_value, an entry with its modifiers takes both (mergeMarked) before anything else.
 func addProtection(arr []any, item map[string]any, name string) []any {
 	added := readProtection(item)
 	added.name = strings.ToLower(name)
@@ -58,11 +59,16 @@ func addProtection(arr []any, item map[string]any, name string) []any {
 	}
 	named := func(p protection) bool { return p.name == added.name }
 	covering := func(p protection) bool { return p.covers(added) }
+	kept := slices.IndexFunc(had, func(p protection) bool { return named(p) && slices.Equal(p.mods, added.mods) })
+	if kept >= 0 {
+		if el, _ := arr[kept].(map[string]any); mergeMarked(el, item) {
+			return dropCovered(arr, had, kept, added.name)
+		}
+	}
 	if !slices.ContainsFunc(had, named) || slices.ContainsFunc(had, covering) {
 		return arr // a bare string of the name changes nothing either
 	}
 
-	kept := slices.IndexFunc(had, func(p protection) bool { return named(p) && slices.Equal(p.mods, added.mods) })
 	switch {
 	case kept < 0:
 		kept = len(arr)
@@ -72,10 +78,17 @@ func addProtection(arr []any, item map[string]any, name string) []any {
 	default:
 		arr[kept].(map[string]any)["value"] = added.value
 	}
+	return dropCovered(arr, had, kept, added.name)
+}
 
+// dropCovered removes the other entries that arr[kept], just added or raised, covers under the name it was added by,
+// which an item its effect names lacks.
+func dropCovered(arr []any, had []protection, kept int, name string) []any {
+	by := readProtection(arr[kept])
+	by.name = name
 	out := make([]any, 0, len(arr))
 	for i, el := range arr {
-		if i == kept || !added.covers(had[i]) {
+		if i == kept || !by.covers(had[i]) {
 			out = append(out, el)
 		}
 	}

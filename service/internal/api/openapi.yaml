@@ -1594,6 +1594,14 @@ components:
             movement object (replace_highest_with — required), the Reach trait
             template for set_reach's baseline form, or the trait named by
             `value` for set_moral_axis (required).
+
+            A number that equals the creature's level, half of it or twice it
+            is marked on the item: `level_value: {times: 0.5 | 1 | 2, minimum: N}`
+            (rounded down; minimum defaults to 0). add_item works out `value` from it, so
+            the item has no `value` and the effect no `value_from`; in
+            add_items the item has its `value`. The mark stays on the creature,
+            and every later level change moves `value` by the difference. A bad
+            mark fails the apply.
         source:
           description: JSONPath selecting items to copy (for add_items).
           type: string
