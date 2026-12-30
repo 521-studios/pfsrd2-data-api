@@ -62,7 +62,7 @@ func addProtection(arr []any, item map[string]any, name string) []any {
 	kept := slices.IndexFunc(had, func(p protection) bool { return named(p) && slices.Equal(p.mods, added.mods) })
 	if kept >= 0 {
 		if el, _ := arr[kept].(map[string]any); mergeMarked(el, item) {
-			return dropCovered(arr, had, kept)
+			return dropCovered(arr, had, kept, added.name)
 		}
 	}
 	if !slices.ContainsFunc(had, named) || slices.ContainsFunc(had, covering) {
@@ -78,12 +78,14 @@ func addProtection(arr []any, item map[string]any, name string) []any {
 	default:
 		arr[kept].(map[string]any)["value"] = added.value
 	}
-	return dropCovered(arr, had, kept)
+	return dropCovered(arr, had, kept, added.name)
 }
 
-// dropCovered removes the other entries that arr[kept], just added or raised, covers.
-func dropCovered(arr []any, had []protection, kept int) []any {
+// dropCovered removes the other entries that arr[kept], just added or raised, covers under the name it was added by,
+// which an item its effect names lacks.
+func dropCovered(arr []any, had []protection, kept int, name string) []any {
 	by := readProtection(arr[kept])
+	by.name = name
 	out := make([]any, 0, len(arr))
 	for i, el := range arr {
 		if i == kept || !by.covers(had[i]) {

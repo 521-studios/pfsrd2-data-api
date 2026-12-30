@@ -22,10 +22,13 @@ func TestLevelValuesMatch(t *testing.T) {
 		return fmt.Sprintf(`{"operation":"adjustment","target":"$.creature_type.level","value":%d}`, by)
 	}
 	applied, refused := 0, 0
-	match := func(level, have, op, item string) {
+	match := func(level, have, op, item string, nameless bool) {
 		creature := fmt.Sprintf(`{"stat_block":{"creature_type":{"level":%s,"family":{"options":[%s]}},"defense":{"hitpoints":[{"text":"HP 7","resistances":[%s,%s]}]}}}`,
 			level, entry(have), entry(have), entry(`,"value":5`+silver))
 		add := fmt.Sprintf(`{"operation":%q,"target":"$.defense.hitpoints[*].resistances","item":%s}`, op, entry(item))
+		if nameless { // the effect names it instead
+			add = fmt.Sprintf(`{"operation":%q,"target":"$.defense.hitpoints[*].resistances","name":"all 7","item":{"subtype":"resistance"%s}}`, op, item)
+		}
 		changes := fmt.Sprintf(`{"effects":[%s,%s]},{"effects":[%s]}`, step(1), add, step(-3))
 		if level == "null" {
 			changes = fmt.Sprintf(`{"effects":[%s]}`, add) // a level that isn't there can't be adjusted
@@ -42,9 +45,12 @@ func TestLevelValuesMatch(t *testing.T) {
 	}
 	for _, level := range []string{"-1", "7", "null"} {
 		for _, item := range rests {
-			match(level, rests[0], "add_items", item)
+			match(level, rests[0], "add_items", item, false)
 			for _, have := range rests {
-				match(level, have, "add_item", item)
+				match(level, have, "add_item", item, false)
+				if level == "7" {
+					match(level, have, "add_item", item, true)
+				}
 			}
 		}
 	}
