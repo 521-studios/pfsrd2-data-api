@@ -23,7 +23,7 @@ func TestLevelValuesMatch(t *testing.T) {
 	}
 	applied, refused := 0, 0
 	match := func(level, have, op, item string, nameless bool) {
-		creature := fmt.Sprintf(`{"stat_block":{"creature_type":{"level":%s,"family":{"options":[%s]}},"defense":{"hitpoints":[{"text":"HP 7","resistances":[%s,%s]}]}}}`,
+		creature := fmt.Sprintf(`{"stat_block":{"creature_type":{"level":%s,"family":{"options":[%s]}},"defense":{"hitpoints":[{"text":"HP 7","resistances":[%s,%s,{"name":"fire 7","value":7,"level_value":{"times":1}}]}]}}}`,
 			level, entry(have), entry(have), entry(`,"value":5`+silver))
 		add := fmt.Sprintf(`{"operation":%q,"target":"$.defense.hitpoints[*].resistances","item":%s}`, op, entry(item))
 		if nameless { // the effect names it instead
