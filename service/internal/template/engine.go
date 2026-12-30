@@ -49,6 +49,7 @@ func ApplyWithSelectionsResolver(creature map[string]any, tmpl TemplateJSON, cho
 
 	changes, pool := effectiveChanges(tmpl.Rules())
 	settled := settleBaseTerms(changes, statBlock)
+	shareReaches(settled)
 
 	for _, change := range settled {
 		// Snapshot before this change category
@@ -647,6 +648,8 @@ func applyOperation(statBlock map[string]any, rv ResolvedValue, eff Effect, text
 		return applyReplaceOneDie(rv, eff)
 	case "set_reach":
 		return applySetReach(rv, eff)
+	case "increase_reach":
+		return applyIncreaseReach(rv, eff)
 	case "add_strike":
 		return applyAddStrike(rv, eff)
 	case "remove_all_except":
@@ -1928,35 +1931,35 @@ func averageDamage(formula string) float64 {
 	return -1
 }
 
-// lowestMeleeStrike returns the wrapper of the melee attack with the lowest
-// first-damage-entry average, or nil when the creature has no melee Strikes.
-func lowestMeleeStrike(actions []any) map[string]any {
+// meleeStrike returns the wrapper of the melee attack whose first damage entry
+// has the best average, the first of equals, among those only accepts; nil when
+// there is none.
+func meleeStrike(actions []any, better func(avg, best float64) bool, only func(atk map[string]any) bool) map[string]any {
 	var best map[string]any
 	bestAvg := 0.0
 	for _, a := range actions {
-		w, ok := a.(map[string]any)
-		if !ok {
+		w, _ := a.(map[string]any)
+		atk, _ := w["attack"].(map[string]any)
+		if atk["attack_type"] != "melee" || !only(atk) {
 			continue
 		}
-		atk, ok := w["attack"].(map[string]any)
-		if !ok || atk["attack_type"] != "melee" {
-			continue
-		}
-		dmg, _ := atk["damage"].([]any)
-		if len(dmg) == 0 {
-			continue
-		}
-		first, _ := dmg[0].(map[string]any)
-		f, _ := first["formula"].(string)
-		avg := averageDamage(f)
-		if avg < 0 {
-			continue
-		}
-		if best == nil || avg < bestAvg {
+		avg := firstDamageAverage(atk)
+		if avg >= 0 && (best == nil || better(avg, bestAvg)) {
 			best, bestAvg = w, avg
 		}
 	}
 	return best
+}
+
+// firstDamageAverage is averageDamage of the attack's first damage entry, -1 when it has none.
+func firstDamageAverage(atk map[string]any) float64 {
+	dmg, _ := atk["damage"].([]any)
+	if len(dmg) == 0 {
+		return -1
+	}
+	first, _ := dmg[0].(map[string]any)
+	f, _ := first["formula"].(string)
+	return averageDamage(f)
 }
 
 // weaponContains reports whether weapon wp contains want as a contiguous
@@ -2013,6 +2016,7 @@ func hasWeapon(actions []any, weapons []string) bool {
 // (replacing the source strike's — a natural attack doesn't inherit weapon
 // properties), and skip_if_weapons for the vampire-style dedup. Creatures
 // with no melee Strike are skipped: there is nothing to derive from.
+// strike_copy.go has the optional copy and extra_damage.
 func applyAddStrike(rv ResolvedValue, eff Effect) error {
 	cfg := eff.ItemMap()
 	if cfg == nil {
@@ -2022,24 +2026,19 @@ func applyAddStrike(rv ResolvedValue, eff Effect) error {
 	if weapon == "" {
 		return fmt.Errorf("add_strike: item.weapon is required")
 	}
+	if err := checkStrikeCopy(cfg); err != nil {
+		return err
+	}
 	actions, ok := rv.Get().([]any)
 	if !ok {
 		slog.Warn("add_strike target is not an action list, skipped", "weapon", weapon)
 		return nil
 	}
 
-	skip := []string{weapon}
-	if raw, ok := cfg["skip_if_weapons"].([]any); ok {
-		for _, w := range raw {
-			if s, ok := w.(string); ok {
-				skip = append(skip, s)
-			}
-		}
-	}
-	if hasWeapon(actions, skip) {
+	if hasWeapon(actions, append(stringsIn(cfg["skip_if_weapons"]), weapon)) {
 		return nil
 	}
-	source := lowestMeleeStrike(actions)
+	source, cut := strikeSource(actions, cfg["copy"])
 	if source == nil {
 		slog.Warn("add_strike skipped: creature has no usable melee Strike", "weapon", weapon)
 		return nil
@@ -2050,28 +2049,52 @@ func applyAddStrike(rv ResolvedValue, eff Effect) error {
 	atk["weapon"] = weapon
 	atk["traits"] = strikeTraits(cfg["traits"])
 
-	// "deals damage equal to the creature's lowest melee Strike" copies the
-	// primary damage only — property-rune riders, Grab-style effects, and
-	// persistent entries belong to the source weapon, not the new natural
-	// attack.
-	srcAtk := source["attack"].(map[string]any)
-	srcFirst := srcAtk["damage"].([]any)[0].(map[string]any)
+	entry := copiedDamage(source["attack"].(map[string]any), cfg["damage_type"])
+	if cut {
+		entry["formula"] = threeQuarters(entry["formula"].(string))
+	}
+	extra, _ := deepCopy(cfg["extra_damage"]).([]any)
+	atk["damage"] = append([]any{entry}, extra...)
+	if cfg["copy"] != nil {
+		setAttackPenalty(atk)
+	}
+	eff.reachAll(atk)
+	rv.Set(append(actions, wrapper))
+	return nil
+}
+
+func stringsIn(list any) []string {
+	items, _ := list.([]any)
+	var out []string
+	for _, item := range items {
+		if s, ok := item.(string); ok {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// copiedDamage is the source Strike's first damage entry, with damageType's type if it is set.
+// "deals damage equal to the creature's lowest melee Strike" copies the
+// primary damage only — property-rune riders, Grab-style effects, and
+// persistent entries belong to the source weapon, not the new natural
+// attack.
+func copiedDamage(source map[string]any, damageType any) map[string]any {
+	first := source["damage"].([]any)[0].(map[string]any)
 	entry := map[string]any{
-		"damage_type": srcFirst["damage_type"],
-		"formula":     srcFirst["formula"],
+		"damage_type": first["damage_type"],
+		"formula":     first["formula"],
 		"subtype":     "attack_damage",
 		"type":        "stat_block_section",
 	}
-	if p, _ := srcFirst["persistent"].(bool); p {
+	if p, _ := first["persistent"].(bool); p {
 		// persistent is a property of the copied primary damage, not a rider
 		entry["persistent"] = true
 	}
-	if dt, _ := cfg["damage_type"].(string); dt != "" {
+	if dt, _ := damageType.(string); dt != "" {
 		entry["damage_type"] = dt
 	}
-	atk["damage"] = []any{entry}
-	rv.Set(append(actions, wrapper))
-	return nil
+	return entry
 }
 
 // strikeTraits builds an attack trait list from an add_strike config: each
@@ -2241,6 +2264,7 @@ func applySelections(working, statBlock map[string]any, chosen []SelectionChoice
 		// non-accumulating ops sharing target+operation collapse to
 		// first-match, which would silently drop multi-option picks.
 		for _, eff := range effects {
+			eff.reaches = ref.eff.reaches
 			*missing = append(*missing, missingRemoval(statBlock, choice.ID, eff)...)
 			selChange := Change{
 				ChangeCategory: ref.change.ChangeCategory,
