@@ -16,14 +16,15 @@ import (
 
 // Swaps in one answer all replace the creature's own spells, whatever another swap puts in (dlgs). Each swap is
 // "from>to"; the creature has gust, breeze (at will) and squall at 1st rank, unless the case has its own spells.
-// Each slot keeps its own count (wsn5), however the creature spells the name (pwzz).
+// Each slot keeps its own count (wsn5), however the creature spells the name (pwzz). The choice's condition fails,
+// so it is listed as unmet because swaps answer it (dguta).
 func TestSpellSwapsReplaceTheOriginals(t *testing.T) {
 	const (
-		creature = `{"stat_block":{"offense":{"offensive_actions":[{"spells":{"spell_list":[{"level":1,"spells":[%s]}]}}]}}}`
+		creature = `{"stat_block":{"creature_type":{"level":9},"offense":{"offensive_actions":[{"spells":{"spell_list":[{"level":1,"spells":[%s]}]}}]}}}`
 		usual    = `{"name":"gust"},{"name":"breeze","count_text":"at will"},{"name":"squall"}`
 		repeated = `{"name":"Gust","count":2},{"name":"breeze"},{"name":"gust","count":3},{"name":"gust","count_text":"at will"},{"name":"gust"}`
 		tmpl     = `{"monster_template":{"changes":[{"change_category":"spells","text":"swap","effects":[{"operation":"select",
-			"target":"$.offense.offensive_actions[*].spells.spell_list[*].spells",
+			"target":"$.offense.offensive_actions[*].spells.spell_list[*].spells","conditional":"$.creature_type.level <= 7",
 			"selection":{"action":"replace","constraint":"air"}}]}]}}`
 	)
 	find := func(id string) (map[string]any, error) {
@@ -80,6 +81,9 @@ func TestSpellSwapsReplaceTheOriginals(t *testing.T) {
 			}
 			if patch, err := jsondiff.CompareJSON(goJSON, js); err != nil || len(patch) > 0 {
 				t.Errorf("go to js: %v %s", err, patch)
+			}
+			if sels := res.PatchDoc.Selections; len(sels) != 1 || sels[0].(map[string]any)["unmet"] != true {
+				t.Errorf("selections = %v, want the swap listed as unmet", sels)
 			}
 			if got := spellNames(t, res.Creature); got != tc.want {
 				t.Errorf("spells = %s, want %s", got, tc.want)

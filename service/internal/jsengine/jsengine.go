@@ -58,7 +58,7 @@ const call = `(creature, template, selections, resolve, warn) =>
 // documents. findSpell may be nil when no selection swaps a spell; its context
 // ends with the timeout.
 //
-// Every call gets a fresh runtime (about 1 ms): templates can come from the
+// Every call gets a fresh runtime (about 2 ms): templates can come from the
 // request body, so nothing one leaves behind may reach the next request.
 func Apply(ctx context.Context, creature, tmpl, selections []byte, findSpell SpellFinder) (out []byte, warnings []string, err error) {
 	// A bug in the JS path must not take down a request Go has already answered.

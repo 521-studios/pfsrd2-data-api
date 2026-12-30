@@ -1413,7 +1413,8 @@ components:
             without them to get the choices (`selections` in the patch document),
             then apply again to the same creature with the answers. An unanswered
             choice takes its option marked `default: true`, or is left out. A choice
-            the creature isn't offered takes no default, but an answer to it still applies.
+            the creature isn't offered takes no default, but an answer to it still applies,
+            and the choice is then listed with `unmet: true`.
           type: array
           items:
             $ref: "#/components/schemas/SelectionAnswer"
@@ -1632,8 +1633,9 @@ components:
         selections:
           description: |
             Every choice the template offers this creature, answered or not (empty when
-            there are none). A choice whose `conditional` is false once the template's
-            changes are applied isn't listed.
+            there are none), in template order. A choice whose `conditional` is false once
+            the template's changes are applied is listed only if the request picked
+            something for it, with `unmet: true`.
           type: array
           items:
             $ref: "#/components/schemas/TemplateSelection"
@@ -1688,9 +1690,16 @@ components:
           type: string
         conditional:
           description: |
-            Condition the creature met to be offered this choice, as a JSONPath
-            comparison. The API doesn't check it before applying an answer.
+            Condition for being offered this choice, as a JSONPath comparison. The
+            creature met it unless `unmet` is set. An answer applies either way.
           type: string
+        unmet:
+          description: |
+            Set when the creature doesn't meet `conditional`, but the request picked
+            something here. The pick still applied. Leave the choice out of the
+            request, or send it empty, to clear it; it is then no longer listed.
+          type: boolean
+          const: true
         selection:
           description: |
             The choice as the template states it. Commonly `description`, `min`, `max`,
