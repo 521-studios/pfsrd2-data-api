@@ -121,7 +121,7 @@ func TestAddStrikeCopyParity(t *testing.T) {
 func TestStrikeCutToThreeQuartersParity(t *testing.T) {
 	for formula, want := range map[string]string{
 		"2d8+9": "2d8+4", "2d12": "2d8", "3d4": "2d4", "1d4": "1d4", "1d12": "1d8", "1d6+1": "1d4", "2d12+12": "2d12+5", "3d10+15": "3d10+7",
-		"1d20": "1d12+1", "4d4": "3d4", "1d6-1": "1d4", "10": "7", "1": "1",
+		"1d20": "1d12+1", "4d4": "3d4", "2d4": "1d4+1", "2d6": "2d4", "1d6-1": "1d4", "10": "7", "1": "1",
 		"1d4-1": "1d4-1", "1d6-3": "1d6-3", "1d6-2": "1d6-2", "0": "0", // a cut would average more
 	} {
 		got, _, err := applyBoth(t, creatureWith(strike("melee", "axe", formula, "", 9)), oneChange(tentacle))

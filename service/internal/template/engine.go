@@ -2074,11 +2074,8 @@ func stringsIn(list any) []string {
 	return out
 }
 
-// copiedDamage is the source Strike's first damage entry, with damageType's type if it is set.
-// "deals damage equal to the creature's lowest melee Strike" copies the
-// primary damage only — property-rune riders, Grab-style effects, and
-// persistent entries belong to the source weapon, not the new natural
-// attack.
+// copiedDamage is the source Strike's first damage entry, with damageType's type if it is set. Property-rune riders,
+// Grab-style effects and persistent entries after it belong to the source weapon, not the new natural attack.
 func copiedDamage(source map[string]any, damageType any) map[string]any {
 	first := source["damage"].([]any)[0].(map[string]any)
 	entry := map[string]any{

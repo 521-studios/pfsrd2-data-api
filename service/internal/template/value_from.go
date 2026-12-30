@@ -102,7 +102,7 @@ func evaluatePiped(statBlock map[string]any, path, op string) (float64, error) {
 // evaluateFraction is "increase their HP by 1/10": an exact fraction, rounded down to a whole number, at least 1.
 func evaluateFraction(statBlock map[string]any, path, op, by string) (float64, error) {
 	factor, ok := toFloat64(parseRHS(strings.TrimSpace(by)))
-	if !ok || factor <= 0 {
+	if !ok || math.IsNaN(factor) || math.IsInf(factor, 0) || factor <= 0 {
 		return 0, fmt.Errorf("invalid factor in value_from: %s * %s", op, by)
 	}
 	num, err := evaluateAggregateOp(statBlock, path, op)

@@ -575,6 +575,8 @@ func TestValueFromDivisionErrors(t *testing.T) {
 	}
 	for _, expr := range []string{
 		"$.offense.speed.movement[*].value | max / 0",
+		"$.offense.speed.movement[*].value | max * NaN",
+		"$.offense.speed.movement[*].value | max * Inf",
 		"$.offense.speed.movement[*].value | max / zero",
 		"$.offense.speed.movement[?(@.movement_type=='walk')].value / 0",
 	} {
