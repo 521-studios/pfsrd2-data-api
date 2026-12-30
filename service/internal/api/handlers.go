@@ -742,15 +742,17 @@ func applyStatus(err error) int {
 	return http.StatusInternalServerError
 }
 
-// fetchDoc pulls an entry's JSON from S3 and unmarshals it to a map.
+// fetchDoc pulls an entry's JSON from S3 and unmarshals it to a map. The cause of
+// a failure is logged; the error returned is safe to send to the caller.
 func (h *handler) fetchDoc(r *http.Request, s3Key string) (map[string]any, error) {
 	body, err := h.cfg.S3Client.GetObjectBytes(r.Context(), s3Key)
-	if err != nil {
-		return nil, fmt.Errorf("fetch %s: %w", s3Key, err)
-	}
 	var doc map[string]any
-	if err := json.Unmarshal(body, &doc); err != nil {
-		return nil, fmt.Errorf("invalid JSON for %s: %w", s3Key, err)
+	if err == nil {
+		err = json.Unmarshal(body, &doc)
+	}
+	if err != nil {
+		slog.ErrorContext(r.Context(), "fetchDoc", "key", s3Key, "err", err)
+		return nil, errors.New("entry data unavailable")
 	}
 	return doc, nil
 }
@@ -870,7 +872,12 @@ func (h *handler) serveImage(w http.ResponseWriter, r *http.Request) {
 // ---------------------------------------------------------------------------
 
 func (h *handler) dbStatus(w http.ResponseWriter, r *http.Request) {
-	jsonOK(w, startup.Status())
+	status := startup.Status()
+	if step, _, found := strings.Cut(status.LastError, ": "); found && !h.cfg.LocalRoutes {
+		// The rest is a raw S3 error, and this route is public. The watcher logs it.
+		status.LastError = step + " failed"
+	}
+	jsonOK(w, status)
 }
 
 // ---------------------------------------------------------------------------

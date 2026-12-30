@@ -83,6 +83,14 @@ func TestDBRefreshAndStatus(t *testing.T) {
 		if strings.Contains(w.Body.String(), "s3 unreachable") {
 			t.Errorf("500 body leaks the cause: %s", w.Body)
 		}
+		for local, want := range map[bool]string{false: "head failed", true: "head: s3 unreachable"} {
+			w := httptest.NewRecorder()
+			NewRouter(Config{LocalRoutes: local}).ServeHTTP(w, httptest.NewRequest("GET", "/api/pfsrd2/db/status", nil))
+			var got startup.DBStatus
+			if err := json.NewDecoder(w.Body).Decode(&got); err != nil || got.LastError != want {
+				t.Errorf("LocalRoutes %v: last_error = %q (err %v), want %q", local, got.LastError, err, want)
+			}
+		}
 	})
 
 	t.Run("refresh succeeds", func(t *testing.T) {

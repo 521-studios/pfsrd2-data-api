@@ -92,10 +92,19 @@ func TestApply_S3Error(t *testing.T) {
 		`{"weapon_types":["Melee"]}`)
 	insertEntry(t, "pot", "equipment", "Weapon Potency", "json/equipment/1.3/b/potency.json", "remastered",
 		`{"rune_form":"fundamental","rune_slot":"weapon_potency","rune_host":"weapon"}`)
-	w := httptest.NewRecorder()
-	r.ServeHTTP(w, httptest.NewRequest("GET", "/api/pfsrd2/entries/rap/apply/pot", nil))
-	if w.Code != http.StatusBadGateway {
-		t.Fatalf("code %d, want 502 on an S3 fetch failure", w.Code)
+	const path = "/api/pfsrd2/entries/rap/apply/pot"
+	for name, req := range map[string]*http.Request{
+		"item": httptest.NewRequest("GET", path, nil),
+		"rune": httptest.NewRequest("POST", path, strings.NewReader(rapierJSON)),
+	} {
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		if w.Code != http.StatusBadGateway {
+			t.Fatalf("%s: code %d, want 502 on an S3 fetch failure", name, w.Code)
+		}
+		if got := strings.TrimSpace(w.Body.String()); got != `{"error":"entry data unavailable"}` {
+			t.Errorf("%s: body %s, want no S3 key or cause", name, got)
+		}
 	}
 }
 
