@@ -44,12 +44,12 @@ func TestSavesTwoApartAreEachRaisedOnce(t *testing.T) {
 }
 
 func TestOnlyAChangedDCReachesTheOutcomeFields(t *testing.T) {
-	a := map[string]any{"range": map[string]any{"value": 27.0, "text": "27 feet"}, "effect": "A DC 27 save."}
+	a := map[string]any{"range": map[string]any{"value": 27.0, "text": "27 feet"}, "effect": "A DC 27 save, 27 feet."}
 	sb := map[string]any{"ability": a}
 	if err := applyEffectGroup(sb, []Effect{{Operation: "adjustment", Target: "$.ability.range.value", Value: 3.0}}); err != nil {
 		t.Fatal(err)
 	}
-	if text := a["range"].(map[string]any)["text"]; text != "30 feet" || a["effect"] != "A DC 27 save." {
+	if text := a["range"].(map[string]any)["text"]; text != "30 feet" || a["effect"] != "A DC 27 save, 27 feet." {
 		t.Errorf("text %q, effect %q", text, a["effect"])
 	}
 }
@@ -152,6 +152,37 @@ func TestADCChangeRewritesOnlyDCs(t *testing.T) {
 		adjustDCs(a, 2)
 		if a["text"] != c.want || a["effect"] != c.want {
 			t.Errorf("text %q, effect %q, want %q", a["text"], a["effect"], c.want)
+		}
+	}
+}
+
+func TestIsDCAt(t *testing.T) {
+	for _, c := range []struct {
+		before, after string
+		want          bool
+	}{
+		{"Escape DC ", "", true},
+		{"ADC ", "", false},
+		{"DCs ", "", false},
+		// A stop ends what "DC" or "flat check" reaches.
+		{"Escape DC. It pulls the target ", " feet", false},
+		{"Escape DC, up to ", " feet", false},
+		{"Escape DC; it pulls the target ", " feet", false},
+		{"Escape DC | ", " feet", false},
+		{"Escape DC\n", " feet", false},
+		{"A flat check. Then DC ", " Will", true},
+		{"a flat check; DC ", " Will", true},
+		{"a flat check | DC ", " Will", true},
+		{"a flat check\nDC ", " Will", true},
+		{"Flat check DC ", "", false},
+		{"Flat DC ", " check", false},
+		{"DC ", " Flat Check", false},
+		{"DC ", " secret flat check", false},
+		{"a DC 15 secret flat check or DC ", " Will", true},
+		{"a DC 15 Flat Check or DC ", " Will", true},
+	} {
+		if got := isDCAt(c.before, c.after); got != c.want {
+			t.Errorf("isDCAt(%q, %q) = %v", c.before, c.after, got)
 		}
 	}
 }

@@ -946,7 +946,6 @@ func (b *textBatch) queue(m map[string]any, key string, isDC bool, old, new stri
 	}
 }
 
-// edit returns the edit of m[key], adding it when there is none yet.
 func (b *textBatch) edit(m map[string]any, key string) *textEdit {
 	for _, e := range *b {
 		if e.key == key && sameMap(e.m, m) {
