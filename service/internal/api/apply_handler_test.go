@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/521studios/pfsrd2-data-api/internal/db"
+	"github.com/521studios/pfsrd2-data-api/internal/s3"
 )
 
 // A base weapon with a modifier-less strike, so the potency rune's add_modifier has
@@ -85,17 +86,34 @@ func TestApplyRune_NoMatchingGrade422(t *testing.T) {
 	}
 }
 
-func TestApply_S3Error(t *testing.T) {
+func TestApply_UnreadableFile(t *testing.T) {
 	setupTestDB(t)
-	r := newTestRouterWithS3(&errS3{}) // every S3 fetch fails
+	notJSON := &mockS3{objects: map[string][]byte{
+		"json/weapons/1.3/b/rapier.json":    []byte("{ not json"),
+		"json/equipment/1.3/b/potency.json": []byte("{ not json"),
+	}}
 	insertEntry(t, "rap", "weapons", "Rapier", "json/weapons/1.3/b/rapier.json", "remastered",
 		`{"weapon_types":["Melee"]}`)
 	insertEntry(t, "pot", "equipment", "Weapon Potency", "json/equipment/1.3/b/potency.json", "remastered",
 		`{"rune_form":"fundamental","rune_slot":"weapon_potency","rune_host":"weapon"}`)
-	w := httptest.NewRecorder()
-	r.ServeHTTP(w, httptest.NewRequest("GET", "/api/pfsrd2/entries/rap/apply/pot", nil))
-	if w.Code != http.StatusBadGateway {
-		t.Fatalf("code %d, want 502 on an S3 fetch failure", w.Code)
+	const path = "/api/pfsrd2/entries/rap/apply/pot"
+	for name, c := range map[string]struct {
+		store s3.ObjectFetcher
+		req   *http.Request
+	}{
+		"item, S3 down":  {&errS3{}, httptest.NewRequest("GET", path, nil)},
+		"rune, S3 down":  {&errS3{}, httptest.NewRequest("POST", path, strings.NewReader(rapierJSON))},
+		"item, not JSON": {notJSON, httptest.NewRequest("GET", path, nil)},
+		"rune, not JSON": {notJSON, httptest.NewRequest("POST", path, strings.NewReader(rapierJSON))},
+	} {
+		w := httptest.NewRecorder()
+		newTestRouterWithS3(c.store).ServeHTTP(w, c.req)
+		if w.Code != http.StatusBadGateway {
+			t.Fatalf("%s: code %d, want 502", name, w.Code)
+		}
+		if got := strings.TrimSpace(w.Body.String()); got != `{"error":"entry data unavailable"}` {
+			t.Errorf("%s: body %s, want no S3 key or cause", name, got)
+		}
 	}
 }
 

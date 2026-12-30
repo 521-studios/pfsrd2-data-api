@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -20,8 +21,9 @@ import (
 // request; the ForceRefresh channel hand-off orders that write before the
 // watcher's read.
 type switchStore struct {
-	err  error
-	body string
+	err    error // from every call
+	getErr error // from GetObject only
+	body   string
 }
 
 func (s *switchStore) HeadObject(context.Context, string) (string, error) {
@@ -29,8 +31,8 @@ func (s *switchStore) HeadObject(context.Context, string) (string, error) {
 }
 
 func (s *switchStore) GetObject(context.Context, string) (io.ReadCloser, error) {
-	if s.err != nil {
-		return nil, s.err
+	if err := cmp.Or(s.err, s.getErr); err != nil {
+		return nil, err
 	}
 	return io.NopCloser(strings.NewReader(s.body)), nil
 }
@@ -83,6 +85,25 @@ func TestDBRefreshAndStatus(t *testing.T) {
 		if strings.Contains(w.Body.String(), "s3 unreachable") {
 			t.Errorf("500 body leaks the cause: %s", w.Body)
 		}
+	})
+
+	t.Run("status shows the cause only on local routes", func(t *testing.T) {
+		for step, fail := range map[string]switchStore{
+			"head":    {err: errors.New("s3 unreachable")},
+			"refresh": {getErr: errors.New("s3 unreachable")},
+		} {
+			store.err, store.getErr = fail.err, fail.getErr
+			serveDB(t, "POST", "/api/pfsrd2/db/refresh")
+			for local, want := range map[bool]string{false: step + " failed", true: step + ": s3 unreachable"} {
+				w := httptest.NewRecorder()
+				NewRouter(Config{LocalRoutes: local}).ServeHTTP(w, httptest.NewRequest("GET", "/api/pfsrd2/db/status", nil))
+				var got startup.DBStatus
+				if err := json.NewDecoder(w.Body).Decode(&got); err != nil || got.LastError != want {
+					t.Errorf("LocalRoutes %v: last_error = %q (err %v), want %q", local, got.LastError, err, want)
+				}
+			}
+		}
+		store.err, store.getErr = nil, nil
 	})
 
 	t.Run("refresh succeeds", func(t *testing.T) {

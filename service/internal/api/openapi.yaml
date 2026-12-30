@@ -1380,7 +1380,7 @@ components:
           type: string
         last_error:
           type: string
-          description: The watcher's last failed S3 check or refresh. Absent once one succeeds.
+          description: The step that failed in the watcher's last S3 check or refresh, such as "head failed"; the cause is in the log. Absent once one succeeds.
 
     TemplateApplyRequest:
       type: object
