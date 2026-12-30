@@ -91,8 +91,8 @@ func TestFilteredTargetsShareOneTextBatch(t *testing.T) {
 func TestFirstNewValueForANumberWins(t *testing.T) {
 	m := map[string]any{"text": "DC 22"}
 	var b textBatch
-	b.queue(m, "text", "22", "24")
-	b.queue(m, "text", "22", "30")
+	b.queue(m, "text", true, "22", "24")
+	b.queue(m, "text", true, "22", "30")
 	b.flush()
 	if m["text"] != "DC 24" {
 		t.Errorf("text %q", m["text"])
@@ -102,17 +102,54 @@ func TestFirstNewValueForANumberWins(t *testing.T) {
 func TestReplaceNumbers(t *testing.T) {
 	news := map[string]string{"27": "29", "29": "31", "-1": "1"}
 	for in, want := range map[string]string{
-		"27/29": "29/31", "27 27": "29 29", "127 270 27": "127 270 29", "5-1": "5-1", "-1, x": "1, x", "": "",
+		"27/29": "29/31", "27 27": "29 29", "127 270 27": "127 270 29", "5-1": "5-1", "27-1": "29-1", "-1, x": "1, x", "": "",
+		"DC 27, 27 feet": "DC 27, 29 feet",
 	} {
-		if got := replaceNumbers(in, `[^\d]`, news); got != want {
+		if got := replaceNumbers(in, nil, news); got != want {
 			t.Errorf("replaceNumbers(%q) = %q, want %q", in, got, want)
 		}
 	}
 	for in, want := range map[string]string{
-		"DC 27, 27 feet": "DC 29, 27 feet", "27 feet, DC 27": "27 feet, DC 29", "DC 27/DC 29": "DC 29/DC 31",
+		"DC 27, 27 feet": "DC 29, 27 feet", "27 feet, DC 27": "27 feet, DC 29", "DC 27/DC 29": "DC 29/DC 31", "DC 27/29": "DC 29/31",
 	} {
-		if got := replaceNumbers(in, "DC ", news); got != want {
-			t.Errorf("replaceNumbers(%q) after DC = %q, want %q", in, got, want)
+		if got := replaceNumbers(in, news, nil); got != want {
+			t.Errorf("replaceNumbers(%q) for a dc = %q, want %q", in, got, want)
+		}
+	}
+	if got := replaceNumbers("DC 27, 27 feet", map[string]string{"27": "29"}, map[string]string{"27": "37"}); got != "DC 29, 37 feet" {
+		t.Errorf("both kinds: %q", got)
+	}
+}
+
+// 521-engine's test/templates.test.js has the same cases.
+func TestADCChangeRewritesOnlyDCs(t *testing.T) {
+	for _, c := range []struct {
+		dc         float64
+		text, want string
+	}{
+		{30, "Fire in a 30-foot cone (DC 30 basic Reflex save), then a 30 foot line.", "Fire in a 30-foot cone (DC 32 basic Reflex save), then a 30 foot line."},
+		{24, "It can't use it again for 24 hours. DC 24 Will.", "It can't use it again for 24 hours. DC 26 Will."},
+		{40, "It can Escape, but the DC to do so is 40, rather than its Athletics DC.", "It can Escape, but the DC to do so is 42, rather than its Athletics DC."},
+		{18, "the DC for its Stench ability increases to 18 and its Stealth bonus drops.", "the DC for its Stench ability increases to 20 and its Stealth bonus drops."},
+		{29, "DC of 29, DC is 29, DC 29", "DC of 31, DC is 31, DC 31"},
+		{40, "DC 40, 6d6 acid, Escape DC 40, Rupture 40", "DC 42, 6d6 acid, Escape DC 42, Rupture 40"},
+		{40, "The cyst has AC 40, 50 HP.", "The cyst has AC 40, 50 HP."},
+		{30, "It uses its own DC, pulling the target up to 30 feet closer.", "It uses its own DC, pulling the target up to 30 feet closer."},
+		{20, "The flat check to stop the bleeding starts at DC 20.", "The flat check to stop the bleeding starts at DC 20."},
+		{20, "The DC of the flat check to stop the bleeding starts at 20.", "The DC of the flat check to stop the bleeding starts at 20."},
+		{16, "if the caster succeeds at a DC 16 secret flat check.", "if the caster succeeds at a DC 16 secret flat check."},
+		{15, "It can attempt an additional flat DC 15 check.", "It can attempt an additional flat DC 15 check."},
+		{5, "a flat check with a DC equal to 5 + its level", "a flat check with a DC equal to 5 + its level"},
+		{19, "(DC 19 basic Reflex save), after which it must attempt a DC 15 flat check", "(DC 21 basic Reflex save), after which it must attempt a DC 15 flat check"},
+		{15, "A DC 15 Will save; on a failure, a DC 15 flat check.", "A DC 17 Will save; on a failure, a DC 15 flat check."},
+		{22, "a DC 15 flat check and then a DC 22 Will save", "a DC 15 flat check and then a DC 24 Will save"},
+		{1, "a DC 11 flat check (the DC of this flat check increases by 1 each round)", "a DC 11 flat check (the DC of this flat check increases by 1 each round)"},
+		{21, "must succeed at a DC 21 Will save or become flat-footed. Flat-footed creatures: DC 21.", "must succeed at a DC 23 Will save or become flat-footed. Flat-footed creatures: DC 23."},
+	} {
+		a := map[string]any{"text": c.text, "effect": c.text, "saving_throw": saves(c.dc)}
+		adjustDCs(a, 2)
+		if a["text"] != c.want || a["effect"] != c.want {
+			t.Errorf("text %q, effect %q, want %q", a["text"], a["effect"], c.want)
 		}
 	}
 }

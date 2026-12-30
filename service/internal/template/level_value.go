@@ -156,7 +156,7 @@ func moveLevelValue(m map[string]any, from, to float64, texts *textBatch) {
 	m["value"] = moved
 	for key := range m {
 		if displayTextKeys[key] {
-			texts.queue(m, key, formatNum(old), formatNum(moved))
+			texts.queue(m, key, false, formatNum(old), formatNum(moved))
 		}
 	}
 }

@@ -904,15 +904,17 @@ func applyAdjustment(statBlock map[string]any, rv ResolvedValue, eff Effect, tex
 
 // textEdit is one text field whose rendered numbers follow changed values.
 type textEdit struct {
-	m    map[string]any
-	key  string
-	news map[string]string // old number → new
+	m   map[string]any
+	key string
+	// old number → new: a dc's are written only where the text has a DC (see isDCAt), any other value's only where
+	// it hasn't.
+	dcs, others map[string]string
 }
 
 // textBatch holds the text rewrites of one effect group. They are applied
 // together, in one pass per field, so that a number one of them writes isn't
 // rewritten by the next: Elite on saves of DC 27 and 29 must not give 31 twice.
-type textBatch []textEdit
+type textBatch []*textEdit
 
 // add queues the rewrite of oldVal in the text of the changed number's parent
 // and of every map above it on the target path. Only display text is touched
@@ -921,11 +923,11 @@ func (b *textBatch) add(statBlock map[string]any, target string, rv ResolvedValu
 	if oldVal == newVal {
 		return
 	}
-	old := formatNum(oldVal)
+	isDC := rv.Key == "dc"
 	for _, m := range collectAncestorMaps(statBlock, target, rv.Parent) {
 		for key := range m {
-			if displayTextKeys[key] || rv.Key == "dc" && dcTextKeys[key] {
-				b.queue(m, key, old, formatNum(newVal))
+			if displayTextKeys[key] || isDC && dcTextKeys[key] {
+				b.queue(m, key, isDC, formatNum(oldVal), formatNum(newVal))
 			}
 		}
 	}
@@ -933,48 +935,84 @@ func (b *textBatch) add(statBlock map[string]any, target string, rv ResolvedValu
 
 // queue adds old → new to the rewrites of m[key]. The first new value for an
 // old one wins.
-func (b *textBatch) queue(m map[string]any, key, old, new string) {
+func (b *textBatch) queue(m map[string]any, key string, isDC bool, old, new string) {
+	e := b.edit(m, key)
+	news := e.others
+	if isDC {
+		news = e.dcs
+	}
+	if _, ok := news[old]; !ok {
+		news[old] = new
+	}
+}
+
+// edit returns the edit of m[key], adding it when there is none yet.
+func (b *textBatch) edit(m map[string]any, key string) *textEdit {
 	for _, e := range *b {
 		if e.key == key && sameMap(e.m, m) {
-			if _, ok := e.news[old]; !ok {
-				e.news[old] = new
-			}
-			return
+			return e
 		}
 	}
-	*b = append(*b, textEdit{m, key, map[string]string{old: new}})
+	e := &textEdit{m, key, map[string]string{}, map[string]string{}}
+	*b = append(*b, e)
+	return e
 }
 
 func (b textBatch) flush() {
 	for _, e := range b {
-		lead := `[^\d]`
-		if dcTextKeys[e.key] {
-			lead = `DC `
-		}
 		if s, ok := e.m[e.key].(string); ok {
-			e.m[e.key] = replaceNumbers(s, lead, e.news)
+			e.m[e.key] = replaceNumbers(s, e.dcs, e.others)
 		}
 	}
 }
 
-// replaceNumbers swaps each whole number in news that follows lead. The search
-// resumes right after a number, so "27/29" finds both.
-func replaceNumbers(s, lead string, news map[string]string) string {
-	olds := make([]string, 0, len(news))
-	for old := range news {
-		olds = append(olds, regexp.QuoteMeta(old))
-	}
-	pattern := regexp.MustCompile(lead + `(` + strings.Join(olds, "|") + `)(?:$|[^\d])`)
-	var out strings.Builder
-	s = " " + s // so a number at the start has something before it
-	for {
-		m := pattern.FindStringSubmatchIndex(s)
-		if m == nil {
-			return (out.String() + s)[1:]
+// replaceNumbers swaps each whole number in s for its new one: from dcs where it is a DC, else from others.
+func replaceNumbers(s string, dcs, others map[string]string) string {
+	var olds []string
+	for _, news := range []map[string]string{dcs, others} {
+		for old := range news {
+			olds = append(olds, regexp.QuoteMeta(old))
 		}
-		out.WriteString(s[:m[2]] + news[s[m[2]:m[3]]])
-		s = s[m[3]:]
 	}
+	pattern := regexp.MustCompile(`[^\d](` + strings.Join(olds, "|") + `)(?:$|[^\d])`)
+	s = " " + s // so a number at the start has something before it
+	var out strings.Builder
+	done := 0 // s up to here is in out
+	for at := 0; ; {
+		m := pattern.FindStringSubmatchIndex(s[at:])
+		if m == nil {
+			return (out.String() + s[done:])[1:]
+		}
+		start, end := at+m[2], at+m[3]
+		news := others
+		if isDCAt(s[:start], s[end:]) {
+			news = dcs
+		}
+		if n, ok := news[s[start:end]]; ok {
+			out.WriteString(s[done:start] + n)
+			done = end
+		}
+		at = end // not past the character after it, so "27/29" finds both
+	}
+}
+
+// Whether a number in a text is a DC, by what stands before and after it. 521-engine's pf2e/templates.js has the same
+// patterns.
+var (
+	// "DC" with no digit or stop between, so "DC 30", "the DC to Escape is 29" and both of "DC 27/29".
+	dcLead = regexp.MustCompile(`\bDC\b[^\d.,;|\n]*(?:\d+/)?$`)
+	// A flat check's DC is fixed: "flat check ... DC 20", "flat DC 15 check", "DC 16 secret flat check".
+	flatBefore = regexp.MustCompile(`(?i)\bflat (?:DC |check[^.;|\n]*)$`)
+	// Unless that check has had its own: "a DC 15 flat check, then a DC 22 Will save".
+	flatDone  = regexp.MustCompile(`(?i)\bDC \d+ (?:[\w-]+ )?flat check[^.;|\n]*\bDC $`)
+	flatAfter = regexp.MustCompile(`(?i)^ (?:[\w-]+ )?flat check`)
+)
+
+func isDCAt(before, after string) bool {
+	if !dcLead.MatchString(before) || flatAfter.MatchString(after) {
+		return false
+	}
+	return !flatBefore.MatchString(before) || flatDone.MatchString(before)
 }
 
 // collectAncestorMaps walks a JSONPath and collects all map[string]any objects
@@ -1671,7 +1709,7 @@ var diceFormula = regexp.MustCompile(`^(\d+)d(\d+)([+-]\d+)?$`)
 var displayTextKeys = map[string]bool{"name": true, "text": true, "formula": true}
 
 // dcTextKeys are the ability sentences that repeat a save's DC. They hold other
-// numbers too, so only a changed dc is synced there, and only after "DC ".
+// numbers too, so only a changed dc is synced there.
 var dcTextKeys = map[string]bool{
 	"effect": true, "success": true, "failure": true, "critical_success": true, "critical_failure": true,
 }
