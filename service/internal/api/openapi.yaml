@@ -1597,7 +1597,7 @@ components:
 
             A number that equals the creature's level, half of it or twice it
             is marked on the item: `level_value: {times: 0.5 | 1 | 2, minimum: N}`
-            (minimum defaults to 0). add_item works out `value` from it, so
+            (rounded down; minimum defaults to 0). add_item works out `value` from it, so
             the item has no `value` and the effect no `value_from`; in
             add_items the item has its `value`. The mark stays on the creature,
             and every later level change moves `value` by the difference. A bad

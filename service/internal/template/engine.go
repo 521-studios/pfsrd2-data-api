@@ -538,17 +538,10 @@ func setMovementName(item map[string]any, computed any) {
 // "value"), for every apply path: single-target and wildcard alike. skip
 // means the effect has nothing to apply on this creature.
 func withComputedValue(statBlock map[string]any, eff Effect) (Effect, bool, error) {
-	if m := eff.ItemMap(); eff.Operation == "add_item" && isMarked(m) {
-		value, ok, err := levelValueOf(statBlock, m)
-		if err != nil || !ok {
-			return eff, !ok, err
-		}
-		item := maps.Clone(m)
-		item["value"] = value
-		eff.Item = item
-		return eff, false, nil
-	}
-	if eff.ValueFrom == "" {
+	switch {
+	case takesLevelValue(eff):
+		return withLevelValue(statBlock, eff)
+	case eff.ValueFrom == "":
 		return eff, false, nil
 	}
 	computed, err := evaluateValueFrom(statBlock, eff.ValueFrom, eff.Minimum)

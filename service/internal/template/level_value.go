@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"maps"
 	"math"
+	"slices"
 )
 
 // levelValueKey marks an item whose number print makes equal to the creature's level, half of it or twice it
@@ -58,48 +59,63 @@ func eachMarked(v any, fn func(map[string]any)) {
 }
 
 // checkLevelValues fails a change on a bad mark in what it adds, before anything in it applies (as checkRemovals
-// does). Only an add_item's own item has its value worked out, so any other marked item needs one.
+// does).
 func checkLevelValues(effects []Effect, pool, sections []any) error {
 	var errs []error
 	for _, eff := range effects {
-		added := map[string][]any{}
-		switch eff.Operation {
-		case "add_item":
-			added[""] = []any{eff.Item}
-		case "add_items":
-			added, _ = collectPoolItems(eff, pool, sections) // applying it reports the error
-		}
-		for _, items := range added {
-			eachMarked(items, func(m map[string]any) {
-				_, err := readLevelValue(m)
-				_, hasValue := m["value"]
-				_, isNumber := numericItemValue(m)
-				computed := eff.Operation == "add_item" && sameMap(m, eff.Item)
-				switch {
-				case err != nil:
-				case computed && (hasValue || eff.ValueFrom != ""):
-					err = fmt.Errorf("level_value on %q: it can't also have a value or value_from", abilityName(m))
-				case !computed && !isNumber:
-					err = fmt.Errorf("level_value on %q: it has no value", abilityName(m))
-				}
-				errs = append(errs, err)
-			})
-		}
+		eachMarked(addedItems(eff, pool, sections), func(m map[string]any) { errs = append(errs, checkMark(m, eff)) })
 	}
 	return errors.Join(errs...)
 }
 
-// levelValueOf is a marked item's value on this creature. One with no level gets the minimum, or, if the mark
-// has none, nothing.
-func levelValueOf(statBlock, item map[string]any) (value float64, ok bool, err error) {
-	lv, err := readLevelValue(item)
+func addedItems(eff Effect, pool, sections []any) []any {
+	switch eff.Operation {
+	case "add_item":
+		return []any{eff.Item}
+	case "add_items":
+		byTarget, _ := collectPoolItems(eff, pool, sections) // applying it reports the error
+		return slices.Concat(slices.Collect(maps.Values(byTarget))...)
+	}
+	return nil
+}
+
+// checkMark checks a marked item that eff adds. Only an add_item's own item has its value worked out, so any other
+// needs one.
+func checkMark(m map[string]any, eff Effect) error {
+	if _, err := readLevelValue(m); err != nil {
+		return err
+	}
+	if eff.Operation == "add_item" && sameMap(m, eff.Item) {
+		if _, ok := m["value"]; ok || eff.ValueFrom != "" {
+			return fmt.Errorf("level_value on %q: it can't also have a value or value_from", abilityName(m))
+		}
+		return nil
+	}
+	if _, ok := numericItemValue(m); !ok {
+		return fmt.Errorf("level_value on %q: it has no value", abilityName(m))
+	}
+	return nil
+}
+
+func takesLevelValue(eff Effect) bool { return eff.Operation == "add_item" && isMarked(eff.ItemMap()) }
+
+// withLevelValue is withComputedValue for a marked item. On a creature with no level the value is the minimum, or, if
+// the mark has none, the effect is skipped.
+func withLevelValue(statBlock map[string]any, eff Effect) (Effect, bool, error) {
+	lv, err := readLevelValue(eff.ItemMap())
 	if err != nil {
-		return 0, false, err
+		return eff, false, err
 	}
+	value := lv.minimum
 	if level, ok := creatureLevel(statBlock); ok {
-		return lv.at(level), true, nil
+		value = lv.at(level)
+	} else if !lv.hasMinimum {
+		return eff, true, nil
 	}
-	return lv.minimum, lv.hasMinimum, nil
+	item := maps.Clone(eff.ItemMap())
+	item["value"] = value
+	eff.Item = item
+	return eff, false, nil
 }
 
 func creatureLevel(statBlock map[string]any) (float64, bool) {

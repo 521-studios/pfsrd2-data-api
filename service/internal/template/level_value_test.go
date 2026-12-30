@@ -79,6 +79,7 @@ func TestLevelValue(t *testing.T) {
 		"the mark's own minimum is higher":     {"2", has(resist(`"value":2`)), []string{add(mark(`"times":1,"minimum":6`))}, has(resist(`"value":6,` + mark(`"times":1,"minimum":6`)))},
 		"two marks, the higher's stays":        {"5", has(resist(`"value":5,` + one)), []string{add(mark(`"times":2`))}, has(resist(`"value":10,` + mark(`"times":2`)))},
 		"two marks, the first is higher":       {"5", has(resist(`"value":10,` + mark(`"times":2`))), []string{add(one)}, has(resist(`"value":10,` + mark(`"times":2`)))},
+		"two marks, a tie keeps the first":     {"5", has(resist(`"value":5,` + one)), []string{add(mark(`"times":1,"minimum":2`))}, has(resist(`"value":5,` + one))},
 		"other modifiers join, each as it was": {"5", has(resist(silver + `"value":9`)), []string{add(one)}, has(resist(silver+`"value":9`) + "," + resist(`"value":5,`+one))},
 		"covered by other modifiers only":      {"5", has(resist(`"value":9`)), []string{add(silver + one)}, has(resist(`"value":9`))},
 		"merges, then drops what it covers":    {"5", has(resist(silver+`"value":5`) + "," + resist(`"value":3`)), []string{add(one)}, has(resist(`"value":5,` + mark(`"times":1,"minimum":3`)))},
@@ -149,5 +150,32 @@ func TestBadLevelValueFailsTheApply(t *testing.T) {
 				t.Error("applied, want an error")
 			}
 		})
+	}
+}
+
+// Abilities that add_items takes from the pool or a section are checked like an inline item.
+func TestBadLevelValueInAPoolOrSectionFailsTheApply(t *testing.T) {
+	for name, source := range map[string]string{
+		"pool":          "$.monster_template.abilities",
+		"pool, by name": "$.monster_template.abilities[?(@.name=='x')]",
+		"section":       "$.sections[?(@.name=='S')].abilities",
+	} {
+		for ability, wantErr := range map[string]bool{
+			`{"name":"x","value":7,"level_value":{"times":1}}`: false,
+			`{"name":"x","value":7,"level_value":{"times":3}}`: true,
+			`{"name":"x","level_value":{"times":1}}`:           true,
+		} {
+			t.Run(name+" "+ability, func(t *testing.T) {
+				var creature map[string]any
+				lvJSON(t, `{"stat_block":{"creature_type":{"level":7},"defense":{"automatic_abilities":[]}}}`, &creature)
+				var tmpl TemplateJSON
+				lvJSON(t, `{"monster_template":{"abilities":[`+ability+`],"changes":[{"change_category":"abilities","effects":[
+					{"operation":"add_items","target":"$.defense.automatic_abilities","source":"`+source+`"}]}]},
+					"sections":[{"name":"S","abilities":[`+ability+`]}]}`, &tmpl)
+				if _, err := Apply(creature, tmpl); (err != nil) != wantErr {
+					t.Errorf("err = %v, want an error: %v", err, wantErr)
+				}
+			})
+		}
 	}
 }
