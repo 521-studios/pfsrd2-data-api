@@ -363,6 +363,9 @@ func applyChange(statBlock map[string]any, change Change, pool []any, sections [
 	if err := checkRemovals(change.Effects); err != nil {
 		return err
 	}
+	if err := checkLevelValues(change.Effects, pool, sections); err != nil {
+		return err
+	}
 	oldLevel, _ := resolveScalar(statBlock, "$.creature_type.level")
 	for _, effects := range groupEffects(change.Effects) {
 		// add_items is special — it draws items from the template's ability
@@ -374,9 +377,12 @@ func applyChange(statBlock map[string]any, change Change, pool []any, sections [
 			}
 			continue
 		}
+		// Before the next group, so that an item it adds isn't moved as well.
+		level, hadLevel := creatureLevel(statBlock)
 		if err := applyEffectGroup(statBlock, effects); err != nil {
 			return err
 		}
+		moveLevelValues(statBlock, level, hadLevel)
 	}
 	shiftKnowledgeDCs(statBlock, oldLevel)
 	return nil
@@ -532,6 +538,16 @@ func setMovementName(item map[string]any, computed any) {
 // "value"), for every apply path: single-target and wildcard alike. skip
 // means the effect has nothing to apply on this creature.
 func withComputedValue(statBlock map[string]any, eff Effect) (Effect, bool, error) {
+	if m := eff.ItemMap(); eff.Operation == "add_item" && isMarked(m) {
+		value, ok, err := levelValueOf(statBlock, m)
+		if err != nil || !ok {
+			return eff, !ok, err
+		}
+		item := maps.Clone(m)
+		item["value"] = value
+		eff.Item = item
+		return eff, false, nil
+	}
 	if eff.ValueFrom == "" {
 		return eff, false, nil
 	}
@@ -1428,7 +1444,7 @@ func applyAddItem(rv ResolvedValue, eff Effect) error {
 // mergeNamed adds an item whose name arr already has. Published "add X with a
 // modifier equal to Y" semantics RAISE an existing lower value and keep a
 // higher one (Amphibious: Stingray's Athletics +5 with Stealth +7 becomes +7).
-// Non-value items (abilities, languages) keep dedup-skip semantics.
+// If either has a level_value, mergeMarked joins them. Non-value items (abilities, languages) keep dedup-skip semantics.
 func mergeNamed(arr []any, item map[string]any, name string) []any {
 	newVal, ok := numericItemValue(item)
 	if !ok {
@@ -1442,7 +1458,7 @@ func mergeNamed(arr []any, item map[string]any, name string) []any {
 		if !ok || !strings.EqualFold(abilityName(m), name) {
 			continue
 		}
-		if oldVal, hasOld := toFloat64(m["value"]); hasOld && newVal > oldVal {
+		if oldVal, hasOld := toFloat64(m["value"]); !mergeMarked(m, item) && hasOld && newVal > oldVal {
 			m["value"] = newVal
 		}
 		break
