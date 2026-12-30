@@ -89,7 +89,7 @@ func ApplyWithSelectionsResolver(creature map[string]any, tmpl TemplateJSON, cho
 		}
 	}
 
-	selections, byID := offeredSelections(changes, settled, statBlock)
+	selections, byID := offeredSelections(changes, settled, statBlock, chosen)
 
 	// NOTE: ids derive from change/effect indices — stable for a given
 	// template document. Clients storing selections long-term (deep links)
@@ -119,8 +119,9 @@ func ApplyWithSelectionsResolver(creature map[string]any, tmpl TemplateJSON, cho
 // client, keyed by a stable id the selections payload answers with. One is
 // offered only if its conditional holds on the creature as the changes left it
 // (4dqj: Air's sub-8th fly Speed at 9th). One not offered takes no default,
-// but stays in byID so a saved answer to it still applies. settled is changes after settleBaseTerms.
-func offeredSelections(changes, settled []Change, statBlock map[string]any) (selections []any, byID map[string]selectRef) {
+// but stays in byID so a saved answer to it still applies, and is listed with
+// unmet: true while chosen answers it (dguta). settled is changes after settleBaseTerms.
+func offeredSelections(changes, settled []Change, statBlock map[string]any, chosen []SelectionChoice) (selections []any, byID map[string]selectRef) {
 	selections = []any{}
 	byID = map[string]selectRef{}
 	for ci, change := range changes {
@@ -131,8 +132,9 @@ func offeredSelections(changes, settled []Change, statBlock map[string]any) (sel
 			id := fmt.Sprintf("c%d/e%d", ci, ei)
 			live := settled[ci].Effects[ei]
 			byID[id] = selectRef{change: settled[ci], eff: live}
-			if evaluateConditional(statBlock, live.Conditional, -1) {
-				selections = append(selections, selectionDoc(statBlock, id, change, eff, live))
+			unmet := !evaluateConditional(statBlock, live.Conditional, -1)
+			if listed(id, unmet, chosen) {
+				selections = append(selections, selectionDoc(statBlock, id, change, eff, live, unmet))
 			}
 		}
 	}
@@ -140,7 +142,7 @@ func offeredSelections(changes, settled []Change, statBlock map[string]any) (sel
 }
 
 // selectionDoc is one selection as the patch document lists it.
-func selectionDoc(statBlock map[string]any, id string, change Change, eff, settled Effect) map[string]any {
+func selectionDoc(statBlock map[string]any, id string, change Change, eff, settled Effect, unmet bool) map[string]any {
 	sel := map[string]any{
 		"id":              id,
 		"change_category": change.ChangeCategory,
@@ -149,6 +151,9 @@ func selectionDoc(statBlock map[string]any, id string, change Change, eff, settl
 	}
 	if eff.Conditional != "" {
 		sel["conditional"] = eff.Conditional
+	}
+	if unmet {
+		sel["unmet"] = true
 	}
 	return sel
 }
@@ -687,7 +692,7 @@ func applyRaiseTo(statBlock map[string]any, rv ResolvedValue, eff Effect, texts 
 	return applyReplace(statBlock, rv, eff, texts)
 }
 
-// withDefaultChoices answers each unanswered offered selection that marks one
+// withDefaultChoices answers each unanswered listed selection that marks one
 // option "default": true with that option (skeleton/zombie: an unanswered
 // Mindless/Not mindless pick means Not mindless, which adds Necril).
 // Caller answers always win.
@@ -2076,6 +2081,15 @@ type SelectionChoice struct {
 	// Skill answers a choose_skill selection (Corrupt's official bully):
 	// the engine templates it into the granted ability's text and name.
 	Skill string `json:"skill,omitempty"`
+}
+
+// listed reports whether the patch document lists a selection: always when its conditional holds, and when it
+// doesn't, only while chosen picks something for it. An empty answer, such as one a client sends to clear a
+// choice, picks nothing.
+func listed(id string, unmet bool, chosen []SelectionChoice) bool {
+	return !unmet || slices.ContainsFunc(chosen, func(c SelectionChoice) bool {
+		return c.ID == id && (len(c.OptionIndices) > 0 || len(c.Effects) > 0 || len(c.SpellSwaps) > 0 || strings.TrimSpace(c.Skill) != "")
+	})
 }
 
 // applySelections applies the chosen options for each answered selection,
