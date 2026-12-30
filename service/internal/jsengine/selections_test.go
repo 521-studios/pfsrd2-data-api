@@ -15,6 +15,8 @@ func TestSelectionsFollowTheirConditional(t *testing.T) {
 		answer  = `[{"id":"c1/e0","option_indices":[0]}]`
 		empty   = `[{"id":"c1/e0","option_indices":[]}]`
 		effects = `[{"id":"c1/e0","effects":[{"operation":"add_item","target":"$.offense.speed.movement","item":{"movement_type":"fly","name":"fly 25 feet","value":25}}]}]`
+		other   = `[{"id":"c2/e0","effects":[{"operation":"add_item","target":"$.offense.speed.movement","item":{"movement_type":"fly","name":"fly 25 feet","value":25}}]}]`
+		skill   = `[{"id":"c1/e0","skill":"Legal Lore"}]`
 	)
 	for _, tc := range []struct {
 		name               string
@@ -36,6 +38,8 @@ func TestSelectionsFollowTheirConditional(t *testing.T) {
 		{"answer, not offered", 9, 0, 25, byLevel, false, answer, "unmet", true},
 		{"answer, raised past it by the template", 6, 2, 25, byLevel, false, answer, "unmet", true},
 		{"answer by effects, not offered", 9, 0, 25, byLevel, false, effects, "unmet", true},
+		{"answer by skill, not offered", 9, 0, 25, byLevel, false, skill, "unmet", true},
+		{"answer to another choice, not offered", 9, 0, 25, byLevel, false, other, "", true},
 		{"empty answer, offered", 7, 0, 25, byLevel, true, empty, "met", false},
 		{"empty answer, not offered", 9, 0, 25, byLevel, true, empty, "", false},
 	} {
@@ -45,7 +49,7 @@ func TestSelectionsFollowTheirConditional(t *testing.T) {
 			tmpl := fmt.Sprintf(`{"monster_template":{"changes":[
 				{"change_category":"level","effects":[{"operation":"adjustment","target":"$.creature_type.level","value":%d}]},
 				{"change_category":"speed","effects":[{"operation":"select","target":"$.offense.speed.movement","conditional":%q,
-					"selection":{"min":0,"max":1,"options":[{"name":"fly","default":%t,"effects":[{"operation":"add_item",
+					"selection":{"action":"choose_skill","min":0,"max":1,"options":[{"name":"fly","default":%t,"effects":[{"operation":"add_item",
 						"target":"$.offense.speed.movement","item":{"movement_type":"fly","name":"fly 25 feet","value":25}}]}]}}]},
 				{"change_category":"spells","effects":[{"operation":"select","target":"$.x","selection":{"description":"always"}}]}]}}`,
 				tc.raise, tc.conditional, tc.isDefault)
