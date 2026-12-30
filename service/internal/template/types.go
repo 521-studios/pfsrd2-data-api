@@ -82,6 +82,10 @@ type Effect struct {
 
 	// Option is the index of the option this effect came from, nil if it's not a picked option's. Never data.
 	Option *int `json:"-"`
+
+	// reaches holds the increase_reach effects for every Strike applied so far, one list for the whole apply, so that a
+	// Strike added later gets them too. nil when an effect is applied on its own.
+	reaches *[]Effect
 }
 
 // ItemMap returns the Item as a map if it is one, or nil otherwise.

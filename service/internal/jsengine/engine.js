@@ -1,4 +1,4 @@
-// 521-engine commit caad08794b2069139368f29106f3c4a2299f787a
+// 521-engine commit ad883a98b9875af46b991b1d399f13b51a29c60c
 // 521-engine for goja: go run . bundle <root> in 521-engine/goja wrote this; don't edit it by hand.
 'use strict';
 const { refsOf, build } = (() => {
@@ -7677,7 +7677,7 @@ const { applyTemplate, applyTemplateResult, unitRecorder, goDiff, templateObject
 // remove_item, remove_all_except, add_strike, value_from into an item, the undead strip, and add_items from the
 // template's ability pool or sections, set_tradition_skill, and selections with spell swaps and choose_skill
 // (hgv6.4); fill, the dc_for_level and moderate_spell_dc_for_level tables, "| op ± N", and the base_has_no_dc
-// condition term (mot5).
+// condition term (mot5); add_strike's copy and extra_damage, increase_reach and "| op * N" (e9zx7).
 // templateObject() gives the same numeric changes as a game object, so explain() names the template on each.
 // Effects are data only: targets are JSONPath-like strings, conditionals a small comparison language, and
 // nothing in a template is evaluated as code.
@@ -8177,7 +8177,8 @@ function applyRemoveAllExcept(rv, eff) {
   set(rv, arr.filter((e) => isObject(e) && lowerOf(e.movement_type) === eff.movement_type.toLowerCase()));
 }
 
-// add_strike: a natural Strike copied from the melee Strike with the lowest average first damage, with the item's
+// add_strike: a natural Strike copied from the melee Strike with the lowest average first damage (item.copy "highest": the
+// highest; "agile": the highest agile one, or three-quarters of the highest when none is agile; e9zx7), with the item's
 // weapon, traits and damage type and only that first damage; skipped if a Strike's weapon already holds the weapon
 // or one of skip_if_weapons as whole words, or there is no melee Strike.
 function averageDamage(formula) {
@@ -8192,25 +8193,55 @@ function weaponContains(wp, want) {
   for (let i = 0; i + b.length <= a.length; i++) if (b.every((w, j) => a[i + j] === w)) return true;
   return false;
 }
-function applyAddStrike(rv, eff) {
+// A formula cut to three-quarters of its average (e9zx7, Impossible Lands p. 333: "three-quarters that damage"; print gives no
+// rounding, so pm-masterwork-tools ruled it): the dice stay if their own average fits, else the die steps down, then the
+// number of dice, to 1d4 at the least; what is left over is the flat bonus, rounded down. A flat number: at least 1. A cut
+// that would average more than the source (1d4 from a 1d4-1) leaves it as it is, so a copy never beats its original.
+function threeQuarters(formula) {
+  const cut = cutFormula(formula);
+  return averageDamage(cut) > averageDamage(formula) ? formula : cut;
+}
+function cutFormula(formula) {
+  const m = formula.match(DICE);
+  if (!m) return String(Math.max(1, Math.floor((Number(formula) * 3) / 4)));
+  let [count, die] = [Number(m[1]), Number(m[2])];
+  // In eighths, so nothing is rounded before the end: 3/4 of N(S+1)/2 + M.
+  const target = 3 * (count * (die + 1) + 2 * Number(m[3] ?? 0));
+  const fits = () => 4 * count * (die + 1) <= target;
+  for (const smaller of [12, 10, 8, 6, 4]) if (!fits() && smaller < die) die = smaller;
+  while (!fits() && count > 1) count--;
+  const flat = Math.max(0, Math.floor((target - 4 * count * (die + 1)) / 8));
+  return `${count}d${die}${flat ? `+${flat}` : ''}`;
+}
+const signed = (n) => (n < 0 ? String(n) : `+${n}`);
+const isAgile = (traits) => (Array.isArray(traits) ? traits : []).some((t) => isObject(t) && lowerOf(t.name) === 'agile');
+function applyAddStrike(statBlock, rv, eff) {
   const cfg = isObject(eff.item) ? eff.item : undefined;
   if (!cfg) throw new Error('add_strike requires an item config');
   const weapon = typeof cfg.weapon === 'string' ? cfg.weapon : '';
   if (weapon === '') throw new Error('add_strike: item.weapon is required');
+  if (cfg.copy !== undefined && cfg.copy !== 'highest' && cfg.copy !== 'agile') throw new Error(`add_strike: item.copy is not highest or agile: ${cfg.copy}`);
+  if (cfg.extra_damage !== undefined && !(Array.isArray(cfg.extra_damage) && cfg.extra_damage.every(isObject))) throw new Error('add_strike: item.extra_damage is not a list of damage entries');
   const actions = get(rv);
   if (!Array.isArray(actions)) return;
   const skip = [weapon, ...(Array.isArray(cfg.skip_if_weapons) ? cfg.skip_if_weapons.filter((w) => typeof w === 'string') : [])];
   const weaponOf = (w) => (isObject(w) && isObject(w.attack) && typeof w.attack.weapon === 'string' ? w.attack.weapon : '');
   if (actions.some((w) => isObject(w) && isObject(w.attack) && skip.some((x) => weaponContains(weaponOf(w), x)))) return;
-  let source;
-  let best = 0;
-  for (const w of actions) {
-    const atk = isObject(w) ? w.attack : undefined;
-    if (!isObject(atk) || atk.attack_type !== 'melee' || !Array.isArray(atk.damage) || atk.damage.length === 0) continue;
-    const avg = averageDamage(isObject(atk.damage[0]) && typeof atk.damage[0].formula === 'string' ? atk.damage[0].formula : '');
-    if (avg < 0) continue;
-    if (source === undefined || avg < best) [source, best] = [w, avg];
-  }
+  const pick = (better, only = () => true) => {
+    let source;
+    let best = 0;
+    for (const w of actions) {
+      const atk = isObject(w) ? w.attack : undefined;
+      if (!isObject(atk) || atk.attack_type !== 'melee' || !Array.isArray(atk.damage) || atk.damage.length === 0 || !only(atk)) continue;
+      const avg = averageDamage(isObject(atk.damage[0]) && typeof atk.damage[0].formula === 'string' ? atk.damage[0].formula : '');
+      if (avg < 0) continue;
+      if (source === undefined || better(avg, best)) [source, best] = [w, avg];
+    }
+    return source;
+  };
+  const higher = (a, b) => a > b;
+  const agile = cfg.copy === 'agile' ? pick(higher, (atk) => isAgile(atk.traits)) : undefined;
+  const source = agile ?? pick(cfg.copy === undefined ? (a, b) => a < b : higher);
   if (!source) return;
   const wrapper = clone(source);
   const first = source.attack.damage[0];
@@ -8223,6 +8254,17 @@ function applyAddStrike(rv, eff) {
       : isObject(t) ? [{ ...clone(t), type: 'stat_block_section' }] : [])),
     damage: [entry],
   });
+  if (cfg.copy === 'agile' && !agile) entry.formula = threeQuarters(entry.formula);
+  wrapper.attack.damage.push(...clone(cfg.extra_damage ?? []));
+  // A copy's multiple attack penalty is its own traits', not the source's.
+  const bonus = wrapper.attack.bonus;
+  if (cfg.copy !== undefined && isObject(bonus) && Array.isArray(bonus.bonuses) && bonus.bonuses.length === 3 && isNumber(bonus.bonuses[0])) {
+    const [b, step] = [bonus.bonuses[0], isAgile(wrapper.attack.traits) ? 4 : 5];
+    bonus.bonuses = [b, b - step, b - 2 * step];
+    const shown = `${signed(b - step)}/${signed(b - 2 * step)}`;
+    if (isObject(bonus.link)) for (const k of ['name', 'alt']) if (typeof bonus.link[k] === 'string') bonus.link[k] = shown;
+  }
+  for (const e of reachIncreases.get(statBlock) ?? []) increaseReach(wrapper.attack, e);
   set(rv, [...actions, wrapper]);
 }
 
@@ -8370,6 +8412,31 @@ function applySetReach(rv, eff) {
   if (reach && !found) attack.traits = [...(traits ?? []), { ...clone(reach), value: `${baseline} feet` }];
 }
 
+// increase_reach: every melee Strike's reach grows by value feet (e9zx7). No number on the Reach trait is the weapon
+// trait's 10 feet (Core Rulebook p. 283); no Reach trait is 5 feet, so the item, the Reach trait, is added. Text after the
+// number stays. One on every Strike is kept for the creature, so a Strike added after it gets it too: the order of the
+// picks doesn't matter.
+const reachIncreases = new WeakMap();
+function increaseReach(attack, eff) {
+  if (attack.attack_type !== 'melee') return;
+  const reaches = (Array.isArray(attack.traits) ? attack.traits : []).filter((t) => isObject(t) && t.name === 'Reach');
+  if (!reaches.length) attack.traits = [...(Array.isArray(attack.traits) ? attack.traits : []), { ...clone(eff.item), value: `${5 + eff.value} feet` }];
+  for (const t of reaches) {
+    const m = /^\s*(\d+)(?:\s*feet)?(.*)$/s.exec(t.value ?? '10');
+    if (m) t.value = `${Number(m[1]) + eff.value} feet${m[2]}`;
+    else warn(`increase_reach: a Reach of ${JSON.stringify(t.value)} has no number of feet`);
+  }
+}
+function applyIncreaseReach(statBlock, rv, eff) {
+  if (!Number.isInteger(eff.value) || eff.value <= 0 || eff.value_from) throw new Error(`increase_reach value is not a whole number of feet: ${eff.value_from ?? eff.value}`);
+  if (!isObject(eff.item)) throw new Error('increase_reach requires item to be the Reach trait object');
+  if (/\[\*\]\.attack$/.test(eff.target)) {
+    if (!reachIncreases.has(statBlock)) reachIncreases.set(statBlock, new Set());
+    reachIncreases.get(statBlock).add(eff);
+  }
+  if (isObject(get(rv))) increaseReach(get(rv), eff);
+}
+
 // set_tradition_skill: the skill of each of the creature's spell traditions (Arcana, Nature, Occultism, Religion)
 // takes the value, added if missing; a creature with no tradition is left alone, and the list made for it goes.
 const TRADITION_SKILLS = { arcane: 'Arcana', primal: 'Nature', occult: 'Occultism', divine: 'Religion' };
@@ -8397,7 +8464,7 @@ const OPERATIONS = {
   add_modifier: (statBlock, rv, eff) => applyAddModifier(rv, eff),
   remove_item: (statBlock, rv, eff) => applyRemoveItem(rv, eff),
   remove_all_except: (statBlock, rv, eff) => applyRemoveAllExcept(rv, eff),
-  add_strike: (statBlock, rv, eff) => applyAddStrike(rv, eff),
+  add_strike: applyAddStrike,
   replace: applyReplace,
   raise_to: applyRaiseTo,
   size_increment: applySizeIncrement,
@@ -8405,6 +8472,7 @@ const OPERATIONS = {
   replace_highest_with: (statBlock, rv, eff) => applyReplaceHighestWith(rv, eff),
   replace_one_die: (statBlock, rv, eff) => applyReplaceOneDie(rv, eff),
   set_reach: (statBlock, rv, eff) => applySetReach(rv, eff),
+  increase_reach: applyIncreaseReach,
   no_op: () => {},
   // A key with no value (absent or null) gets one; one that has a value keeps it (mot5).
   fill: (statBlock, rv, eff) => {
@@ -8413,7 +8481,7 @@ const OPERATIONS = {
   },
 };
 
-// ---- value_from: "<path>", "<path> / N", "<path> | max|min|<table>_for_level", "<path> | op / N", "<path> | op ± N" ----
+// ---- value_from: "<path>", "<path> / N", "<path> | max|min|<table>_for_level", "<path> | op / N", "<path> | op ± N", "<path> | op * N" ----
 
 class ValueFromMissing extends Error {}
 class ValueFromShape extends Error {}
@@ -8470,6 +8538,14 @@ function evaluateValueFrom(statBlock, expr, minimum) {
   if (pipe >= 0) {
     const path = expr.slice(0, pipe).trim();
     const [op, plus] = splitPlus(expr.slice(pipe + 3).trim());
+    // An exact fraction, "increase their HP by 1/10" (e9zx7): rounded down to a whole number, at least 1. The billionth is for
+    // products such as 100 * 0.29, which come out just under the whole number.
+    const times = op.indexOf(' * ');
+    if (times >= 0) {
+      const factor = parseRHS(op.slice(times + 3).trim());
+      if (!isNumber(factor) || factor <= 0) throw new Error(`invalid factor in value_from: ${op}`);
+      return floor(Math.max(1, Math.floor(aggregate(statBlock, path, op.slice(0, times).trim()) * factor + 1e-9)));
+    }
     const slash = op.indexOf(' / ');
     if (slash >= 0) {
       const divisor = divisorOf(op.slice(slash + 3)); // as Go: a bad divisor fails before the path is looked at

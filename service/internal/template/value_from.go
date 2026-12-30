@@ -29,6 +29,7 @@ var ErrValueFromShape = errors.New("value_from values have wrong shape")
 //	$.path[*].field | max / 2      — aggregate, then divide (5-foot floor)
 //	$.path[?(@.x=='y')].field / 2 — single value divided by 2 (5-foot floor)
 //	$.path | high_for_level        — lookup from a table by the creature's level
+//	$.path[*].field | max * 0.1    — aggregate, then an exact fraction, rounded down, at least 1
 //	$.path | dc_for_level + 2      — any of the piped forms, plus or minus N
 //
 // The minimum applies to every numeric result, last. Divisions floor to the
@@ -75,11 +76,14 @@ func evaluateDivided(statBlock map[string]any, path, by string) (float64, error)
 	return divideToFive(val, divisor), err
 }
 
-// evaluatePiped evaluates what follows the pipe: "op", "op / N", "op + N" or "op - N".
+// evaluatePiped evaluates what follows the pipe: "op", "op / N", "op * N", "op + N" or "op - N".
 func evaluatePiped(statBlock map[string]any, path, op string) (float64, error) {
 	op, plus, err := splitPlus(op)
 	if err != nil {
 		return 0, err
+	}
+	if name, by, times := strings.Cut(op, " * "); times {
+		return evaluateFraction(statBlock, path, strings.TrimSpace(name), by)
 	}
 	// "max / 2" — aggregate then divide (sandbound: half the fastest speed)
 	name, by, divides := strings.Cut(op, " / ")
@@ -93,6 +97,17 @@ func evaluatePiped(statBlock map[string]any, path, op string) (float64, error) {
 	}
 	num, err := evaluateAggregateOp(statBlock, path, strings.TrimSpace(name))
 	return divideToFive(num, divisor), err
+}
+
+// evaluateFraction is "increase their HP by 1/10": an exact fraction, rounded down to a whole number, at least 1.
+func evaluateFraction(statBlock map[string]any, path, op, by string) (float64, error) {
+	factor, ok := toFloat64(parseRHS(strings.TrimSpace(by)))
+	if !ok || math.IsNaN(factor) || math.IsInf(factor, 0) || factor <= 0 {
+		return 0, fmt.Errorf("invalid factor in value_from: %s * %s", op, by)
+	}
+	num, err := evaluateAggregateOp(statBlock, path, op)
+	// The billionth is for products such as 100 * 0.29, which come out just under the whole number.
+	return max(1, math.Floor(num*factor+1e-9)), err
 }
 
 // splitPlus splits "op + N" or "op - N" into the operator and the signed N, 0 when there is none.
