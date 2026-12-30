@@ -1003,16 +1003,14 @@ var (
 	dcLead = regexp.MustCompile(`\bDC\b[^\d.,;|\n]*(?:\d+/)?$`)
 	// A flat check's DC is fixed: "flat check ... DC 20", "flat DC 15 check", "DC 16 secret flat check".
 	flatBefore = regexp.MustCompile(`(?i)\bflat (?:DC |check[^.;|\n]*)$`)
-	// Unless that check has had its own: "a DC 15 flat check, then a DC 22 Will save".
-	flatDone  = regexp.MustCompile(`(?i)\bDC \d+ (?:[\w-]+ )?flat check[^.;|\n]*\bDC $`)
+	// "A DC 15 flat check, or a DC 20 Will save": a flat check that has its DC already doesn't take the next one.
+	flatDone  = regexp.MustCompile(`(?i)\bDC \d+ (?:[\w-]+ )?flat check`)
 	flatAfter = regexp.MustCompile(`(?i)^ (?:[\w-]+ )?flat check`)
 )
 
 func isDCAt(before, after string) bool {
-	if !dcLead.MatchString(before) || flatAfter.MatchString(after) {
-		return false
-	}
-	return !flatBefore.MatchString(before) || flatDone.MatchString(before)
+	return dcLead.MatchString(before) && !flatBefore.MatchString(flatDone.ReplaceAllString(before, "")) &&
+		!flatAfter.MatchString(after)
 }
 
 // collectAncestorMaps walks a JSONPath and collects all map[string]any objects

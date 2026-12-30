@@ -78,12 +78,12 @@ func TestEachAbilityFollowsItsOwnSave(t *testing.T) {
 }
 
 func TestFilteredTargetsShareOneTextBatch(t *testing.T) {
-	a := map[string]any{"text": "DC 27, or DC 29 at night", "saving_throw": saves(27, 29)}
+	a := map[string]any{"text": "DC 27, or DC 29 at night; range 27 feet", "saving_throw": saves(27, 29)}
 	eff := Effect{Operation: "adjustment", Target: "$.ability.saving_throw[?(@.save_type=='Will')].dc", Value: 2.0}
 	if err := applySingleEffect(map[string]any{"ability": a}, eff, -1); err != nil {
 		t.Fatal(err)
 	}
-	if a["text"] != "DC 29, or DC 31 at night" {
+	if a["text"] != "DC 29, or DC 31 at night; range 27 feet" {
 		t.Errorf("text %q", a["text"])
 	}
 }
@@ -144,6 +144,8 @@ func TestADCChangeRewritesOnlyDCs(t *testing.T) {
 		{15, "A DC 15 Will save; on a failure, a DC 15 flat check.", "A DC 17 Will save; on a failure, a DC 15 flat check."},
 		{22, "a DC 15 flat check and then a DC 22 Will save", "a DC 15 flat check and then a DC 24 Will save"},
 		{1, "a DC 11 flat check (the DC of this flat check increases by 1 each round)", "a DC 11 flat check (the DC of this flat check increases by 1 each round)"},
+		{22, "a DC 15 flat check, and the DC to Escape is 22", "a DC 15 flat check, and the DC to Escape is 24"},
+		{10, "a DC 15 flat check, but with help the flat check is DC 10", "a DC 15 flat check, but with help the flat check is DC 10"},
 		{21, "must succeed at a DC 21 Will save or become flat-footed. Flat-footed creatures: DC 21.", "must succeed at a DC 23 Will save or become flat-footed. Flat-footed creatures: DC 23."},
 	} {
 		a := map[string]any{"text": c.text, "effect": c.text, "saving_throw": saves(c.dc)}
