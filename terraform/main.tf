@@ -87,6 +87,15 @@ resource "aws_iam_policy" "lambda_s3" {
           "${aws_s3_bucket.data.arn}/images/*",
         ]
       },
+      {
+        # Without this S3 answers 403, not 404, for a missing key, and the API
+        # returns 500. An s3:prefix condition would bring the 403 back: a
+        # GetObject request has no prefix to match.
+        Sid      = "LambdaMissingKeyIs404"
+        Effect   = "Allow"
+        Action   = ["s3:ListBucket"]
+        Resource = aws_s3_bucket.data.arn
+      },
     ]
   })
 
