@@ -1,4 +1,4 @@
-// 521-engine commit 8786b14289b16794edc90245fd1b183411e9ddd8
+// 521-engine commit 2b693517aaf615a5e203ccff71b2222260a74bf4
 // 521-engine for goja: go run . bundle <root> in 521-engine/goja wrote this; don't edit it by hand.
 'use strict';
 const { refsOf, build } = (() => {
@@ -7,12 +7,41 @@ const { refsOf, build } = (() => {
 // count, pool, filter and repeat only marks. A failed resolve drops its cause and resolves again, never the build.
 
 
+
 const CAP = 2000; // applications; a guess, to be set by measuring (doc 14 §9)
+// A user-written record (doc 14 §7): a copy a step carries ({ json, lab }), or one the server named user:<lab id>.
+// Any ref that carries its record as json is a user's copy, whatever its id or lab (521-Architect, #128).
+// A composed item (fc82.23, content-ref.md) is homemade only if its base is: its own json is a cache the engine never reads.
+const isUser = (record, ref) => (composed(ref) ? isUser(record, ref.base) : ref?.json !== undefined || ref?.lab !== undefined || (typeof record?.id === 'string' && record.id.startsWith('user:')));
 const NAME = /^[a-z][a-z0-9_]*$/;
 const isRef = (pick) => pick !== null && typeof pick === 'object' && !('value' in pick) && !('number' in pick);
 // An entry, whatever its version (distinct); and a ref, which pins a version (refsOf fetches each version).
-const entryOf = (ref) => ref.entry_id ?? ref.game_id ?? ref.id ?? JSON.stringify(ref);
-const keyOf = (ref) => `${entryOf(ref)}@${ref.version ?? ''}`;
+// A composed item (fc82.23): { base, modifications, json } as content-ref.md has it, each modification an item_effect, or
+// the older { effect_game_id, … } Encounter Builder still writes. Its key is its base's and, in order, each effect's
+// entry, version, grade and price_mode, never its json, ids, names or prices, so two copies of one sword are one fetch.
+const isObj = (x) => x !== null && typeof x === 'object' && !Array.isArray(x);
+// Only an object base with a list of modifications is composed; any other ref keys as before, so nothing here throws.
+const composed = (ref) => isObj(ref) && isObj(ref.base) && Array.isArray(ref.modifications);
+const effectKey = (m) => (!isObj(m) ? [JSON.stringify(m)] : m.kind === 'item_effect' && isObj(m.params)
+  ? [m.params.entry_id ?? m.params.game_id, m.params.version ?? '', m.params.grade ?? '', m.params.price_mode ?? 'add',
+    // What the crafter chose (fc82.28): keys sorted, so a fire suit and a cold suit are two fetches.
+    ...(isObj(m.params.choices) ? [JSON.stringify(Object.keys(m.params.choices).sort().map((k) => [k, m.params.choices[k]]))] : [])]
+  : [m.effect_entry_id ?? m.effect_game_id, '', m.grade ?? '', m.price_mode ?? 'add']);
+// Why a composed ref can't apply, or undefined: malformed, or an element this engine doesn't support yet.
+const composedFault = (ref) => {
+  if (ref.modifications.length === 0) return 'malformed step';
+  if (composed(ref.base) || Object.hasOwn(ref.base, 'modifications')) return 'not supported yet'; // a composed base
+  const ok = (m) => isObj(m) && m.json === undefined && m.lab === undefined && (m.kind === 'item_effect'
+    ? isObj(m.params) && [m.params.entry_id, m.params.game_id].some((x) => typeof x === 'string' && x !== '')
+    : m.kind === undefined && [m.effect_entry_id, m.effect_game_id].some((x) => typeof x === 'string' && x !== ''));
+  return ref.modifications.every(ok) ? undefined : 'not supported yet';
+};
+const entryOf = (ref) => (composed(ref) ? keyOf(ref) : ref.entry_id ?? ref.game_id ?? ref.id ?? JSON.stringify(ref));
+// A grade (fc82.34: an equip's variant, "Alchemist's Fire (Moderate)") is its own fetch: the host merges that grade.
+const keyOf = (ref) => (composed(ref) ? `${keyOf(ref.base)}+${JSON.stringify(ref.modifications.map(effectKey))}` : `${entryOf(ref)}@${ref.version ?? ''}`)
+  + (typeof ref?.variant === 'string' ? `#${JSON.stringify(ref.variant)}` : '');
+// An equip's item, with its grade on the ref when the step names one; undefined when the grade isn't a non-empty string.
+const equipRef = (p) => (p?.variant === undefined ? p?.item : typeof p.variant === 'string' && p.variant !== '' && isObj(p.item) ? { ...p.item, variant: p.variant } : undefined);
 const cmp = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 const fill = (s, key, value) => (typeof s === 'string' ? s.replaceAll(key, () => value) : s);
 // A record's effects with key ({pick} or {new}) filled in target, from, args and an entry's id (fc82.2).
@@ -26,26 +55,61 @@ const own = (o, k) => (o !== null && typeof o === 'object' && Object.hasOwn(o, k
 // What a choice takes: a number, a value (options, effects or a list), or else a record.
 const kindOf = (c) => (c.number ? 'number' : c.options || c.effects || c.from?.list !== undefined ? 'value' : 'record');
 const SKIP = Symbol('skip'); // a filter value that can't be read: not checked
+// A give's record (fc82.19 c): a ref the host fetches, or { json } written in the step itself, which isn't fetched.
+const inline = (r) => r !== null && typeof r === 'object' && 'json' in r && r.lab === undefined && !composed(r);
+const givenRef = (s) => (isRef(s.params?.record) && !inline(s.params.record) ? s.params.record : undefined);
+// Each mark's kind (fc82.19, 521-Architect): rule, a departure from the book a GM may approve (red until then); ask, a
+// pick that needs the GM's say on access; fault, something wrong with the records or the build; info, nothing broken.
+const KIND = {
+  off_list: 'rule', off_book: 'rule', over_count: 'rule', over_pool: 'rule', over_max: 'rule', not_distinct: 'rule', repeated: 'rule', given: 'rule', homemade: 'rule', crossed_out: 'rule',
+  superseded: 'info', already_has: 'info',
+};
+const ASK = 'needs access, ask your GM';
+// A note's subject: exactly one of { app }, { node } or { list, entry }, each a non-empty string, and its text.
+const noteOn = (p) => {
+  const on = p?.on;
+  if (on === null || typeof on !== 'object' || typeof p.text !== 'string' || p.text === '') return undefined;
+  const keys = Object.keys(on).sort().join();
+  const ok = (k) => typeof on[k] === 'string' && on[k] !== '';
+  return (keys === 'app' && ok('app')) || (keys === 'node' && ok('node')) || (keys === 'entry,list' && ok('list') && ok('entry')) ? on : undefined;
+};
+// A cross step's subject (fc82.20): { app } or { app, line }, line an effect as its record writes it, unfilled.
+const crossOn = (p) => {
+  const on = p?.on;
+  if (on === null || typeof on !== 'object' || typeof on.app !== 'string' || on.app === '') return undefined;
+  const keys = Object.keys(on).sort().join();
+  return keys === 'app' || (keys === 'app,line' && on.line !== null && typeof on.line === 'object' && !Array.isArray(on.line)) ? on : undefined;
+};
+// JSON with every object's keys sorted, so two lines match whatever their key order.
+const canon = (x) => JSON.stringify(x, (k, v) => (v !== null && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.keys(v).sort().map((n) => [n, v[n]])) : v));
 const slotOf = (slot) => [slot.slice(0, slot.lastIndexOf('/')), slot.slice(slot.lastIndexOf('/') + 1)];
 
 // Every record the build can need, for the host to fetch in one batch: the steps' picks and items, and the grants of
 // the root and of every record loadRecord already has (a published record's grants ship in its overlay, doc 14 §6).
 function refsOf(root, steps, loadRecord = () => undefined) {
   const refs = new Map();
-  const visit = (record) => {
-    for (const g of record?.grants ?? []) {
+  // A user record that fails checkUserRecord is skipped: build() waits on it with the errors (521-Architect, #130).
+  const visit = (record, ref) => {
+    if (record === null || typeof record !== 'object') return;
+    if (isUser(record, ref) && !checkUserRecord(record).ok) return;
+    for (const g of record.grants ?? []) {
       if (refs.has(keyOf(g.ref))) continue;
       refs.set(keyOf(g.ref), g.ref);
-      visit(loadRecord(g.ref));
+      visit(loadRecord(g.ref), g.ref);
     }
   };
   visit(root);
   for (const s of steps) {
-    const ref = s.kind === 'equip' ? s.params?.item : isRef(s.params?.pick) ? s.params.pick : undefined;
+    const item = s.params?.item;
+    const badItem = isObj(item) && Object.hasOwn(item, 'base') && (!composed(item) || composedFault(item));
+    const ref = s.kind === 'equip' ? (badItem ? undefined : equipRef(s.params)) : s.kind === 'give' ? givenRef(s)
+      : isRef(s.params?.pick) && !composed(s.params.pick) ? s.params.pick : undefined;
     if (ref && !refs.has(keyOf(ref))) {
       refs.set(keyOf(ref), ref);
-      visit(loadRecord(ref));
+      visit(loadRecord(ref), ref);
     }
+    // A record written in a give step isn't fetched, but what it grants is.
+    if (s.kind === 'give' && inline(s.params?.record)) visit(s.params.record.json, s.params.record);
   }
   return [...refs.values()];
 }
@@ -53,7 +117,7 @@ function refsOf(root, steps, loadRecord = () => undefined) {
 // loadRecord(ref): the record, null (no such record) or undefined (not fetched yet). options: registry (compute
 // modules), lists ({ skills: [...] }: the lists a filter may name; an entry is an id, or { id, name } where the id
 // alone can't give the printed name: 'mi_go' is "Mi-Go" (fc82.1)).
-function build(root, steps, loadRecord, { registry, lists = {} } = {}) {
+function build(root, steps, loadRecord, { registry, lists = {}, userCap = USER_CAPS.build, userReads = USER_CAPS.reads, userPairs = USER_CAPS.pairs, userAppends = USER_CAPS.appends } = {}) {
   const listed = (list, id) => (typeof id !== 'string' ? undefined
     : (own(lists, list) ?? []).find((e) => (typeof e === 'string' ? e : typeof e?.id === 'string' ? e.id : undefined) === id));
   const marks = [];
@@ -75,9 +139,11 @@ function build(root, steps, loadRecord, { registry, lists = {} } = {}) {
   // Applications: path -> { record, level, chain (record ids up to the root, for grant loops) }.
   const apps = new Map();
   const nodes = new Set(); // every node name the build has so far, for value picks' targets
+  const damages = new Set(); // every damage node, for the user appends cap (fc82.26)
   const declare = (record, path) => {
     for (const n of Object.keys(record.nodes ?? {})) nodes.add(fill(n, '{app}', path));
     for (const [n, d] of Object.entries(record.damage ?? {})) {
+      damages.add(fill(n, '{app}', path));
       d.components?.forEach((_, i) => ['count', 'die', 'flat'].forEach((k) => nodes.add(`${fill(n, '{app}', path)}.${i}.${k}`)));
     }
   };
@@ -86,27 +152,51 @@ function build(root, steps, loadRecord, { registry, lists = {} } = {}) {
     if (record === undefined) missing.set(keyOf(ref), ref);
     return record;
   };
-  // from: how it came, for the character document: { ref, slot, via } (the ref fetched, the slot or grant path, and the
-  // choice or grant that brought it).
+  // from: how it came, for the character document: { how, ref, slot, via, parent, why }: how is root, picked, granted
+  // or equipped; then the ref fetched, the slot or grant path, the choice or grant that brought it, the application
+  // whose choice or grant it answers, and the why of the step that brought it (a grant has none: a host walks parent).
+  const expansions = new Map(); // '<expansion>:<name>' -> its object
   const addApp = (path, record, at, chain = new Set(), from = {}) => {
     if (apps.size >= CAP) {
       if (!marks.some((m) => m.code === 'too_many_applications')) mark('too_many_applications', { cap: CAP, at: path });
       return false;
     }
-    apps.set(path, { record, level: at, chain: new Set([...chain, record.id]), from });
+    apps.set(path, { record, level: at, chain: new Set([...chain, record.id]), from, user: isUser(record, from.ref) });
     declare(record, path);
+    // new on a record's own effect (doc 14 §2, fc82.38: a background's fixed Legal Lore): {new} is the target's segment
+    // where an expansion node name has it. It runs once, shared with a pick of the same name; a target that matches none
+    // of the expansion's nodes is refused (bad_record), and the effect then loads against a node that may not exist.
+    for (const e of record.effects ?? []) {
+      if (e?.new === undefined || typeof e.target !== 'string' || (e.level ?? 0) > level) continue;
+      const x = own(root.expansions, e.new);
+      const target = fill(e.target, '{app}', path);
+      const name = x && Object.keys(x.nodes ?? {}).map((n) => new RegExp(`^${n.replace(/[.*+?^$()|[\]\\]/g, '\\$&').replace('{new}', '([a-z][a-z0-9_]*)')}$`).exec(target)?.[1]).find(Boolean);
+      if (!name) { mark('bad_record', { app: path, message: `${target} is no node of the ${e.new} expansion` }); continue; }
+      if (own(root.nodes, target)) continue;
+      const key = `${e.new}:${name}`;
+      if (!expansions.has(key)) {
+        const nodesOf = Object.fromEntries(Object.entries(x.nodes).map(([n, d]) => [fill(n, '{new}', name), { ...d, data: { ...d.data } }]));
+        expansions.set(key, { app: `root/new:${key}`, level: 0, obj: { id: root.id, nodes: nodesOf, effects: filled(x.effects ?? [], '{new}', name) }, user: apps.get(path).user });
+        for (const n of Object.keys(nodesOf)) nodes.add(n);
+      } else if (!apps.get(path).user) expansions.get(key).user = false;
+    }
     for (const g of record.grants ?? []) {
       if ((g.level ?? 0) > level) continue;
       const gpath = `${path}/${g.id}`;
       const granted = fetch(g.ref);
       if (granted === null) mark('no_such_record', { app: gpath, ref: g.ref });
       if (!granted) continue;
+      // A granted user record is checked as a picked one is; one that fails is marked and not applied.
+      if (isUser(granted, g.ref)) {
+        const { ok, errors } = checkUserRecord(granted);
+        if (!ok) { mark('bad_record', { app: gpath, message: `not a valid user record: ${errors.join('; ')}` }); continue; }
+      }
       if (apps.get(path).chain.has(granted.id)) mark('grant_loop', { app: gpath, record: granted.id });
-      else addApp(gpath, granted, Math.max(g.level ?? 0, at), apps.get(path).chain, { ref: g.ref, slot: gpath, via: g });
+      else addApp(gpath, granted, Math.max(g.level ?? 0, at), apps.get(path).chain, { how: 'granted', ref: g.ref, slot: gpath, via: g, parent: path });
     }
     return true;
   };
-  addApp('root', root, 0);
+  addApp('root', root, 0, undefined, { how: 'root' });
 
   // A choice as its application offers it: {app} filled with that application's path, in its effects, count, pool
   // and filter (doc 14 §2).
@@ -119,17 +209,55 @@ function build(root, steps, loadRecord, { registry, lists = {} } = {}) {
 
   // Passes over the waiting steps, in stored order, until one applies nothing (doc 14 §5, steps 3 and 4).
   const picks = []; // applied value and number picks: { step, slot, choice, app, value, level, effects, expansion? }
-  const expansions = new Map(); // '<expansion>:<name>' -> its object
   const wait = (s, reason) => status.set(s.id, { status: 'waiting', reason });
+  const whyOf = (s) => (typeof s.params?.why === 'string' ? s.params.why : undefined);
+  // A user record that fails checkUserRecord waits with its errors: nothing of it loads.
+  const userOk = (s, record, ref) => {
+    if (!isUser(record, ref)) return true;
+    const { ok, errors } = checkUserRecord(record);
+    if (!ok) wait(s, `not a valid user record: ${errors.join('; ')}`);
+    return ok;
+  };
   const tryStep = (s) => {
     const capped = () => (wait(s, 'too many applications'), false);
     if (s.kind === 'equip') {
       if (s.params?.item === null || typeof s.params?.item !== 'object') return wait(s, 'malformed step'), false;
       if (s.params.replaces !== undefined || s.params.worn !== undefined) return wait(s, 'replaces and worn are not supported yet'), false;
-      const record = fetch(s.params.item);
+      if (composed(s.params.item) && composedFault(s.params.item)) return wait(s, composedFault(s.params.item)), false;
+      if (Object.hasOwn(s.params.item, 'base') && !composed(s.params.item)) return wait(s, 'malformed step'), false;
+      const ref = equipRef(s.params);
+      if (!ref) return wait(s, 'malformed step'), false;
+      const record = fetch(ref);
       if (!record) return wait(s, record === null ? 'no such record' : 'not fetched'), false;
-      return addApp(s.id, record, 1, undefined, { ref: s.params.item }) || capped();
+      // A record the host merged for a grade it doesn't print says why (fc82.34).
+      if (typeof record.waits === 'string') return wait(s, record.waits), false;
+      if (!userOk(s, record, ref)) return false;
+      return addApp(s.id, record, 1, undefined, { how: 'equipped', ref, why: whyOf(s) }) || capped();
     }
+    if (s.kind === 'give') {
+      // { level?, why?, record }: a record put on the character without a slot. Its application is the step id.
+      const { record: r, level: at = 1 } = s.params ?? {};
+      if (r === null || typeof r !== 'object' || !Number.isInteger(at) || at < 1) return wait(s, 'malformed step'), false;
+      if (at > level) return wait(s, `given at level ${at}, above the character's ${level}`), false;
+      let record;
+      if (inline(r)) {
+        const { ok, errors } = checkUserRecord(r.json);
+        if (!ok) return wait(s, `not a valid user record: ${errors.join('; ')}`), false;
+        record = { ...r.json, id: `user:give:${s.id}`, json: r.json };
+      } else {
+        record = fetch(r);
+        if (!record) return wait(s, record === null ? 'no such record' : 'not fetched'), false;
+        if (!userOk(s, record, r)) return false;
+      }
+      // A weapon, armor or shield is carried: an equip step, so it's gear and its Strikes show (521-engine, fc82.19).
+      if (['weapon', 'armor', 'shield'].includes(record.type)) return wait(s, 'use equip'), false;
+      return addApp(s.id, record, at, undefined, { how: 'given', ref: inline(r) ? undefined : r, why: whyOf(s) }) || capped();
+    }
+    // A note (fc82.19, labs.md §3): text about an application, a number or a list entry. It changes nothing; its subject is
+    // checked once the build is done, and a note whose subject is gone waits like any step.
+    if (s.kind === 'note') return noteOn(s.params) ? true : (wait(s, 'malformed step'), false);
+    // A cross (fc82.20) changes nothing in the replay: what it crosses out is settled after the passes, from the steps.
+    if (s.kind === 'cross') return crossOn(s.params) ? true : (wait(s, 'malformed step'), false);
     if (s.kind !== 'choice') return wait(s, `${s.kind} steps are not supported yet`), false;
     const { slot, pick } = s.params ?? {};
     if (typeof slot !== 'string' || !slot.includes('/') || pick === null || typeof pick !== 'object') return wait(s, 'malformed step'), false;
@@ -149,9 +277,11 @@ function build(root, steps, loadRecord, { registry, lists = {} } = {}) {
       return true;
     }
     if (!('value' in pick)) {
+      if (composed(pick)) return wait(s, 'a composed item goes in an equip step'), false;
       const record = fetch(pick);
       if (!record) return wait(s, record === null ? 'no such record' : 'not fetched'), false;
-      return addApp(s.id, record, at, undefined, { ref: pick, slot, via: choice }) || capped();
+      if (!userOk(s, record, pick)) return false;
+      return addApp(s.id, record, at, undefined, { how: 'picked', ref: pick, slot, via: choice, parent: path, why: whyOf(s) }) || capped();
     }
     if (typeof pick.value !== 'string' || !NAME.test(pick.value)) return wait(s, 'not a valid name'), false;
     // An entry a list pick adds takes the list's printed name, if it has one (fc82.1).
@@ -171,9 +301,12 @@ function build(root, steps, loadRecord, { registry, lists = {} } = {}) {
     }
     if (expansion && !expansions.has(expansion)) {
       const nodesOf = Object.fromEntries(Object.entries(x.nodes).map(([n, d]) => [fill(n, '{new}', pick.value), { ...d, data: { ...d.data } }]));
-      expansions.set(expansion, { app: `root/new:${expansion}`, level: 0, obj: { id: root.id, nodes: nodesOf, effects: filled(x.effects ?? [], '{new}', pick.value) } });
+      expansions.set(expansion, { app: `root/new:${expansion}`, level: 0, obj: { id: root.id, nodes: nodesOf, effects: filled(x.effects ?? [], '{new}', pick.value) }, user: app.user });
       for (const n of Object.keys(nodesOf)) nodes.add(n);
     }
+    // An expansion counts toward the user caps only if every pick that makes it is a user record's: a published pick
+    // of the same Lore clears the flag, whichever came first (521-Architect, #129).
+    if (expansion && !app.user) expansions.get(expansion).user = false;
     // data.label: the name of the pick with the smallest step id, so stored order doesn't matter.
     const ex = expansion && expansions.get(expansion);
     if (ex && !(ex.by < s.id)) {
@@ -196,26 +329,127 @@ function build(root, steps, loadRecord, { registry, lists = {} } = {}) {
     });
   }
 
-  // repeated: every copy of a record that isn't repeatable after the first in load order (level, then path).
+  // repeated: every copy of a record past what its `repeatable` allows, in load order (level, then path): true is
+  // any number, a number that many copies (fc82.39: "up to three times"), anything else one.
   const copies = new Map();
   // Equipped items aren't counted: owning two daggers isn't a rules problem.
   const equipped = new Set(on.filter((s) => s.kind === 'equip').map((s) => s.id));
   for (const [path, a] of [...apps].sort(([p, a], [q, b]) => a.level - b.level || cmp(p, q))) {
     if (!equipped.has(path)) copies.set(a.record.id, [...(copies.get(a.record.id) ?? []), path]);
   }
-  for (const [record, [first, ...rest]] of copies) if (!apps.get(first).record.repeatable) for (const path of rest) mark('repeated', { app: path, record, first });
+  for (const [record, [first, ...rest]] of copies) {
+    const r = apps.get(first).record.repeatable;
+    for (const path of rest.slice(r === true ? Infinity : Number.isInteger(r) && r > 1 ? r - 1 : 0)) mark('repeated', { app: path, record, first });
+  }
+
+  // Crossed out (fc82.20, labs.md §5): an application that was granted, picked or given, whole or one line of its record.
+  // The application stays, with its choices, answers and grants; only its own effects stop counting, before the user
+  // caps are counted. Lines on its own {app} nodes stay when it's crossed out whole, so a crossed-out claw's Strike
+  // doesn't print +0. Of two steps on one subject the smallest step id counts; the other is superseded.
+  const crossed = new Map(); // app -> { whole?, lines: Set of effect indices }
+  const crossings = []; // { step, app, line?, effects? }, by step id
+  const subjects = new Map();
+  const pickSteps = new Set(picks.map((p) => p.step.id));
+  for (const s of on.filter((x) => x.kind === 'cross' && status.get(x.id)?.status === 'applied').sort((a, b) => cmp(a.id, b.id))) {
+    const { app, line } = s.params.on;
+    const a = apps.get(app);
+    const why = app === 'root' || app.startsWith('root/new:') ? "the rules' own arithmetic can't be crossed out"
+      : pickSteps.has(app) ? 'a value pick: change the pick' : a?.from.how === 'equipped' ? 'turn off its equip step'
+        : a === undefined || a.from.how === 'root' ? 'nothing to cross out' : undefined;
+    if (why) { wait(s, why); continue; }
+    const effects = line === undefined ? undefined : (a.record.effects ?? []).flatMap((e, i) => (canon(e) === canon(line) ? [i] : []));
+    if (effects?.length === 0) { wait(s, 'nothing to cross out'); continue; }
+    const key = `${app}\u0000${line === undefined ? '' : canon(line)}`;
+    if (subjects.has(key)) { mark('superseded', { step: s.id, on: { ...s.params.on }, by: subjects.get(key) }); continue; }
+    subjects.set(key, s.id);
+    const c = crossed.get(app) ?? { lines: new Set() };
+    if (effects) effects.forEach((i) => c.lines.add(i));
+    else c.whole = true;
+    crossed.set(app, c);
+    crossings.push({ step: s.id, app, ...(line !== undefined ? { line, effects } : {}) });
+    mark('crossed_out', { step: s.id, app, ...(effects ? { effects } : {}) });
+  }
+  const crossedOut = (app, record) => {
+    const c = crossed.get(app);
+    if (!c) return undefined;
+    return new Set((record.effects ?? []).flatMap((e, i) => (c.lines.has(i) || (c.whole && !(typeof e?.target === 'string' && e.target.includes('{app}'))) ? [i] : [])));
+  };
 
   // Load in a fixed order: by level, then by application path (doc 14 §5, step 5). A global node a second
   // application declares is shared; a different base or data marks node_conflict.
-  const objects = [
-    ...[...apps].map(([path, { record, level: at }]) => ({ app: path, level: at, obj: record })),
+  const unsorted = [
+    ...[...apps].map(([path, { record, level: at, user }]) => ({ app: path, level: at, obj: record, user, crossed: crossedOut(path, record) })),
     ...expansions.values(),
-    ...picks.map((p) => ({ app: p.step.id, level: p.level, obj: { id: apps.get(p.app).record.id, effects: p.effects } })),
-  ].sort((a, b) => a.level - b.level || cmp(a.app, b.app))
-    .map(({ app, level: at, obj }) => {
-      // Effects above the character's level don't count yet; index keeps each one's place in its record (§5).
-      const index = (obj.effects ?? []).flatMap((e, i) => ((e.level ?? 0) <= level ? [i] : []));
-      return { app, level: at, obj: { ...obj, effects: index.map((i) => obj.effects[i]) }, index };
+    ...picks.map((p) => ({ app: p.step.id, level: p.level, obj: { id: apps.get(p.app).record.id, effects: p.effects }, user: apps.get(p.app).user })),
+  ];
+  // User effects across the build (doc 14 §7), under four caps: effects; effects that read (a from), whose chains and
+  // cycles cost the most; effect-node pairs once wildcards are matched, counted without building them (521-Architect);
+  // and appended damage components, one per damage node an append reaches (fc82.26).
+  // Counted in application path order, so by step id whatever the stored order. From the record that would pass a cap
+  // on, each loads none of its effects and is marked: the newest go.
+  const caps = { effects: userCap, reads: userReads, pairs: userPairs, appends: userAppends };
+  const used = { effects: 0, reads: 0, pairs: 0, appends: 0 };
+  // The names a wildcard target reaches, worked out once per target; each name is split once, kept by its length.
+  const matcher = (names) => {
+    let bySize;
+    const matched = new Map();
+    return (t) => {
+      if (!matched.has(t)) {
+        if (!bySize) {
+          bySize = new Map();
+          for (const name of names) {
+            const have = name.split('.');
+            bySize.has(have.length) ? bySize.get(have.length).push([name, have]) : bySize.set(have.length, [[name, have]]);
+          }
+        }
+        const want = t.split('.');
+        matched.set(t, (bySize.get(want.length) ?? []).filter(([, have]) => want.every((w, k) => (w === '*' ? have[k] !== '' : w === have[k]))).map(([name]) => name));
+      }
+      return matched.get(t);
+    };
+  };
+  const wild = (t) => typeof t === 'string' && t.includes('*');
+  const damagesOf = matcher(damages);
+  const reachDamage = (t) => (wild(t) ? damagesOf(t).length : 1);
+  // Lines can target the count, die and flat an append makes (<damage>.<record id>@<app>.count), so a wildcard that
+  // reaches them counts them as pairs, from published appends and user ones alike (521-Architect on #133: 100 user
+  // appends and wildcard lines on them stayed under every cap and ran Node out of memory).
+  const pairNames = new Set(nodes);
+  // The numbers a crossed-out append would have made: a line on one is left without its number on purpose, so it isn't
+  // marked bad_reference (521-Architect, fc82.20).
+  const orphans = new Set();
+  const live = (o) => (o.obj.effects ?? []).filter((_, i) => !o.crossed?.has(i));
+  for (const o of unsorted) {
+    (o.obj.effects ?? []).forEach((e, i) => {
+      if (e?.op !== 'append') return;
+      const t = fill(e.target, '{app}', o.app);
+      const to = o.crossed?.has(i) ? orphans : pairNames;
+      for (const d of wild(t) ? damagesOf(t) : damages.has(t) ? [t] : []) for (const k of ['count', 'die', 'flat']) to.add(`${d}.${appendSegment(`${o.obj.id}@${o.app}`, e.id)}.${k}`);
+    });
+  }
+  const pairsOf = matcher(pairNames);
+  const reach = (t) => (wild(t) ? pairsOf(t).length : 1);
+  let over = false;
+  for (const o of unsorted.filter((x) => x.user).sort((a, b) => cmp(a.app, b.app))) {
+    const effects = live(o);
+    const cost = { effects: effects.length, reads: effects.filter((e) => e.from !== undefined).length, pairs: effects.reduce((n, e) => n + reach(fill(e.target, '{app}', o.app)), 0),
+      appends: effects.reduce((n, e) => n + (e.op === 'append' ? reachDamage(fill(e.target, '{app}', o.app)) : 0), 0) };
+    const limit = over ? used.limit : Object.keys(caps).find((k) => used[k] + cost[k] > caps[k]);
+    if (limit) {
+      over = true;
+      used.limit = limit;
+      mark('too_many_user_effects', { app: o.app, limit, cap: caps[limit] });
+      o.obj = { ...o.obj, effects: [] };
+    } else for (const k of Object.keys(caps)) used[k] += cost[k];
+  }
+  // User records load after every published one, so a node both declare is always the published record's (a user
+  // record can't take over a published node's base or data, only add effects to it).
+  const objects = unsorted.sort((a, b) => (a.user === true) - (b.user === true) || a.level - b.level || cmp(a.app, b.app))
+    .map(({ app, level: at, obj, user, crossed: out }) => {
+      // Effects above the character's level don't count yet, nor crossed-out ones; index keeps each one's place in its
+      // record (§5).
+      const index = (obj.effects ?? []).flatMap((e, i) => ((e.level ?? 0) <= level && !out?.has(i) ? [i] : []));
+      return { app, level: at, obj: { ...obj, effects: index.map((i) => obj.effects[i]) }, index, user };
     });
   const owner = new Map(objects.map((o) => [`${o.obj.id}@${o.app}`, o]));
 
@@ -253,16 +487,46 @@ function build(root, steps, loadRecord, { registry, lists = {} } = {}) {
   // are dropped together. Dropping an effect never makes a new failure, so the nodes already passed stay good, and
   // each round drops at least one effect, so this ends. The graph is built once: a dropped effect is removed in place.
   const graph = load();
+  // A user effect whose target names nothing in the build is marked and does nothing; the rest of its record applies.
+  // (A published record's is the overlay's mistake, caught by its own tests.)
+  const numbers = new Set(graph.names());
+  const unread = [];
+  const known = new Set([...numbers, ...graph.lists(), ...graph.damages()]);
+  for (const o of objects) {
+    if (!o.user || o.bad) continue;
+    o.obj.effects.forEach((e, i) => {
+      const t = fill(e.target, '{app}', o.app);
+      if (typeof t === 'string' && !t.includes('*') && !known.has(t) && !orphans.has(t)) mark('bad_reference', { app: o.app, effect: o.index[i], node: t });
+      // A from that names no number node is dropped here, all at once, not one resolve at a time (fc82.19).
+      const f = fill(e.from, '{app}', o.app);
+      if (typeof f === 'string' && !numbers.has(f)) {
+        unread.push([`${o.obj.id}@${o.app}`, i]);
+        if (!orphans.has(f)) mark('bad_reference', { app: o.app, effect: o.index[i], node: f });
+      }
+    });
+  }
+  graph.removeEffects(unread);
+  // Cycles (fc82.19): one mark per application, with the first path found as an example.
+  const cycles = new Map(); // app -> { path, effects }
+  const cycled = (o, effect, path) => {
+    if (!cycles.has(o.app)) cycles.set(o.app, { path, effects: new Set() });
+    cycles.get(o.app).effects.add(o.index[effect]);
+  };
   const names = [...graph.names(), ...graph.lists()].sort(); // a list's instead reads another list (fc82.2)
   for (let from = 0; from < names.length;) {
     const failures = [];
     const taken = new Set();
     let first = names.length;
+    // A node on a cycle found this round finds the same cycle again: skip it. The next round starts at first, before
+    // every skipped node, so each is resolved again then (521-Architect: a 50-node loop was found 50 times).
+    const looped = new Set();
     for (let i = from; i < names.length; i++) {
+      if (looped.has(names[i])) continue;
       try {
         graph.resolve(names[i]);
       } catch (e) {
         if (e.code !== 'cycle' && e.code !== 'missing_node') throw e;
+        if (e.code === 'cycle') e.path.forEach((n) => looped.add(n));
         const culprits = e.code === 'cycle' ? e.sources : [e.by];
         const keys = culprits.map((c) => `${c.source}#${c.effect}`);
         if (keys.some((k) => taken.has(k))) continue;
@@ -271,15 +535,39 @@ function build(root, steps, loadRecord, { registry, lists = {} } = {}) {
         first = Math.min(first, i);
       }
     }
+    const drop = [];
     for (const [e, culprits] of failures) {
+      // A cycle with a user effect in it drops the user effects on it, and every other user effect that reads from a
+      // node on its path into another: so a homemade "Strength from AC" never takes the real Dexterity out of AC, and
+      // 2,000 user cycles through one node go in one round, not one a round (521-Architect). Published records have no
+      // cycles among themselves; one that does drops the effects the cycle names.
+      let dropped = false;
+      if (e.code === 'cycle' && culprits.some((c) => owner.get(c.source)?.user)) {
+        const on = new Set(e.path);
+        for (const n of on) {
+          for (const m of graph.effectsOn(n)) {
+            const o = owner.get(m.source);
+            if (!o?.user || m.from === undefined || !on.has(m.from)) continue;
+            drop.push([m.source, m.effect]);
+            cycled(o, m.effect, e.path);
+            dropped = true;
+          }
+        }
+        // Each user effect named in the cycle is one of those, so this always drops; the check keeps the loop finite
+        // should that ever not hold.
+        if (dropped) continue;
+      }
       for (const { source, effect } of culprits) {
         const o = owner.get(source);
-        graph.removeEffect(source, effect);
-        mark(e.code === 'cycle' ? 'cycle' : 'bad_reference', { app: o.app, effect: o.index[effect], ...(e.code === 'cycle' ? { path: e.path } : { node: e.node }) });
+        drop.push([source, effect]);
+        if (e.code === 'cycle') cycled(o, effect, e.path);
+        else if (!orphans.has(e.node)) mark('bad_reference', { app: o.app, effect: o.index[effect], node: e.node });
       }
     }
+    graph.removeEffects(drop);
     from = first;
   }
+  for (const [app, { path, effects }] of [...cycles].sort(([a], [b]) => cmp(a, b))) mark('cycle', { app, effects: [...effects].sort((a, b) => a - b), path });
   const values = graph.resolveAll();
 
   // The end check (doc 14 §5, step 6): counts, pools, filters, distinct. A count, pool or filter that reads a node
@@ -354,8 +642,17 @@ function build(root, steps, loadRecord, { registry, lists = {} } = {}) {
 
   function offList(c, pick, slot) {
     if ('value' in pick) {
-      if (c.options && !c.options.includes(pick.value)) return { reason: 'not in options' };
-      if (c.from?.list !== undefined) return listed(c.from.list, pick.value) !== undefined ? undefined : { reason: `not on list ${c.from.list}` };
+      if (c.from?.list !== undefined && listed(c.from.list, pick.value) === undefined) return { reason: `not on list ${c.from.list}` };
+      // access (fc82.6): print offers these and "any other … to which you have access", which is the GM's call.
+      if (c.options) {
+        const opt = c.options.find((o) => (typeof o === 'string' ? o : o?.id) === pick.value);
+        if (opt === undefined) return { reason: c.access ? ASK : 'not in options' };
+        // An option { id, when: { node, min?, max? } } is on the list while the node is within the inclusive range
+        // (fc82.6.1); access doesn't reach it. A missing node is bad_reference, and the when isn't checked.
+        const w = typeof opt === 'object' ? opt.when : undefined;
+        const at = w ? read({ slot }, w.node) : undefined;
+        if (at !== undefined && ((w.min !== undefined && at < w.min) || (w.max !== undefined && at > w.max))) return { reason: 'not in options' };
+      }
       return undefined;
     }
     const record = loadRecord(pick);
@@ -379,6 +676,20 @@ function build(root, steps, loadRecord, { registry, lists = {} } = {}) {
         const need = (Array.isArray(want) ? want : [want]).map((t) => v(t)).filter((t) => t !== SKIP);
         const lacks = need.filter((t) => !(record.traits ?? []).includes(t));
         if (lacks.length) return { reason: `lacks traits ${lacks.join(', ')}` };
+      } else if (k === 'any_trait') {
+        // { list, empty? }: the record has a trait one of the list's entries names (fc82.6, ancestry.feat_traits).
+        const ids = graph.lists().includes(want?.list) ? graph.explain(want.list).resolved.map((e) => e.id) : undefined;
+        if (ids === undefined) { read({ slot }, want?.list); continue; }
+        // empty: what to say while the list is empty, in the system's words.
+        if (!ids.length) return { reason: typeof want.empty === 'string' ? want.empty : `${want.list} is empty` };
+        if (!ids.some((t) => (record.traits ?? []).includes(t))) return { reason: `has no trait of ${want.list}` };
+      } else if (k === 'names') {
+        // One of these printed names (fc82.38: "Assurance or Quick Repair", a background's feat choice).
+        if (!Array.isArray(want) || !want.includes(record.name)) return { reason: `not ${Array.isArray(want) ? want.join(' or ') : 'a listed name'}` };
+      } else if (k === 'ancestry') {
+        // A heritage of the given ancestry, or a versatile one, which names none (fc82.6).
+        const a = v(want);
+        if (a !== SKIP && record.ancestry !== undefined && record.ancestry !== a) return { reason: `a heritage of ${record.ancestry}, not ${a}` };
       } else if (k === 'level') {
         const l = record.level ?? 0;
         const [min, max] = [v(want?.min, true), v(want?.max, true)];
@@ -388,10 +699,61 @@ function build(root, steps, loadRecord, { registry, lists = {} } = {}) {
     return undefined;
   }
 
+  // A node whose data.max the build exceeds (fc82.15: two suits of armor, armor.worn max 1) is marked, not refused: the
+  // GM may allow it, and the numbers stay as the effects give them.
+  const maxed = new Set();
+  for (const [path, { record }] of apps) {
+    for (const [name, decl] of Object.entries(record.nodes ?? {})) {
+      const max = decl?.data?.max;
+      const node = fill(name, '{app}', path);
+      if (Number.isFinite(max) && !maxed.has(node) && Object.hasOwn(values, node) && values[node] > max) {
+        maxed.add(node);
+        // apps: the applications whose effects reach the node (the two suits of armor), each a part a GM may approve.
+        const by = [...new Set(graph.effectsOn(node).map((m) => owner.get(m.source)?.app).filter((a) => a !== undefined))].sort();
+        mark('over_max', { node, max, value: values[node], apps: by });
+      }
+    }
+  }
+
+  // Notes: each applied one whose subject is here, by step id; one whose subject is gone waits.
+  const listNames = new Set(graph.lists());
+  const notes = [];
+  for (const s of [...on].filter((x) => x.kind === 'note' && status.get(x.id)?.status === 'applied').sort((a, b) => cmp(a.id, b.id))) {
+    const { app, node, list, entry } = s.params.on;
+    const gone = app !== undefined ? !apps.has(app) && `no application ${app}`
+      : node !== undefined ? !Object.hasOwn(values, node) && !graph.damages().includes(node) && `no number ${node}`
+        : (!listNames.has(list) || !graph.resolve(list).some((e) => e.id === entry)) && `no entry ${entry} in ${list}`;
+    if (gone) wait(s, gone);
+    else notes.push({ step: s.id, on: { ...s.params.on }, text: s.params.text });
+  }
+
+  // Not in the book (fc82.19 c, Devon: red until a GM approves it): a give of a published or shipped record is given; a
+  // user-written record, however it came, is homemade, one mark for its application (what it grants is under it).
+  for (const [path, { from, user }] of [...apps].sort(([p], [q]) => cmp(p, q))) {
+    if (user && from.how !== 'granted') mark('homemade', { app: path });
+    else if (from.how === 'given') mark('given', { app: path });
+  }
+  // A printed record's own rule breaks (fc82.28, 521-Architect): { id, node, text } each, an off_book mark that reddens only
+  // its node. Its id carries the answer, so an approval lapses when the answer changes. A user record can't declare them
+  // (checkUserRecord refuses the field); it's homemade already.
+  for (const [path, { record, user }] of [...apps].sort(([p], [q]) => cmp(p, q))) {
+    if (user || !Array.isArray(record.breaks)) continue;
+    // Equipment can't be crossed out (a cross waits: turn off its equip step), so a break always still counts.
+    for (const b of record.breaks) if (isObj(b) && typeof b.id === 'string' && typeof b.node === 'string') mark('off_book', { app: path, id: b.id, node: b.node, ...(typeof b.text === 'string' ? { text: b.text } : {}) });
+  }
+  // Every mark names its kind; one about a step, or a step's application, carries the step's why.
+  const byId = new Map(steps.map((s) => [s.id, s]));
+  for (const m of marks) {
+    m.kind = KIND[m.code] === 'rule' && m.code === 'off_list' && m.reason === ASK ? 'ask' : KIND[m.code] ?? 'fault';
+    const why = whyOf(byId.get(m.step ?? m.app) ?? {});
+    if (why !== undefined) m.why = why;
+  }
+
   // Open: each slot that exists with fewer answers than its count, and with some of its pool left.
   const open = [
     ...(top ? [] : ['root/level']),
-    ...slots.filter(([slot, c]) => slot !== 'root/level' && (answers.get(slot)?.length ?? 0) < (counts.get(slot) ?? 0)
+    // An optional choice (fc82.6: alternate boosts, voluntary flaws) is never waiting on an answer.
+    ...slots.filter(([slot, c]) => slot !== 'root/level' && !c.optional && (answers.get(slot)?.length ?? 0) < (counts.get(slot) ?? 0)
       && (c.pool === undefined || (left.get(c.pool) ?? 0) > 0)).map(([slot]) => slot),
   ];
 
@@ -400,18 +762,29 @@ function build(root, steps, loadRecord, { registry, lists = {} } = {}) {
     missing: [...missing.values()],
     graph,
     level,
-    applications: [...apps].map(([path, { record, level: at, from }]) => ({ path, record, level: at, ...from })),
+    // user: a person's own record (doc 14 §7), whose json is theirs, not print's (fc82.31).
+    applications: [...apps].map(([path, { record, level: at, from, user }]) => ({ path, record, level: at,
+      ...Object.fromEntries(Object.entries(from).filter(([, v]) => v !== undefined)), ...(user ? { user: true } : {}) })),
+    // Each application's printed rules its record leaves out (doc 14 §6), for a host to show beside the character.
+    not_encoded: [...apps].filter(([, { record }]) => Array.isArray(record.not_encoded) && record.not_encoded.length)
+      .map(([path, { record }]) => ({ app: path, record: record.id, rules: [...record.not_encoded] })),
     picks: picks.map((p) => ({ step: p.step.id, slot: p.slot, value: p.value, ...(p.name ? { name: p.name } : {}), level: p.level, choice: p.choice })),
     steps: steps.map((s) => ({ id: s.id, ...status.get(s.id) })),
     marks,
+    notes,
+    // Each cross step that counts (fc82.20), by step id: { step, app, line?, effects? }.
+    crossed: crossings,
     open,
+    // The open slots whose pick is meant to change daily (daily: true, fc82.13): listed, but a host doesn't count them as
+    // unfinished.
+    daily: open.filter((slot) => slots.find(([s]) => s === slot)?.[1].daily === true),
     held,
   };
 }
 
 return { refsOf, build };
 })();
-const { DAG } = (() => {
+const { damageFormula, appendSegment, switchKey, DAG } = (() => {
 // Number nodes, damage nodes, typed modifiers, data-driven stacking, explain().
 // Modifier values are static (`value`), read another node (`from`), or come from a vetted
 // compute module (`compute`: a function of { graph, args }, where graph.resolve(name) reads a node and args are the
@@ -427,12 +800,32 @@ const STRATEGIES = {
 
 // count d die, then the signed flat; a zero flat is omitted, a count of 0 leaves the flat alone.
 const render = (count, die, flat) => (count === 0 ? String(flat) : `${count}d${die}${flat === 0 ? '' : flat > 0 ? `+${flat}` : flat}`);
+// The renderer, for a host writing a formula from count, die and flat (the character document's notes, fc82.21).
+const damageFormula = render;
 const copy = (v) => (v === undefined ? undefined : JSON.parse(JSON.stringify(v)));
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const overlaps = (p, q) => p === q || p.startsWith(`${q}/`) || q.startsWith(`${p}/`);
 
 const cmp = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 const fail = (code, message, fields) => Object.assign(new Error(message), { code, ...fields });
+// An appended component's segment in its numbers' names (fc82.25): its source, and #<id> when the append has one, so
+// one record can append twice to one damage (<damage>.<source>#cold.count).
+const appendSegment = (source, id) => (id === undefined ? source : `${source}#${id}`);
+// A switch (fc82.21): a line's against or situation label, trimmed and ignoring case, and which of the two it is, so a
+// person's "Undead" and a rune's "undead" share one, while "vs. in forests" and "in forests" stay two.
+const keyOf = (m) => (m.against === undefined ? undefined : `${m.situation ? 'situation' : 'against'}:${m.against.trim().toLowerCase()}`);
+// A key as a host passes it: { against: label } or { situation: label }.
+const switchKey = (k) => {
+  const [field, label, ...rest] = isObject(k) ? Object.entries(k).flat() : [];
+  if (!['against', 'situation'].includes(field) || typeof label !== 'string' || label.trim() === '' || rest.length) {
+    throw new Error(`a switch is { against: label } or { situation: label }, got ${JSON.stringify(k)}`);
+  }
+  return keyOf({ against: label, situation: field === 'situation' });
+};
+// A keyed line's or component's switch as parts() and switches() give it: { against } or { situation }, as written.
+const keyFields = (m) => (m.against === undefined ? {} : m.situation ? { situation: m.against } : { against: m.against });
+// Whether a line or appended component counts: it has no key, or its key is on.
+const counts = (m, memo) => m.against === undefined || !!memo.on?.has(keyOf(m));
 const RANK_OPS = ['rank', 'increase'];
 const LEGENDARY = 4;
 const isRank = (node) => node?.data?.fold === 'rank';
@@ -458,6 +851,7 @@ class DAG {
   #appends = [];
   #exact = null; // #modifiers by exact target, for the kind checks when a node is added; null after a removal
   #byTarget = null; // #modifiers indexed for #explain: { exact: Map(target -> [i]), wild: Map(bucket -> [[i, segments]]) }; null when stale
+  #view = null; // the latest view's { id, memo } (fc82.21), stale with #resolved: play() toggles one at a time
   #resolved = null; // the explain memo resolve(), resolveAll() and applyTo() share, until the graph changes. Sound because a
   // compute module is a function of the graph alone (doc 06): nothing outside the graph can change a value.
 
@@ -465,6 +859,7 @@ class DAG {
   #changed() {
     this.#byTarget = null;
     this.#resolved = null;
+    this.#view = null;
   }
 
   #push(m) {
@@ -481,8 +876,12 @@ class DAG {
     return this.#exact.get(name) ?? [];
   }
 
-  #memo() {
-    return (this.#resolved ??= new Map());
+  // With nothing on, a view reads the graph's own memo, so it equals today's result exactly.
+  #memo(on) {
+    if (!on?.size) return (this.#resolved ??= new Map());
+    const id = JSON.stringify([...on].sort());
+    if (this.#view?.id !== id) this.#view = { id, memo: Object.assign(new Map(), { on }) };
+    return this.#view.memo;
   }
 
   // pointer: optional RFC 6901 path of this value in the host document (e.g. the stat block)
@@ -514,6 +913,11 @@ class DAG {
     return [...this.#lists];
   }
 
+  // The damage nodes' names (an append's target), for build()'s check of user targets (fc82.19).
+  damages() {
+    return [...this.#damage.keys()];
+  }
+
   #setNode(name, { base = 0, pointer, data } = {}) {
     if (!Number.isFinite(base)) throw new Error(`node ${name} needs a finite number base`);
     if (pointer !== undefined) this.#checkPointer(`node ${name}`, pointer);
@@ -532,7 +936,8 @@ class DAG {
   // A list of damage components at pointer (the host's list). A component is
   // { count, die, flat, type, ...data }: count, die and flat become the number nodes
   // <name>.<i>.count, .die and .flat; data is kept as is. { passthrough: true } is a host entry left alone.
-  addDamage(name, { pointer, components }) {
+  // owner: the source that declared it (load()'s), which switches() names for a declared component's switch.
+  addDamage(name, { pointer, components }, owner) {
     this.#changed();
     if (this.#damage.has(name) || this.#nodes.has(name) || this.#lists.has(name)) throw new Error(`damage ${name} already exists`);
     // No pointer: a host places it and reads it through explain() (a character's Strikes, doc 14 §1).
@@ -540,17 +945,27 @@ class DAG {
     const saved = new Map(this.#nodes);
     const nodes = [];
     try {
+      const keys = [];
       const parts = components.map((c, i) => {
-        if (c.passthrough) return { passthrough: true };
-        const { count, die, flat, ...data } = c;
+        if (c.passthrough) return keys.push({}), { passthrough: true };
+        // against or situation (fc82.23: a rune's "1d6 persistent vitality to undead"): a declared component may carry
+        // a switch as an appended one does; it counts only while the switch is on.
+        const { count, die, flat, against, situation, ...data } = c;
         if (typeof data.type !== 'string') throw new Error(`damage ${name} component ${i} needs a type`);
+        const label = situation ?? against;
+        if ((against !== undefined && situation !== undefined) || (label !== undefined && (typeof label !== 'string' || label.trim() === ''))) {
+          throw new Error(`damage ${name} component ${i}: against or situation, one non-empty label`);
+        }
+        // A placed damage is written into the host's list, which can't show a component that's off.
+        if (label !== undefined && pointer !== undefined) throw new Error(`damage ${name} component ${i}: a component with a switch needs a damage with no pointer`);
+        keys.push(label === undefined ? {} : { against: label, ...(situation !== undefined ? { situation: true } : {}) });
         Object.entries({ count, die, flat }).forEach(([k, base]) => {
           this.#setNode(`${name}.${i}.${k}`, { base, data });
           nodes.push(`${name}.${i}.${k}`);
         });
         return copy(data);
       });
-      this.#damage.set(name, { pointer, components: parts, nodes, appended: [], appendedNodes: [] });
+      this.#damage.set(name, { pointer, components: parts, keys, owner, nodes, appended: [], appendedNodes: [] });
       this.#syncAppends();
     } catch (err) {
       this.#nodes = saved;
@@ -567,28 +982,29 @@ class DAG {
   #syncAppends() {
     const plan = [...this.#damage].map(([name, rec]) => {
       const appended = [];
-      for (const { source, value } of this.#appends.filter((a) => matches(a.target, name))) {
-        if (appended.some((a) => a.source === source)) throw new Error(`damage ${name}: ${source} appends to it twice`);
+      for (const { source, id, value, against, situation } of this.#appends.filter((a) => matches(a.target, name))) {
+        const seg = appendSegment(source, id);
+        if (appended.some((a) => a.seg === seg)) throw new Error(`damage ${name}: ${seg} appends to it twice`);
         const { count, die, flat = 0, ...data } = value;
         const bases = { count, die, flat };
         for (const k of Object.keys(bases)) {
-          const n = `${name}.${source}.${k}`;
+          const n = `${name}.${seg}.${k}`;
           if (this.#nodes.has(n) && !rec.appendedNodes.includes(n)) throw new Error(`damage ${name}: node ${n} already exists`);
         }
-        appended.push({ source, data, bases });
+        appended.push({ source, id, seg, data, bases, key: { ...(against !== undefined ? { against } : {}), ...(situation ? { situation } : {}) } });
       }
       return [name, rec, appended];
     });
     for (const [name, rec, appended] of plan) {
       rec.appendedNodes.forEach((n) => this.#nodes.delete(n));
       const appendedNodes = [];
-      for (const { source, data, bases } of appended) {
+      for (const { seg, data, bases } of appended) {
         for (const [k, base] of Object.entries(bases)) {
-          this.#setNode(`${name}.${source}.${k}`, { base, data });
-          appendedNodes.push(`${name}.${source}.${k}`);
+          this.#setNode(`${name}.${seg}.${k}`, { base, data });
+          appendedNodes.push(`${name}.${seg}.${k}`);
         }
       }
-      this.#damage.set(name, { ...rec, appended: appended.map(({ source, data }) => ({ source, data: copy(data) })), appendedNodes });
+      this.#damage.set(name, { ...rec, appended: appended.map(({ source, id, seg, data, key }) => ({ source, id, seg, data: copy(data), key })), appendedNodes });
     }
   }
 
@@ -634,8 +1050,13 @@ class DAG {
   // level: the level the effect counts from (doc 14 §3); only a rank's fold reads it. args go to the compute module.
   // entry: an add to a list node, { id, name?, ...data } (fc82.2). instead: { has, in, entry }, the entry added in its
   // place when list `in` has an entry with id `has` ('or darkvision if your ancestry already has low-light vision').
-  addModifier({ source, target, op = 'add', value, from, compute, module, args, bonus_type, where, against, level, effect, entry, instead }) {
+  // situation: a label like against, for a place or a moment rather than a foe ('in forests'), printed as written with no
+  // "vs." (fc82.19). It works as against does, and an effect has one or the other.
+  addModifier({ source, target, op = 'add', value, from, compute, module, args, bonus_type, where, against: vs, situation, level, effect, entry, instead, id }) {
     this.#changed();
+    if (situation !== undefined && vs !== undefined) throw new Error(`modifier ${source} on ${target}: against or situation, not both`);
+    const against = situation ?? vs;
+    const situated = situation === undefined ? undefined : true;
     if (typeof source !== 'string') throw new Error(`modifier source must be a string, got ${source}`);
     if (typeof target !== 'string' || target === '') throw new Error(`modifier ${source} target must be a non-empty string, got ${target}`);
     if (entry !== undefined || instead !== undefined) return this.#addEntry({ source, target, op, value, from, compute, bonus_type, against, level, effect, entry, instead, where });
@@ -646,8 +1067,9 @@ class DAG {
     if (args !== undefined && !(isObject(args) && typeof compute === 'function')) throw new Error(`modifier ${source} on ${target}: args must be an object, with a compute`);
     if (op === 'append') {
       if (level !== undefined) throw new Error(`modifier ${source} on ${target}: append takes only a value`);
-      return this.#addAppend({ source, target, value, from, compute, bonus_type, where, against });
+      return this.#addAppend({ source, target, value, from, compute, bonus_type, where, against, situation: situated, id });
     }
+    if (id !== undefined) throw new Error(`modifier ${source} on ${target}: only an append takes an id`);
     const node = this.#nodes.get(target);
     if (RANK_OPS.includes(op)) {
       const ok = op === 'rank' ? Number.isInteger(value) && value >= 0 && value <= LEGENDARY : value === undefined;
@@ -670,7 +1092,7 @@ class DAG {
     if (where !== undefined && !(isObject(where) && Object.values(where).every((v) => ['string', 'number', 'boolean'].includes(typeof v)))) {
       throw new Error(`modifier ${source} on ${target}: where must be an object of strings, numbers or booleans`);
     }
-    this.#push({ source, target, op, value, from, compute, module, args: args && frozen(copy(args)), bonus_type, where: copy(where), against, level, effect });
+    this.#push({ source, target, op, value, from, compute, module, args: args && frozen(copy(args)), bonus_type, where: copy(where), against, situation: situated, level, effect });
   }
 
   #addEntry({ source, target, op, value, from, compute, bonus_type, against, level, effect, entry, instead, where }) {
@@ -695,26 +1117,73 @@ class DAG {
     this.#push({ source, target, op, entry: frozen(copy(entry)), ...(instead ? { instead: frozen(copy(instead)) } : {}), effect });
   }
 
-  #addAppend({ source, target, value, from, compute, bonus_type, where, against }) {
+  // against or situation (fc82.21): the component counts only while its switch is on; its numbers always exist.
+  #addAppend({ source, target, value, from, compute, bonus_type, where, against, situation, id }) {
     const ok = isObject(value) && !value.passthrough && typeof value.type === 'string'
       && Number.isFinite(value.count) && Number.isFinite(value.die) && (value.flat === undefined || Number.isFinite(value.flat));
     if (!ok) throw new Error(`modifier ${source} on ${target}: append needs a value { count, die, flat?, type, ...data }`);
-    if ([from, compute, bonus_type, where, against].some((v) => v !== undefined)) throw new Error(`modifier ${source} on ${target}: append takes only a value`);
+    if ([from, compute, bonus_type, where].some((v) => v !== undefined)) throw new Error(`modifier ${source} on ${target}: append takes only a value, and against or situation`);
+    if (against !== undefined && (typeof against !== 'string' || against.trim() === '')) throw new Error(`modifier ${source} on ${target}: against must be a non-empty string`);
     if (source === '' || source.includes('.')) throw new Error(`modifier ${source} on ${target}: an append's source names its numbers, so it must be one name segment, without dots`);
-    this.#appends.push({ source, target, value: copy(value) });
+    if (id !== undefined && !(typeof id === 'string' && /^[a-z][a-z0-9_]*$/.test(id))) throw new Error(`modifier ${source} on ${target}: an append's id is a plain name, got ${JSON.stringify(id)}`);
+    const a = { source, target, value: copy(value), ...(id !== undefined ? { id } : {}), ...(against !== undefined ? { against } : {}), ...(situation ? { situation } : {}) };
+    this.#appendTo(a);
+    this.#appends.push(a);
+  }
+
+  // One new append, last in order, on the damage nodes it reaches: the same result as #syncAppends, without rebuilding
+  // every other append (fc82.26: a full rebuild per append made 100 user appends cost about 250 ms in goja). Checks
+  // everything before changing anything; each damage record is replaced, not changed, so load()'s undo copy stands.
+  #appendTo({ source, id, target, value, against, situation }) {
+    const hits = [...this.#damage].filter(([name]) => matches(target, name));
+    const seg = appendSegment(source, id);
+    const { count, die, flat = 0, ...data } = value;
+    const bases = { count, die, flat };
+    for (const [name, rec] of hits) {
+      if (rec.appended.some((a) => a.seg === seg)) throw new Error(`damage ${name}: ${seg} appends to it twice`);
+      for (const k of Object.keys(bases)) if (this.#nodes.has(`${name}.${seg}.${k}`)) throw new Error(`damage ${name}: node ${name}.${seg}.${k} already exists`);
+    }
+    const key = { ...(against !== undefined ? { against } : {}), ...(situation ? { situation } : {}) };
+    // #setNode can still refuse the data (a fold that isn't a rank's base): undo the nodes set so far, so nothing changes.
+    const set = [];
+    const records = [];
     try {
-      this.#syncAppends();
+      for (const [name, rec] of hits) {
+        const added = Object.entries(bases).map(([k, base]) => {
+          this.#setNode(`${name}.${seg}.${k}`, { base, data });
+          set.push(`${name}.${seg}.${k}`);
+          return `${name}.${seg}.${k}`;
+        });
+        records.push([name, { ...rec, appended: [...rec.appended, { source, id, seg, data: copy(data), key }], appendedNodes: [...rec.appendedNodes, ...added] }]);
+      }
     } catch (err) {
-      this.#appends.pop();
+      for (const n of set) this.#nodes.delete(n);
       throw err;
     }
+    for (const [name, rec] of records) this.#damage.set(name, rec);
+  }
+
+  // The live effects on a node, where included: { source, effect, from } (build()'s cycle drop, fc82.19).
+  effectsOn(name) {
+    const data = this.#nodes.get(name)?.data;
+    const matches = (d, v) => d === v || (Array.isArray(d) && d.includes(v));
+    return this.#targeting(name).filter((m) => !m.where || Object.entries(m.where).every(([k, v]) => matches(data?.[k], v)))
+      .map((m) => ({ source: m.source, effect: m.effect, from: m.from }));
   }
 
   // One loaded effect: build() drops an effect that fails a resolve (doc 14 §5). It's marked dropped, not removed,
   // so the target index stands: a build dropping many cycles one at a time doesn't rebuild it each time.
   removeEffect(source, effect) {
-    for (const m of this.#modifiers) if (m.source === source && m.effect === effect) m.dropped = true;
+    this.removeEffects([[source, effect]]);
+  }
+
+  // Many at once, in one pass over the modifiers: build() drops up to 2,000 user effects together (fc82.19).
+  removeEffects(pairs) {
+    if (!pairs.length) return;
+    const keys = new Set(pairs.map(([source, effect]) => `${source}#${effect}`));
+    for (const m of this.#modifiers) if (m.effect !== undefined && keys.has(`${m.source}#${m.effect}`)) m.dropped = true;
     this.#resolved = null;
+    this.#view = null;
   }
 
   removeModifiersBySource(source) {
@@ -736,8 +1205,12 @@ class DAG {
 
   // A list resolves to its entries (fc82.2); resolveAll() and names() are the number nodes only.
   resolve(name) {
+    return this.#resolve(name);
+  }
+
+  #resolve(name, on) {
     if (this.#damage.has(name)) throw new Error(`${name} is damage, not a number`);
-    return this.#explain(name, this.#memo()).resolved;
+    return this.#explain(name, this.#memo(on)).resolved;
   }
 
   names() {
@@ -745,11 +1218,19 @@ class DAG {
   }
 
   resolveAll() {
-    const memo = this.#memo();
+    return this.#resolveAll();
+  }
+
+  #resolveAll(on) {
+    const memo = this.#memo(on);
     return Object.fromEntries([...this.#nodes.keys()].map((n) => [n, this.#explain(n, memo).resolved]));
   }
 
   applyTo(doc) {
+    return this.#applyTo(doc);
+  }
+
+  #applyTo(doc, on) {
     const out = JSON.parse(JSON.stringify(doc));
     const at = (pointer) => {
       const keys = pointer.split('/').slice(1).map((k) => k.replaceAll('~1', '/').replaceAll('~0', '~'));
@@ -764,18 +1245,18 @@ class DAG {
       const [parent, key] = at(pointer);
       parent[key] = value;
     };
-    const memo = this.#memo();
+    const memo = this.#memo(on);
     for (const [name, { pointer }] of this.#nodes) if (pointer !== undefined) write(pointer, this.#explain(name, memo).resolved);
     for (const [name, { pointer: placed }] of this.#damage) {
       if (placed === undefined) continue;
       const { pointer, components } = this.#explainDamage(name, memo);
       const hosted = this.#damage.get(name).components.length;
       components.slice(0, hosted).forEach((c, i) => c.passthrough || write(`${pointer}/${i}/formula`, c.formula));
-      const added = components.slice(hosted);
+      const added = components.slice(hosted).filter((c) => !c.off);
       if (added.length === 0) continue;
       const [parent, key] = at(pointer);
       if (!Array.isArray(parent[key])) throw new Error(`damage ${name} pointer ${pointer} is not a list`);
-      for (const { formula, type, source, count, die, flat, ...rest } of added) parent[key].push({ ...rest, formula, damage_type: type });
+      for (const { formula, type, source, id, count, die, flat, against, situation, off, ...rest } of added) parent[key].push({ ...rest, formula, damage_type: type });
     }
     return out;
   }
@@ -833,7 +1314,7 @@ class DAG {
       if (this.#nodes.has(name) || this.#lists.has(name)) throw new Error(`${obj.id}: node ${name} already exists`);
       this.addNode(name, node);
     }
-    for (const [name, damage] of Object.entries(obj.damage ?? {})) this.addDamage(name, damage);
+    for (const [name, damage] of Object.entries(obj.damage ?? {})) this.addDamage(name, damage, source);
     for (const [i, e] of (obj.effects ?? []).entries()) {
       if (!['add', 'set', 'append', ...RANK_OPS].includes(e.op ?? 'add')) throw new Error(`${obj.id}: op ${e.op} is not supported yet`);
       if (e.condition !== undefined) throw new Error(`${obj.id}: conditions are not supported yet`);
@@ -841,7 +1322,7 @@ class DAG {
       // An append has no level: it adds a damage component, which no fold reads.
       const at = e.op === 'append' || (level === undefined && e.level === undefined) ? undefined : Math.max(level ?? 0, e.level ?? 0);
       const args = e.args === undefined ? undefined : JSON.parse(JSON.stringify(e.args), (k, v) => fill(v));
-      const m = { source, target: fill(e.target), op: e.op, value: e.value, from: fill(e.from), args, bonus_type: e.bonus_type, where: e.where, against: e.against, level: at, effect: e.op === 'append' ? undefined : i };
+      const m = { source, target: fill(e.target), op: e.op, value: e.value, from: fill(e.from), args, bonus_type: e.bonus_type, where: e.where, against: e.against, situation: e.situation, level: at, effect: e.op === 'append' ? undefined : i, ...(e.op === 'append' && e.id !== undefined ? { id: e.id } : {}) };
       if (e.entry !== undefined || e.instead !== undefined) Object.assign(m, { entry: e.entry, instead: e.instead && { ...e.instead, in: fill(e.instead.in) }, level: undefined });
       if (e.compute !== undefined) {
         if (!registry) throw new Error(`${obj.id}: compute needs a registry`);
@@ -851,19 +1332,130 @@ class DAG {
     }
   }
 
+  // A node's pointer, without resolving anything (the character document's paths, fc82.19).
+  pointer(name) {
+    return this.#nodes.get(name)?.pointer;
+  }
+
+  // A number node's situational totals (against), as explain() lists them, from the memo resolve() shares: the
+  // character document reads them for every save and skill (fc82.19). Undefined when it has none.
+  // The parts that count in a number, a rank or a damage, from the memo resolve() shares (fc82.19: paths.rule): each
+  // kept line as { source, value, op?: 'set', from? }, a rank's as { source }. A damage's are by component: an appended
+  // component as { source, component } and the lines on each one's count, die and flat with their component. Situational
+  // lines aren't parts: they count only in their situation.
+  parts(name) {
+    return this.#parts(name);
+  }
+
+  #parts(name, on) {
+    const memo = this.#memo(on);
+    if (this.#damage.has(name)) {
+      return this.#explainDamage(name, memo).components.flatMap((c, component) => (c.passthrough || c.off ? [] : [...(c.source ? [{ source: c.source, component, ...keyFields(c) }] : []),
+        ...['count', 'die', 'flat'].flatMap((k) => c[k].modifiers.filter((m) => m.kept).map((m) => ({ source: m.source, value: m.value, component, ...keyFields(m) })))]));
+    }
+    const rank = isRank(this.#nodes.get(name));
+    return this.#explain(name, memo).modifiers.filter((m) => m.kept && m.source !== 'data.min').map((m) => (rank ? { source: m.source }
+      : { source: m.source, value: m.value, ...(m.op === 'set' ? { op: 'set' } : {}), ...(m.from !== undefined ? { from: m.from } : {}), ...keyFields(m) }));
+  }
+  situational(name) {
+    return this.#situational(name);
+  }
+
+  #situational(name, on) {
+    const r = this.#explain(name, this.#memo(on));
+    return r.situational && copy(r.situational);
+  }
+
   explain(name) {
-    return this.#damage.has(name) ? this.#explainDamage(name, new Map()) : this.#explain(name, new Map());
+    return this.#explainOn(name);
+  }
+
+  #explainOn(name, on) {
+    const memo = Object.assign(new Map(), { on });
+    return this.#damage.has(name) ? this.#explainDamage(name, memo) : this.#explain(name, memo);
+  }
+
+  // The switches that reach these numbers and damage nodes (fc82.21: play()'s list), by the default state: a keyed line
+  // on one of them or on a number one reads (from, compute), and a keyed component of a damage. Each once, in key
+  // order, spelled as the first source in sorted order writes it: [{ against | situation, sources }]. A line whose
+  // where kept it off every node here offers no switch ("+2 vs. undead with hammers" without a hammer).
+  switches(names) {
+    const memo = this.#memo();
+    const seen = new Set();
+    const found = new Map(); // key -> [{ source, against, situation }]
+    const add = (m) => {
+      if (m.against === undefined) return;
+      const k = keyOf(m);
+      (found.get(k) ?? found.set(k, []).get(k)).push(m);
+    };
+    const visit = (n) => {
+      if (seen.has(n)) return;
+      seen.add(n);
+      if (this.#damage.has(n)) {
+        const { owner } = this.#damage.get(n);
+        for (const c of this.#explainDamage(n, memo).components) {
+          if (c.passthrough) continue;
+          add(c.source === undefined && owner !== undefined ? { ...c, source: owner } : c);
+          for (const p of ['count', 'die', 'flat']) visit(c[p].node);
+        }
+        return;
+      }
+      if (!this.#nodes.has(n)) return;
+      const r = this.#explain(n, memo);
+      for (const m of [...r.modifiers, ...(r.situational ?? []).flatMap((x) => x.modifiers)]) {
+        add(m);
+        if (m.from !== undefined) visit(m.from);
+        for (const x of m.reads ?? []) visit(x);
+      }
+    };
+    names.forEach(visit);
+    return [...found.keys()].sort().map((k) => {
+      const lines = found.get(k).sort((a, b) => cmp(a.source, b.source));
+      return { ...keyFields(lines[0]), sources: [...new Set(lines.map((m) => m.source))] };
+    });
+  }
+
+  // A copy to load more into without touching this graph (fc82.29: play()'s conditions). Nodes and damage records are
+  // replaced, never changed in place, so the maps are copied shallow; the modifiers too, so removeEffects() (which marks
+  // one dropped) isn't for a copy.
+  copy() {
+    const c = new DAG();
+    c.#nodes = new Map(this.#nodes);
+    c.#modifiers = [...this.#modifiers];
+    c.#rules = new Map(this.#rules);
+    c.#damage = new Map(this.#damage);
+    c.#lists = new Set(this.#lists);
+    c.#appends = [...this.#appends];
+    return c;
+  }
+
+  // A read-only view with a set of switches on (fc82.21): the same nodes and modifiers, its own memo. A line or appended
+  // component with a key counts only while its key is on, through the one #total, so stacking is right; reads (from,
+  // compute) go through the view too. situational() lists only the keys that are off, each with the difference it
+  // would make on top of what's on. With nothing on it equals the graph. Stale once the graph changes: make another.
+  view(keys = []) {
+    if (!Array.isArray(keys)) throw new Error('view takes a list of switches');
+    const on = new Set(keys.map(switchKey));
+    return Object.freeze({
+      on: [...on].sort(),
+      names: () => this.names(), damages: () => this.damages(), lists: () => this.lists(),
+      hasNode: (n) => this.hasNode(n), hasList: (n) => this.hasList(n), pointer: (n) => this.pointer(n),
+      resolve: (n) => this.#resolve(n, on), resolveAll: () => this.#resolveAll(on), applyTo: (doc) => this.#applyTo(doc, on),
+      parts: (n) => this.#parts(n, on), situational: (n) => this.#situational(n, on), explain: (n) => this.#explainOn(n, on),
+    });
   }
 
   #explainDamage(name, memo) {
-    const { pointer, components, appended } = this.#damage.get(name);
+    const { pointer, components, keys, appended } = this.#damage.get(name);
     const part = (c, key) => {
       const [count, die, flat] = ['count', 'die', 'flat'].map((k) => this.#explain(`${name}.${key}.${k}`, memo));
       return { ...copy(c), formula: render(count.resolved, die.resolved, flat.resolved), count, die, flat };
     };
-    const parts = components.map((c, i) => (c.passthrough ? { passthrough: true } : part(c, i)))
-      .concat(appended.map(({ source, data }) => ({ ...part(data, source), source })));
-    const formula = parts.filter((p) => !p.passthrough).map((p) => `${p.formula} ${p.type}`).join(' plus ');
+    // A keyed component is listed with its key either way; off, it's marked so and left out of the formula.
+    const keyed = (key) => ({ ...key, ...(counts(key, memo) ? {} : { off: true }) });
+    const parts = components.map((c, i) => (c.passthrough ? { passthrough: true } : { ...part(c, i), ...keyed(keys?.[i] ?? {}) }))
+      .concat(appended.map(({ source, id, seg, data, key }) => ({ ...part(data, seg), source, ...(id !== undefined ? { id } : {}), ...keyed(key) })));
+    const formula = parts.filter((p) => !p.passthrough && !p.off).map((p) => `${p.formula} ${p.type}`).join(' plus ');
     return { node: name, pointer, formula, components: parts };
   }
 
@@ -887,11 +1479,12 @@ class DAG {
     const rank = isRank(node);
     const added = new Map(); // entry -> its place in the order the modifiers were added: the last set added wins
     // One pass, skipping an absent where (fc82.5). An entry that reached a number by wildcard is listed, kept: false
-    // (fc82.2).
+    // (fc82.2). A where value matches a data value equal to it, or an array that includes it (fc82.19: a Strike's traits).
     const strays = [];
     const here = [];
+    const matches = (d, v) => d === v || (Array.isArray(d) && d.includes(v));
     for (const m of this.#targeting(name)) {
-      if (m.where && !Object.entries(m.where).every(([k, v]) => node.data?.[k] === v)) continue;
+      if (m.where && !Object.entries(m.where).every(([k, v]) => matches(node.data?.[k], v))) continue;
       if (m.entry === undefined) here.push(m);
       else strays.push({ source: m.source, entry: copy(m.entry), ...(m.target !== name ? { target: m.target } : {}), kept: false, reason: `entry: ${name} is not a list` });
     }
@@ -922,6 +1515,7 @@ class DAG {
         if (m.target !== name) entry.target = m.target;
         if (m.where !== undefined) entry.where = copy(m.where);
         if (m.against !== undefined) entry.against = m.against;
+        if (m.situation) entry.situation = true;
         return entry;
       })
       // Canonical order: explain() output, stacking ties and fractional sums don't depend on insertion order.
@@ -937,15 +1531,33 @@ class DAG {
     // A rank op that reached a plain node (by wildcard, or added before the node) is listed, kept: false.
     const misplaced = all.filter((m) => RANK_OPS.includes(m.op)).map((m) => ({ ...m, kept: false, reason: `${m.op}: ${name} is not a rank node` }));
     const lines = all.filter((m) => !RANK_OPS.includes(m.op));
-    const { modifiers, resolved } = this.#total(node, lines.filter((m) => m.against === undefined), added);
+    const { modifiers, resolved } = this.#total(node, lines.filter((m) => counts(m, memo)), added);
     modifiers.push(...misplaced, ...strays);
     const result = { node: name, base: node.base, modifiers, resolved };
     if (node.pointer !== undefined) result.pointer = node.pointer;
     if (node.data !== undefined) result.data = copy(node.data);
     // Each situation: the node's own modifiers and that situation's, stacked together, so a situational status bonus
     // and a status bonus that always applies count once.
-    const labels = [...new Set(lines.map((m) => m.against).filter((a) => a !== undefined))].sort();
-    if (labels.length) result.situational = labels.map((against) => ({ against, ...this.#total(node, lines.filter((m) => m.against === undefined || m.against === against), added) }));
+    // Grouped by switch: "+3 vs. in forests" and "+2 in forests" stay two (521-Architect), "Undead" and "undead" are
+    // one, spelled as the first source in sorted order writes it. In a view, only the keys that are off, on top of it.
+    // Each switch's lines are merged with the counted ones in canonical order, so N switches cost N totals, not N x N.
+    const counted = [];
+    const groups = new Map(); // key -> the indexes of its lines in lines
+    if (lines.some((m) => !counts(m, memo))) lines.forEach((m, i) => {
+      if (counts(m, memo)) return counted.push(i);
+      const k = keyOf(m);
+      groups.has(k) ? groups.get(k).push(i) : groups.set(k, [i]);
+    });
+    const merged = (own) => {
+      const out = [];
+      for (let a = 0, b = 0; a < counted.length || b < own.length;) out.push(lines[b >= own.length || (a < counted.length && counted[a] < own[b]) ? counted[a++] : own[b++]]);
+      return out;
+    };
+    const keys = [...groups.keys()].sort();
+    if (keys.length) result.situational = keys.map((k) => {
+      const { against, situation } = lines[groups.get(k)[0]];
+      return { against, ...(situation ? { situation: true } : {}), ...this.#total(node, merged(groups.get(k)), added) };
+    });
     memo.set(name, result);
     return result;
   }
@@ -1085,7 +1697,7 @@ class DAG {
   }
 }
 
-return { DAG };
+return { damageFormula, appendSegment, switchKey, DAG };
 })();
 const { diff, applyOps } = (() => {
 // RFC 6902 diff between two JSON documents: [{ op, path, value }], valid applied in order.
@@ -1245,10 +1857,163 @@ class Registry {
 
 return { Registry };
 })();
-const { tagItems, untagItems, raisedNote, shieldStats, strikeTraits, strikeLabel, modeKind, gearEntry, gearKind, proseSpan, damageWordsSpan, moveItem, applyStep } = (() => {
+const { USER_CAPS, checkUserRecord } = (() => {
+// checkUserRecord (doc 14 §7, fc82.19 part b): a record a user wrote is declarative data only. The server runs this on
+// every write and import, and build() on every user record it applies, so no compute, condition, expansion or stacking
+// rule ever arrives from a user, and no record is big enough to stall a build.
+
+// Starting caps (doc 14 §7), to be revisited with real records. Across one build (521-Architect): build, user effects;
+// reads, user effects with a from; pairs, user effect-node pairs once wildcards are matched.
+// appends: damage components appended by user records in a build, one per damage node each append reaches (fc82.26).
+// Each brings three numbers that lines can target, so it bounds the pairs too.
+const USER_CAPS = { build: 1000, reads: 50, pairs: 2500, appends: 100, number: 1000000, effects: 100, choices: 50, grants: 50, nodes: 100, string: 20000, depth: 16, bytes: 256 * 1024 };
+
+const FIELDS = ['id', 'name', 'type', 'text', 'traits', 'level', 'licence', 'license', 'nodes', 'effects', 'choices', 'grants', 'repeatable', 'json', 'not_encoded'];
+const EFFECT = ['target', 'where', 'op', 'value', 'from', 'bonus_type', 'against', 'situation', 'level', 'new', 'entry', 'instead', 'id'];
+const CHOICE = ['id', 'name', 'text', 'level', 'count', 'pool', 'options', 'from', 'number', 'node', 'distinct', 'new', 'effects', 'optional', 'access', 'at', 'typical', 'daily'];
+const GRANT = ['id', 'level', 'ref'];
+const NODE = ['base', 'data', 'list'];
+// An appended damage component: its dice and type, and what a printed component may carry (pfsrd2 attack_damage).
+const APPEND = ['count', 'die', 'flat', 'type', 'persistent', 'splash', 'notes'];
+
+const SIZES = ['tiny', 'small', 'medium', 'large', 'huge', 'gargantuan'];
+const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+// The shape of each field build() and the character document read, so a bad one is refused here and never throws there
+// (521-Architect: traits: { a: 1 } threw in build()).
+const str = (v) => typeof v === 'string';
+const int = (v) => Number.isInteger(v);
+const strings = (v) => Array.isArray(v) && v.every(str);
+const SHAPES = {
+  id: str, name: str, type: str, text: str, traits: strings, level: int, licence: (v) => isObject(v) || str(v), license: (v) => isObject(v) || str(v),
+  nodes: isObject, effects: Array.isArray, choices: Array.isArray, grants: Array.isArray, repeatable: (v) => typeof v === 'boolean' || (Number.isInteger(v) && v >= 2), json: isObject, not_encoded: strings,
+};
+const EFFECT_SHAPES = { target: str, op: str, from: str, bonus_type: str, against: str, situation: str, level: int, new: str, where: isObject, entry: isObject, instead: isObject };
+const CHOICE_SHAPES = {
+  id: str, name: str, text: str, level: int, count: (v) => int(v) || isObject(v), pool: str, options: Array.isArray, from: isObject, number: isObject, node: str,
+  distinct: (v) => typeof v === 'boolean', daily: (v) => typeof v === 'boolean', new: str, effects: Array.isArray, optional: (v) => typeof v === 'boolean', access: (v) => typeof v === 'boolean', at: str, typical: Array.isArray,
+};
+const GRANT_SHAPES = { id: str, level: int, ref: isObject };
+const shaped = (o, shapes, at, bad) => { for (const k of Object.keys(o)) if (Object.hasOwn(shapes, k) && o[k] !== undefined && !shapes[k](o[k])) bad(`${at}${k} has the wrong shape`); };
+
+// options.typed: target prefixes where an effect without a bonus_type gets a hint, not a refusal (pf2e: a Speed or a
+// resistance, whose untyped adds stack where a typed one wouldn't). Returns { ok, errors, hints }.
+function checkUserRecord(given, { typed = [] } = {}) {
+  const errors = [];
+  const hints = [];
+  if (!isObject(given)) return { ok: false, errors: ['a record must be an object'], hints };
+  const bad = (msg) => errors.push(msg);
+
+  // Plain data: no functions, nothing too deep, no string too long. JSON.stringify gives the size; the checks run on
+  // a parsed copy, so a getter can't answer one way here and another way later.
+  let size;
+  let record;
+  try {
+    const text = JSON.stringify(given);
+    size = text.length;
+    record = JSON.parse(text);
+  } catch {
+    return { ok: false, errors: ['a record must be plain JSON'], hints };
+  }
+  if (size > USER_CAPS.bytes) bad(`the record is ${size} bytes, over ${USER_CAPS.bytes}`);
+  const walk = (v, at, depth) => {
+    if (depth > USER_CAPS.depth) return bad(`${at}: nested deeper than ${USER_CAPS.depth}`), false;
+    if (typeof v === 'string' && v.length > USER_CAPS.string) bad(`${at}: a string over ${USER_CAPS.string} characters`);
+    else if (typeof v === 'number' && !Number.isFinite(v)) bad(`${at}: not a finite number`);
+    else if (typeof v === 'number' && Math.abs(v) > USER_CAPS.number) bad(`${at}: a number past ${USER_CAPS.number}`);
+    else if (v !== null && typeof v === 'object') {
+      // A getter could answer this check one way and build() another: only plain values (a record from JSON has none).
+      for (const k of Object.keys(v)) if (Object.getOwnPropertyDescriptor(v, k).get) return bad(`${at}/${k}: a getter, not plain data`), false;
+      for (const [k, x] of Object.entries(v)) if (!walk(x, `${at}/${k}`, depth + 1)) return false;
+    } else if (!['string', 'number', 'boolean'].includes(typeof v) && v !== null) bad(`${at}: not plain data`);
+    return true;
+  };
+  // The walk reads the original, where a NaN or a function is still itself (JSON would quietly turn it into null).
+  if (!walk(given, '', 0)) return { ok: false, errors, hints };
+
+  for (const k of Object.keys(record)) if (!FIELDS.includes(k)) bad(`unknown field ${k}`);
+  shaped(record, SHAPES, '', bad);
+  // A typed record is listed by name (feats, class features, the saved copy's ref): it needs one (521-Architect, #130).
+  if (record.name === '') bad('name is empty');
+  else if (record.type !== undefined && typeof record.name !== 'string') bad('needs a name: it has a type');
+  if (errors.length) return { ok: false, errors, hints };
+  const list = (k, cap) => {
+    const v = record[k];
+    if (v === undefined) return [];
+    if (!Array.isArray(v)) return bad(`${k} must be a list`), [];
+    if (v.length > cap) bad(`${v.length} ${k}, over ${cap}`);
+    return v;
+  };
+  const keys = (o, allowed, at) => {
+    if (!isObject(o)) return bad(`${at} must be an object`), false;
+    for (const k of Object.keys(o)) if (!allowed.includes(k)) bad(`${at}: ${k} isn't allowed${['compute', 'args', 'condition'].includes(k) ? ' in a user record' : ''}`);
+    return true;
+  };
+  const effect = (e, at) => {
+    if (!keys(e, EFFECT, at)) return;
+    shaped(e, EFFECT_SHAPES, `${at}: `, bad);
+    if (e.against !== undefined && e.situation !== undefined) bad(`${at}: against or situation, not both`);
+    for (const k of ['against', 'situation']) if (str(e[k]) && e[k].trim() === '') bad(`${at}: ${k} is empty`);
+    // An append takes only its component and a key (DAG #addAppend, fc82.21): the rest is refused here, so the step
+    // waits rather than applying with a fault.
+    if (e.op === 'append') for (const k of ['from', 'bonus_type', 'where', 'level']) if (e[k] !== undefined) bad(`${at}: an append takes no ${k}`);
+    if (e.id !== undefined && (e.op !== 'append' || !str(e.id) || !/^[a-z][a-z0-9_]*$/.test(e.id))) bad(`${at}: id is a plain name, on an append only`);
+    if (e.op === 'append' && isObject(e.value)) for (const k of Object.keys(e.value)) if (!APPEND.includes(k)) bad(`${at}: ${k} isn't allowed in an appended component`);
+    if (typeof e.target !== 'string' || e.target === '') bad(`${at}: needs a target`);
+    else if (e.bonus_type === undefined && (e.op ?? 'add') === 'add' && e.entry === undefined && typed.some((p) => e.target.startsWith(p))) {
+      hints.push(`${at}: ${e.target} with no bonus_type stacks with everything; give it a type unless it should`);
+    }
+  };
+  list('effects', USER_CAPS.effects).forEach((e, i) => effect(e, `effects/${i}`));
+  // Two appends that can reach one damage need distinct ids (fc82.25, 521-Architect): targets meet when they have as many
+  // segments and each pair is equal or one is '*'; a missing id counts as one id, so one of the two may go without.
+  const appends = (Array.isArray(record.effects) ? record.effects : []).map((e, i) => [e, i]).filter(([e]) => isObject(e) && e.op === 'append' && str(e.target));
+  const meet = (a, b) => {
+    const [x, y] = [a.split('.'), b.split('.')];
+    // {app} isn't filled yet here: it may be any application, so it meets anything, as '*' does.
+    const any = (p) => p === '*' || p.includes('{app}');
+    return x.length === y.length && x.every((p, k) => p === y[k] || any(p) || any(y[k]));
+  };
+  appends.forEach(([e, i], n) => {
+    if (appends.slice(0, n).some(([f]) => (f.id ?? null) === (e.id ?? null) && meet(f.target, e.target))) bad(`effects/${i}: two appends need distinct ids`);
+  });
+  let choiceEffects = 0;
+  list('choices', USER_CAPS.choices).forEach((c, i) => {
+    if (!keys(c, CHOICE, `choices/${i}`)) return;
+    shaped(c, CHOICE_SHAPES, `choices/${i}: `, bad);
+    if (c.effects !== undefined && !Array.isArray(c.effects)) return bad(`choices/${i}: effects must be a list`);
+    (c.effects ?? []).forEach((e, j) => effect(e, `choices/${i}/effects/${j}`));
+    choiceEffects += c.effects?.length ?? 0;
+  });
+  if (choiceEffects > USER_CAPS.effects) bad(`${choiceEffects} choice effects, over ${USER_CAPS.effects}`);
+  list('grants', USER_CAPS.grants).forEach((g, i) => {
+    if (!keys(g, GRANT, `grants/${i}`)) return;
+    if (!isObject(g.ref)) bad(`grants/${i}: needs a ref`);
+    shaped(g, GRANT_SHAPES, `grants/${i}: `, bad);
+  });
+  if (record.nodes !== undefined) {
+    if (!isObject(record.nodes)) bad('nodes must be an object');
+    else {
+      const names = Object.keys(record.nodes);
+      if (names.length > USER_CAPS.nodes) bad(`${names.length} nodes, over ${USER_CAPS.nodes}`);
+      for (const n of names) keys(record.nodes[n], NODE, `nodes/${n}`);
+    }
+  }
+  // json is plain data the character document reads: its sources must be { name, page? } entries.
+  const sources = record.json?.sources;
+  if (sources !== undefined && !(Array.isArray(sources) && sources.every((x) => isObject(x) && typeof x.name === 'string'))) bad('json/sources must be a list of { name, page }');
+  // An ancestry's sizes, which the document's size choice reads: printed size names.
+  const sizes = record.json?.ancestry?.sizes;
+  if (sizes !== undefined && !(Array.isArray(sizes) && sizes.every((x) => typeof x === 'string' && SIZES.includes(x.toLowerCase())))) bad(`json/ancestry/sizes must be a list of ${SIZES.join(', ')}`);
+  return { ok: errors.length === 0, errors, hints };
+}
+
+return { USER_CAPS, checkUserRecord };
+})();
+const { tagItems, untagItems, RARITIES, raisedNote, shieldStats, itemRunes, propertyRunes, propertyRuneEntries, baseRune, strikeTraits, strikeLabel, modeKind, strikeKind, gearEntry, gearKind, proseSpan, damageWordsSpan, moveItem, applyStep } = (() => {
 // Monster Lab steps on a pfsrd2 creature document (521-architect monster-lab.md §1-2).
 // Targets are JSON Pointers in which a list item is written @<lab_id>, never by index.
 // applyStep never changes its input and never throws for a step it can't apply.
+
 
 
 
@@ -1441,7 +2206,7 @@ const itemBonus = (mods, subtype) =>
   Math.max(0, ...(Array.isArray(mods) ? mods : []).filter((m) => m?.bonus_type === 'item' && m.subtype === subtype && Number.isFinite(m.bonus_value)).map((m) => m.bonus_value));
 function itemRunes(item) {
   const sb = item.stat_block;
-  if (sb.offense?.weapon_modes?.length) {
+  if (sb.subtype !== 'shield' && sb.offense?.weapon_modes?.length) {
     const mode = sb.offense.weapon_modes.find(isObject) ?? {};
     const dice = mode.damage?.[0]?.dice_count;
     return { potency: itemBonus(mode.modifiers, 'attack'), dice: Number.isInteger(dice) && dice > 0 ? dice : 1, resilient: 0 };
@@ -1451,10 +2216,14 @@ function itemRunes(item) {
 }
 const GRADES = 'lesser|moderate|greater|major|true';
 // A composed item's property runes (data API /items/apply records them in stat_block.runes), lowercased.
+// The catalog names a grade after the rune ('Flaming (Greater)'); printed gear puts it first ('greater flaming').
+const runeWords = (r) => lower(r.name).trim().replace(new RegExp(`^(.+) \\((${GRADES})\\)$`), '$2 $1');
 const propertyRunes = (item) => (Array.isArray(item.stat_block.runes) ? item.stat_block.runes : [])
+  .filter((r) => r?.form === 'property' && typeof r.name === 'string').map(runeWords);
+// The same runes with what the crafter chose (data API item apply's choices, bd 3lz7g), each { name, choices? } (fc82.28).
+const propertyRuneEntries = (item) => (Array.isArray(item.stat_block.runes) ? item.stat_block.runes : [])
   .filter((r) => r?.form === 'property' && typeof r.name === 'string')
-  // The catalog names a grade after the rune ('Flaming (Greater)'); printed gear puts it first ('greater flaming').
-  .map((r) => lower(r.name).trim().replace(new RegExp(`^(.+) \\((${GRADES})\\)$`), '$2 $1'));
+  .map((r) => ({ name: lower(r.name).trim().replace(new RegExp(`^(.+) \\((${GRADES})\\)$`), '$2 $1'), ...(isObject(r.choices) ? { choices: r.choices } : {}) }));
 const baseRune = (name) => name.replace(new RegExp(`^(?:${GRADES}) `), '');
 // Own keys only, so a rune named 'constructor' adds nothing. A rune and its greater form count once.
 const runeDamage = (runes, edition) => {
@@ -1540,18 +2309,34 @@ const weaponGear = (g) => !g.links?.length || g.links.some((l) => l?.['game-obj'
 
 // A Strike's traits, for one of a catalog weapon's modes, and its label. Shared with the character document
 // (pf2e/character.js), so a character's Strike and a Monster Lab creature's read the same.
-function strikeTraits(item, mode, kind) {
+// Reload (yf4yg, 521-Architect), after Range as print writes it: the number for 'action' or no unit, else the value and
+// unit ('1 minute', a Backpack Ballista's). A character's from 1 (#151); a creature's from 0 (zero), as most printed bows have it.
+function strikeTraits(item, mode, kind, { zero = false } = {}) {
   // A printed Strike never lists its weapon's rarity (none of the 9,140 in pfsrd2-data does).
-  const traits = copy(item.stat_block.traits ?? []).filter((t) => !RARITIES.includes(lower(t?.name)));
+  const traits = mode.own_traits ? [] : copy(item.stat_block.traits ?? []).filter((t) => !RARITIES.includes(lower(t?.name)));
   for (const t of Array.isArray(mode.traits) ? mode.traits : []) if (!traits.some((x) => lower(x?.name) === lower(t?.name))) traits.push(copy(t));
+  // A weapon with any rune is Magical (h1hn.64, 521-Architect), sorted in as print does, once; a material alone isn't,
+  // and a shield's own Strikes (fc82.36) never take its reinforcing rune's.
+  const runed = !mode.own_traits && (Array.isArray(item.stat_block.runes) ? item.stat_block.runes : []).some((r) => ['fundamental', 'property'].includes(r?.form) && r.slot !== 'reinforcing');
+  if (runed && !traits.some((t) => lower(t?.name) === 'magical')) {
+    const at = traits.findIndex((t) => lower(t?.name) > 'magical');
+    traits.splice(at < 0 ? traits.length : at, 0, { name: 'Magical' });
+  }
   // A weapon entry writes a distance '20 ft.'; a printed Strike writes '20 feet' (760 of the 773 thrown, volley
   // and scatter values in pfsrd2-data).
   for (const t of traits) if (typeof t?.value === 'string') t.value = t.value.replace(/\b(\d+) ft\./g, '$1 feet');
   if (kind === 'ranged' && Number.isFinite(mode.range?.range)) traits.push({ name: 'Range', value: `increment ${mode.range.range} feet` });
+  const r = mode.reload;
+  if (kind === 'ranged' && Number.isInteger(r?.value) && r.value >= (zero ? 0 : 1)) {
+    traits.push({ name: 'Reload', value: r.unit === undefined || r.unit === null || r.unit === 'action' ? String(r.value) : `${r.value} ${r.unit}` });
+  }
   return traits;
 }
 const strikeLabel = (kind) => (kind === 'melee' ? 'Melee' : 'Ranged');
 const modeKind = (mode) => (mode?.subtype === 'ranged' ? 'ranged' : 'melee');
+// How a character's Strike is used: a ranged mode's is ranged; a melee mode's is the overlay's kind (a thrown weapon's
+// ranged Strike), else melee.
+const strikeKind = (mode, s) => (modeKind(mode) === 'ranged' ? 'ranged' : s?.kind ?? 'melee');
 
 // A new Strike, based on the Strike it replaces, else the creature's best printed Strike of the same kind (a weapon's if it has one):
 // the die, damage type and traits are the item's (less its rarity), and its attack attribute, Strength damage and runes are re-based.
@@ -1590,7 +2375,7 @@ function equipWeapon(out, item, replaces) {
     const [, count, , refFlat = 0] = ref.damage[0].formula.match(DICE);
     const die = Number.isInteger(mode.damage?.[0]?.die_size) ? mode.damage[0].die_size : (mode.damage?.[0]?.formula ?? '').match(DICE)?.[2];
     if (!die) return { reason: `${item.name} has no damage dice`, broken: true };
-    const traits = strikeTraits(item, mode, kind);
+    const traits = strikeTraits(item, mode, kind, { zero: true });
     const str = Number.isInteger(sb.statistics?.str) ? sb.statistics.str : 0;
     const flat = Number(refFlat) - strDamage(kind, ref.traits, str) + strDamage(kind, traits, str);
     const was = gearOf(ref) ?? { potency: 0, dice: 1 };
@@ -1626,6 +2411,7 @@ function equipWeapon(out, item, replaces) {
   const fault = built.find((b) => b.broken) ?? (built.some((b) => b.strike) ? undefined : built[0]);
   if (fault) return { status: 'failed', reason: fault.reason };
   const swapping = built.find((b) => b.mode === swapped?.mode);
+  let slot;
   if (swapping) {
     actions.splice(swap, 1, swapping.strike);
     // The old weapon's gear entry goes, the exact name first ('longsword' before 'silver longsword'), unless another
@@ -1635,13 +2421,14 @@ function equipWeapon(out, item, replaces) {
     if (!actions.some((x, i) => i !== swap && norm(x?.attack?.weapon) === norm(ref.weapon))) {
       const held = (sb.gear ?? []).map((g, i) => [g, i]).filter(([g]) => weaponGear(g) && wields(ref.weapon, gearRunes(g.name).base));
       const [, drop] = held.find(([g]) => norm(gearRunes(g.name).base) === norm(ref.weapon)) ?? held[0] ?? [];
-      if (drop !== undefined) sb.gear.splice(drop, 1);
+      if (drop !== undefined) { sb.gear.splice(drop, 1); slot = drop; }
     }
   }
   for (const b of built) {
     if (b.strike && b !== swapping) actions.splice(strikeSlot(actions, b.kind), 0, b.strike);
   }
-  return { doc: out, status: 'applied' };
+  // The new gear line takes the old one's place (h1hn.64), as armor's and a shield's do; with none removed, it's appended.
+  return { doc: out, status: 'applied', ...(slot !== undefined ? { slot } : {}) };
 }
 
 // A gear entry taken out of out, by unequip (xymg) or a swap (k4c8), takes the Strikes of each weapon it links to (a
@@ -1655,15 +2442,37 @@ function dropLinkedStrikes(out, entry) {
   offense.offensive_actions = offense.offensive_actions.filter(({ attack: a }) => !a || !linked.some((w) => wields(a.weapon, w)) || held(a.weapon));
 }
 
+// A gear line as print writes one (h1hn.64, 521-Architect): potency, striking, resilient, property runes, the material
+// (without its grade, once), then the item. Links: each striking, resilient and property rune, then the material, by the
+// words in the line and only with their own aonid (the data API's apply route, bd he5ov); potency isn't linked; the item
+// last, by its base name, which dropLinkedStrikes and Monster Lab's rune box read.
+const linkTo = (x, name) => ({ alt: name, aonid: x.aonid, 'game-obj': x['game-obj'], name, type: 'link' });
+const ownLink = (x, name) => (isObject(x) && x.aonid !== undefined && x.aonid !== null && typeof x['game-obj'] === 'string' && name ? [linkTo(x, name)] : []);
 const gearEntry = (item) => {
-  const { potency, dice, resilient } = itemRunes(item);
-  const name = [potency ? `+${potency}` : '', tier(dice - 1, 'striking').trim(), tier(resilient, 'resilient').trim(), ...propertyRunes(item), lower(item.name)]
-    .filter(Boolean).join(' ');
-  return { links: [{ alt: name, aonid: item.aonid, 'game-obj': item['game-obj'], name, type: 'link' }], name, subtype: 'item', type: 'stat_block_section' };
+  // A bomb takes no runes (GM Core p. 244): its grade's dice aren't striking.
+  const bomb = isBomb(item);
+  const { potency, dice, resilient } = bomb ? { potency: 0, dice: 1, resilient: 0 } : itemRunes(item);
+  const base = lower(item.name);
+  const sb = item.stat_block;
+  const material = typeof sb.material?.name === 'string' && sb.material.name.trim() && !` ${base} `.includes(` ${lower(sb.material.name).trim()} `) ? lower(sb.material.name).trim() : '';
+  const [striking, resilience] = [tier(dice - 1, 'striking').trim(), tier(resilient, 'resilient').trim()];
+  const name = [potency ? `+${potency}` : '', striking, resilience, ...propertyRunes(item), material, base].filter(Boolean).join(' ');
+  const runes = bomb || !Array.isArray(sb.runes) ? [] : sb.runes.filter(isObject);
+  const links = [
+    ...runes.filter((r) => r.slot === 'striking').flatMap((r) => ownLink(r, striking)),
+    ...runes.filter((r) => r.slot === 'resilient').flatMap((r) => ownLink(r, resilience)),
+    ...runes.filter((r) => r.form === 'property' && typeof r.name === 'string').flatMap((r) => ownLink(r, runeWords(r))),
+    ...(material ? ownLink(sb.material, material) : []),
+    linkTo(item, base),
+  ];
+  return { links, name, subtype: 'item', type: 'stat_block_section' };
 };
 
 const gearKind = (item) => {
   const { offense, defense, subtype } = item.stat_block;
+  // A shield first: one whose traits attack carries weapon modes (fc82.36).
+  // One with no AC bonus falls through, so an equip fails cleanly (review of #158).
+  if (subtype === 'shield' && isObject(defense?.ac_bonus)) return 'shield';
   if (Array.isArray(offense?.weapon_modes) && offense.weapon_modes.length) return 'weapon';
   const bonus = defense?.ac_bonus;
   if (!isObject(bonus)) return undefined;
@@ -1723,7 +2532,7 @@ function gearStep(doc, step, source) {
     const entry = gearEntry(item);
     if (kind === 'shield' && shieldStats(item).length) entry.modifiers = shieldStats(item);
     const gear = (done.doc.stat_block.gear ??= []);
-    gear.splice(slot ?? gear.length, 0, entry);
+    gear.splice(slot ?? done.slot ?? gear.length, 0, entry);
     return done;
   }
 
@@ -1755,8 +2564,14 @@ function gearStep(doc, step, source) {
     }
     return { doc: out, status: 'applied' };
   }
+  // Its Strikes go, unless another gear line still holds that weapon (h1hn.64, 521-Architect), as dropLinkedStrikes keeps them.
+  // ponytail: a Strike names no gear line, so with two longswords both Strikes stay when one goes; link Strikes to lines to tell them apart.
   const actions = out.stat_block.offense?.offensive_actions;
-  if (actions) out.stat_block.offense.offensive_actions = actions.filter(({ attack: a }) => !a || !wields(a.weapon, runes.base));
+  // An exact name first: taking 'silver longsword' off leaves 'longsword', which wields the silver Strike by name but isn't it.
+  const norm = (n) => lower(n).trim().replace(/s$/, '');
+  const bases = out.stat_block.gear.filter((g) => isObject(g) && typeof g.name === 'string' && weaponGear(g)).map((g) => gearRunes(g.name).base);
+  const held = (w) => bases.some((b) => norm(b) === norm(w)) || (norm(w) !== norm(runes.base) && bases.some((b) => wields(w, b)));
+  if (actions) out.stat_block.offense.offensive_actions = actions.filter(({ attack: a }) => !a || !wields(a.weapon, runes.base) || held(a.weapon));
   return { doc: out, status: 'applied' };
 }
 
@@ -2469,15 +3284,240 @@ function applyStep(doc, step) {
   return done(out);
 }
 
-return { tagItems, untagItems, raisedNote, shieldStats, strikeTraits, strikeLabel, modeKind, gearEntry, gearKind, proseSpan, damageWordsSpan, moveItem, applyStep };
+return { tagItems, untagItems, RARITIES, raisedNote, shieldStats, itemRunes, propertyRunes, propertyRuneEntries, baseRune, strikeTraits, strikeLabel, modeKind, strikeKind, gearEntry, gearKind, proseSpan, damageWordsSpan, moveItem, applyStep };
 })();
-const { SIZE_AT, characterDocument } = (() => {
+const { armorRules } = (() => {
+// Armor from print (fc82.15): a published armor's rules, as pf2e/strikes.js gives a weapon's Strikes. Uses modules.js's exports only inside the function: goja bundles pf2e/*.js in name order.
+
+
+
+
+const CATEGORIES = ['unarmored', 'light', 'medium', 'heavy'];
+const SPEED_NODES = () => ['speed', ...SPEEDS.map((t) => `speed.${t}`)];
+const RARITIES = ['common', 'uncommon', 'rare', 'unique'];
+// Armor traits whose rules aren't built yet (Player Core and Treasure Vault), in a line each. Flexible and noisy are
+// numbers on the check penalty (fc82.16).
+const TRAIT_TEXT = {
+  bulwark: 'Bulwark: +3 in place of your Dex modifier on Reflex saves against damaging effects',
+  ponderous: 'Ponderous: -1 to initiative, worse if you lack its Strength value',
+  laminar: 'Laminar: broken, its status penalty to AC is -1 for medium armor and -2 for heavy',
+  entrench: 'Entrench: if trained in it, one action gives +1 circumstance to AC against a certain type of attack until your next turn',
+  comfort: 'Comfort: you can rest normally while wearing it',
+  inscribed: 'Inscribed: it can hold one scroll, activated with a free hand',
+  adjusted: 'Adjusted: its adjustment is built in, as its entry describes',
+  aquadynamic: 'Aquadynamic: its check penalty doesn\'t apply to Acrobatics or Athletics checks in water or similar liquids; those numbers include it',
+};
+const CHECK_TRAITS = ['flexible', 'noisy'];
+// The Strength- and Dexterity-based skills, which take the check penalty.
+const CHECK_SKILLS = () => Object.keys(SKILL_ATTRIBUTES).filter((s) => ['str', 'dex'].includes(SKILL_ATTRIBUTES[s]));
+// Armor specialization (Player Core p. 272; wood, Treasure Vault p. 9), for medium and heavy armor, plus the armor's potency
+// rune: a flat resistance, or (chain, wood) a number for when you're critically hit, on its own node, which character.js
+// shows as an ability and a consumer applies at roll time (fc82.18). Light armor has none.
+const SPECIALIZATION = {
+  plate: { node: 'resistances.slashing', medium: 1, heavy: 2 }, composite: { node: 'resistances.piercing', medium: 1, heavy: 2 },
+  leather: { node: 'resistances.bludgeoning', medium: 1, heavy: 2 }, skeletal: { node: 'resistances.precision', medium: 3, heavy: 5 },
+  chain: { node: 'armor_specialization.critical_reduction', medium: 4, heavy: 6, type: 'armor_specialization' },
+  wood: { node: 'armor_specialization.critical_retaliation', medium: 3, heavy: 5, type: 'armor_specialization' },
+};
+
+// Its AC item bonus, Dex cap and proficiency in its category, its Speed penalty on every Speed, and 1 on armor.worn, so
+// the root's unarmored numbers stop counting. Explorer's Clothing (category unarmored) uses unarmored defense and still
+// has a Dex cap.
+function armorRules(published) {
+  const sb = published?.stat_block;
+  const d = sb?.defense ?? {};
+  const category = String(sb?.statistics?.category ?? '').toLowerCase();
+  const out = { nodes: {}, effects: [], choices: [], not_encoded: [], breaks: [] };
+  // Runes (a composed item, fc82.27, from the data API's item apply): potency raises the armor's own item bonus to AC
+  // ("Increase the armor's item bonus to AC by 1", GM Core p. 226, Core Rulebook p. 581), resilient is an item bonus to
+  // saves (same pages). Property runes aren't encoded yet (bd fc82.28): each is listed.
+  const { potency, resilient } = itemRunes(published);
+  // A resistance rune (fc82.28): the type the crafter chose, kept even off the book's list (a rule break, red on its own
+  // resistance); the same type twice within one kind is a break too, and the higher counts. Unchosen: nothing added.
+  const seen = new Map(); // `${kind}:${type}` -> times
+  for (const { name: r, choices } of propertyRuneEntries(published)) {
+    const kind = baseRune(r);
+    const table = Object.hasOwn(ARMOR_RESISTANCE_RUNES, kind) ? ARMOR_RESISTANCE_RUNES[kind] : undefined;
+    if (table) {
+      const t = choices?.damage_type;
+      const type = typeof t === 'string' && /^[a-z]+$/i.test(t.trim()) ? t.trim().toLowerCase() : undefined;
+      if (table.text) out.not_encoded.push(`Property rune ${r}: ${table.text}`);
+      if (type === undefined) { out.not_encoded.push(`Property rune ${r}: its damage type isn't chosen, so it adds no resistance`); continue; }
+      const node = `resistances.${type}`;
+      const value = r === kind ? table.value : table.greater;
+      if (RESISTANCES.includes(type)) out.effects.push({ target: node, value, bonus_type: 'resistance' });
+      else out.not_encoded.push(`Property rune ${r} (${type}): there's no ${type} resistance on the sheet`);
+      if (!table.types.includes(type)) out.breaks.push({ id: `${kind}:${type}`, node, text: `${r}: ${type} isn't one of the types the rune lists (${table.types.join(', ')})` });
+      const n = (seen.get(`${kind}:${type}`) ?? 0) + 1;
+      seen.set(`${kind}:${type}`, n);
+      if (n === 2) out.breaks.push({ id: `${kind}:${type}:twice`, node, text: `Two ${kind} runes give ${type}: each must give a different damage type` });
+      continue;
+    }
+    out.not_encoded.push(kind === 'fortification'
+      ? `Property rune ${r}: its flat check on a critical hit isn't encoded, and it raises the Strength the armor needs, so the check and Speed penalties shown may be too small`
+      : `Property rune ${r}: not encoded`);
+  }
+  if (!CATEGORIES.includes(category)) {
+    out.not_encoded.push(`Armor category ${sb?.statistics?.category ?? 'not printed'}`);
+    if (potency > 0) out.not_encoded.push(`Armor potency +${potency}: not in AC`);
+    if (resilient > 0) out.not_encoded.push(`Resilient rune (+${resilient} to saves): not in the saves`);
+    return out;
+  }
+  for (const s of ['fortitude', 'reflex', 'will']) if (resilient > 0) out.effects.push({ target: `saves.${s}`, value: resilient, bonus_type: 'item' });
+  out.effects.push({ target: 'armor.worn', value: 1 });
+  const item = (Number.isFinite(d.ac_bonus?.bonus_value) ? d.ac_bonus.bonus_value : 0) + potency;
+  if (item !== 0) out.effects.push({ target: 'ac', value: item, bonus_type: 'item' });
+  const cap = d.dex_cap?.bonus_cap;
+  out.effects.push(Number.isFinite(cap) ? { target: 'ac', compute: DEX_CAP, args: { cap }, bonus_type: 'ability' } : { target: 'ac', from: 'attributes.dex', bonus_type: 'ability' });
+  out.effects.push({ target: 'ac', compute: PROFICIENCY, args: { rank: `rank.armor.${category}` } });
+  const penalty = d.speed_penalty?.bonus_value;
+  if (Number.isFinite(penalty) && penalty < 0) {
+    // No printed Strength value is never met: left out, not Infinity, which JSON would turn into null.
+    const strength = sb.statistics?.strength_requirement?.remastered_value;
+    const args = Number.isFinite(strength) ? { penalty, strength } : { penalty };
+    for (const s of SPEED_NODES()) out.effects.push({ target: s, compute: ARMOR_SPEED, args });
+  }
+  const traits = (sb.traits ?? []).map((t) => String(t?.name ?? '').toLowerCase()).filter((t) => t && !RARITIES.includes(t));
+  // Hindering: "a -5 penalty to all your Speeds (to a minimum of a 5-foot Speed). This is separate from and in addition
+  // to the armor's Speed penalty", and Strength doesn't reduce it.
+  if (traits.includes('hindering')) for (const s of SPEED_NODES()) out.effects.push({ target: s, value: -5 });
+  // Armor specialization, while its category's node (set by a class feature such as Armor Expertise) is above 0.
+  const group = String(d.armor_group?.name ?? '').toLowerCase();
+  let specText;
+  if (category === 'medium' || category === 'heavy') {
+    const spec = SPECIALIZATION[group];
+    if (spec) {
+      // Each group's resistance adds the armor's potency rune: plate's "equal to 1 + the value of the armor's potency rune
+      // for medium armor, or 2 + the value of the armor's potency rune for heavy armor" (Player Core p. 272), skeletal's 3
+      // and 5 (Treasure Vault p. 8).
+      out.effects.push({ target: spec.node, compute: WHEN_NODE, args: { node: `armor_specialization.${category}`, value: spec[category] + potency }, bonus_type: spec.type ?? 'resistance' });
+    } else if (group) specText = `Armor specialization (${group}), if you have it: its effect`;
+  }
+  // Check penalty (Player Core p. 274), untyped, on each Strength- and Dexterity-based skill unless you meet its Strength
+  // value. Flexible: "You don't apply its check penalty to Acrobatics or Athletics checks." Noisy: it "applies to Stealth
+  // checks even if you have the required Strength modifier."
+  const check = d.check_penalty?.bonus_value;
+  if (Number.isFinite(check) && check < 0) {
+    const strength = sb.statistics?.strength_requirement?.remastered_value;
+    const skills = CHECK_SKILLS().filter((s) => !(traits.includes('flexible') && ['acrobatics', 'athletics'].includes(s)));
+    for (const s of skills) {
+      const args = Number.isFinite(strength) ? { penalty: check, strength } : { penalty: check };
+      if (s === 'stealth' && traits.includes('noisy')) args.always = true;
+      out.effects.push({ target: `skills.${s}`, compute: ARMOR_CHECK, args });
+    }
+    if (skills.includes('athletics')) out.not_encoded.push('The check penalty doesn\'t apply to Athletics checks with the attack trait, such as Grapple or Trip; the Athletics number includes it');
+  }
+  // Every other trait with a rule is listed, a trait this file doesn't know by name, so a new one can't go missing.
+  for (const t of traits) if (t !== 'hindering' && !CHECK_TRAITS.includes(t)) out.not_encoded.push(TRAIT_TEXT[t] ?? `The ${t} trait`);
+  if (specText) out.not_encoded.push(specText);
+  return out;
+}
+
+return { armorRules };
+})();
+const { isBomb, bombVariant, bombDamage, bombMode } = (() => {
+// Alchemical bombs (fc82.34, 521-Architect's design on the bead): "Bombs are martial thrown weapons with a range
+// increment of 20 feet" (GM Core p. 244; Core Rulebook p. 544). A bomb prints each grade's numbers only in its variant's
+// text ("You gain a +1 item bonus to attack rolls. The bomb deals 2d8 fire damage, 2 persistent fire damage, and 2 fire
+// splash damage."), so bombMode reads that text into the weapon_modes shape and strikeRules does the rest. If pfsrd2
+// prints structured damage on variants one day (bd_521Studios-e2z93), only this file goes.
+
+const TYPES = ['acid', 'bludgeoning', 'cold', 'electricity', 'fire', 'force', 'mental', 'piercing', 'poison', 'slashing', 'sonic', 'spirit', 'vitality',
+  'void', 'bleed', 'good', 'evil', 'lawful', 'chaotic', 'positive', 'negative', 'precision'];
+// A damage clause: an amount, then any of persistent, nonlethal, additional, a type and splash, then "damage", and a
+// target it's limited to ("to nindorus", "to applicable targets"), which is a switch.
+const CLAUSE = new RegExp(String.raw`\b(\d+d\d+|\d+)(?: points of)? (persistent )?(nonlethal )?(?:additional )?(${TYPES.join('|')}) (persistent )?(splash )?damage(?: to (nindorus|applicable targets))?`, 'gi');
+// Anything that looks like an amount of damage: a number shortly before "damage" in one clause. Each must be a CLAUSE.
+const LOOSE = /\b\d+(?:d\d+)?\b[^.,;]{0,40}?\bdamage\b/gi;
+// "+2 bonus to attack rolls" (Necrotic Bomb) is read as the item bonus every other grade prints.
+const BONUS = /\+(\d+) (?:item )?bonus to attack rolls|item bonus is \+(\d+)/i;
+
+const lower = (x) => String(x ?? '').toLowerCase();
+const isBomb = (json) => (json?.stat_block?.traits ?? []).some((t) => lower(t?.name) === 'bomb');
+
+// The grade a bomb is used at: the one named, else the only one. { variant } or { error } (a step waits) or { choose }
+// (several and none named: no Strike, a not_encoded line).
+function bombVariant(json, name) {
+  const vs = (json?.stat_block?.variants ?? []).filter((v) => typeof v?.name === 'string');
+  if (name !== undefined) {
+    const v = vs.find((x) => x.name === name);
+    return v ? { variant: v } : { error: `${json?.name} has no grade ${JSON.stringify(name)}` };
+  }
+  if (vs.length > 1) return { choose: vs.map((v) => v.name) };
+  return { variant: vs[0] ?? { name: json?.name, text: json?.stat_block?.text } };
+}
+
+// The text's damage: { damage, unread }, every clause read or none (521-Architect: half a formula looks right and isn't).
+function bombDamage(text) {
+  const t = String(text ?? '');
+  const read = [...t.matchAll(CLAUSE)];
+  const covered = (m) => read.some((r) => m.index >= r.index && m.index < r.index + r[0].length);
+  // "deals the listed force damage" with no list (Aether Marbles prints no grades) is a clause it can't read.
+  const unread = [...t.matchAll(LOOSE)].filter((m) => !covered(m)).map((m) => m[0]).concat(t.match(/\bthe listed [^.,;]{0,40}?\bdamage\b/gi) ?? []);
+  if (unread.length) return { damage: [], unread };
+  const damage = read.map(([, amount, p1, nonlethal, type, p2, splash, to]) => {
+    const dice = /^(\d+)d(\d+)$/.exec(amount);
+    return {
+      damage_type: type.toLowerCase(), formula: amount, ...(dice ? { dice_count: Number(dice[1]), die_size: Number(dice[2]) } : {}),
+      ...(p1 || p2 ? { persistent: true } : {}), ...(splash ? { splash: true } : {}), ...(nonlethal ? { nonlethal: true } : {}),
+      ...(to ? { against: to.toLowerCase() } : {}), subtype: 'attack_damage', type: 'stat_block_section',
+    };
+  });
+  return { damage, unread };
+}
+
+// The variant as a ranged weapon mode: martial, bomb group, 20 feet, its item bonus and damage. Splash takes Strength
+// off the damage (strikeRules reads it); data_traits puts thrown in the Strike's data without printing a Thrown trait.
+function bombMode(json, variant) {
+  const text = variant?.text ?? '';
+  const { damage, unread } = bombDamage(text);
+  const bonus = BONUS.exec(text);
+  const n = bonus ? Number(bonus[1] ?? bonus[2]) : 0;
+  const not_encoded = [
+    ...(unread.length ? [`${variant.name}: its damage isn't read ("${text}"), so its Strike has none`] : []),
+    // A bonus worded some other way is said, never dropped.
+    ...(!bonus && /bonus to attack/i.test(text) ? [`${variant.name}: its attack bonus isn't read ("${text}")`] : []),
+  ];
+  return {
+    not_encoded,
+    mode: {
+      subtype: 'ranged', type: 'stat_block_section', hands: '1', attack_only: true, data_traits: ['thrown'],
+      range: { range: 20, unit: 'feet', text: '20 ft.', subtype: 'range', type: 'stat_block_section' },
+      // Bomb critical specialization (Player Core p. 283).
+      weapon_group: { name: 'Bomb', text: "Increase the radius of the bomb's splash damage (if any) to 10 feet." },
+      // Not modifiers: those read as a potency rune, which would name the gear '+1 …'. A bomb takes no runes.
+      ...(n ? { item_bonus: n } : {}),
+      damage,
+    },
+  };
+}
+
+return { isBomb, bombVariant, bombDamage, bombMode };
+})();
+const { SIZE_AT, characterDocument, play, gaining } = (() => {
 // The character document (format 0.1, labs.md §7 and §13 step 3; doc 14, step 4 PR 4): build()'s result written as
 // a pf2e stat block plus the character section. The wrappers are fixed here; the facts (size, traits, languages,
 // sources) come from the published records the applications carry (record.json); the numbers come from the graph.
 // Every list is in a fixed order, whatever order the steps were stored in.
 
 
+
+
+
+
+
+
+
+// The vetted modules a character's condition lines use (fc82.29 part 2): play() loads conditions without the host's
+// registry. Made on first use: in goja's bundle the modules may not be defined yet when this file is.
+let conditionModules;
+const CONDITION_MODULES = () => {
+  if (!conditionModules) {
+    conditionModules = new Registry();
+    for (const [id, fn] of Object.entries(MODULES)) conditionModules.addModule(id, fn);
+  }
+  return conditionModules;
+};
 
 const ATTRIBUTES = ['str', 'dex', 'con', 'int', 'wis', 'cha'];
 const KINDS = ['ancestry', 'class', 'skill', 'general', 'archetype', 'bonus'];
@@ -2491,13 +3531,37 @@ const RANKS = {
 // An ancestry's or heritage's rarity is about access to it, not a trait of the character (521-architect, PR 4).
 
 const cmp = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+// A line's or situational entry's switch (fc82.21): its label ignoring case, and whether it's a situation.
+const keyOf = (x) => switchKey(x.situation ? { situation: x.against } : { against: x.against });
+const vs = (x) => `${x.situation ? '' : 'vs. '}${x.against}`;
+const sw = (x) => (x.situation ? { situation: x.against } : { against: x.against });
+const PARTS = ['count', 'die', 'flat'];
+// A damage component's count, die and flat situational entries by switch, each key worked out once: { count: Map(key
+// -> entry), die, flat }.
+const bySwitch = (c) => Object.fromEntries(PARTS.map((p) => [p, new Map((c[p].situational ?? []).map((y) => [keyOf(y), y]))]));
+// The switches on any of them: [key, a situational entry], each once, in key order.
+const switchesOn = (s) => {
+  const keys = new Map();
+  for (const p of PARTS) for (const [k, x] of s[p]) if (!keys.has(k)) keys.set(k, x);
+  return [...keys].sort(([a], [b]) => cmp(a, b));
+};
+const onDice = (s, k) => s.count.has(k) || s.die.has(k);
+// A component's formula from its count, die and flat explain()s, each in switch k's situation if it has one there.
+// Each .situational entry already holds that switch's total, so one explain serves every switch (521-Architect on #132:
+// a view per switch was cubic in the switches).
+const formulaFrom = (c, s, k) => damageFormula(...PARTS.map((p) => s[p].get(k)?.resolved ?? c[p].resolved));
+const words = (c) => `${c.persistent ? 'persistent ' : ''}${c.splash ? 'splash ' : ''}${c.type}`;
 const section = (subtype, rest = {}) => ({ ...rest, subtype, type: 'stat_block_section' });
 const title = (id) => id.split('_').map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(' ');
+const TRADITIONS = ['arcane', 'divine', 'occult', 'primal'];
+const ordinal = (n) => `${n}${[11, 12, 13].includes(n % 100) ? 'th' : ['th', 'st', 'nd', 'rd'][n % 10] ?? 'th'}`;
 // Names by name, Common first (languages).
 const byName = (first) => (a, b) => (b.name === first) - (a.name === first) || cmp(a.name, b.name);
 
 // The ref the character section shows: a published ref as the step had it, or a user-written record's { name, lab }.
-const refOf = (a) => (a.ref?.lab ? { name: a.record.name ?? a.ref.json?.name, lab: a.ref.lab } : a.ref);
+// A record written in a give step has no ref: it's named, with the step that holds it (fc82.19 c).
+const refOf = (a) => (a.ref?.lab ? { name: a.record.name ?? a.ref.json?.name, lab: a.ref.lab }
+  : a.ref ?? (a.how === 'given' ? { ...(typeof a.record.name === 'string' ? { name: a.record.name } : {}), step: a.path } : undefined));
 
 // Size (Devon, #98): one printed size is the character's. An ancestry that prints several (Automaton, Fleshwarp: Medium
 // or Small; Awakened Animal: Tiny to Large) gives no default, so its overlay must offer them as a choice at
@@ -2516,10 +3580,43 @@ function sizeOf(app, ancestry, picks) {
   return picked ?? `${sizes.slice(0, -1).join(', ')}${sizes.length > 2 ? ',' : ''} or ${sizes.at(-1)}`;
 }
 
-function characterDocument(result, { name, license } = {}) {
-  const { graph, applications, picks } = result;
+// Returns { json, paths }. json is the document. paths (fc82.19) is its companion, never in the exported file: keyed by
+// JSON pointer into json, each value { app?, node? }: the application path (or paths) a part came from, and the node a
+// number is read from, for a host to show where it came from (explain(node), and the application's record). skipped, only
+// when there are any: list entries the document couldn't write, each { list, id, why } (fc82.10).
+function characterDocument(result, opts) {
+  const { json, paths, skipped } = write(result, opts, result.graph, false);
+  return { json, paths, ...(skipped.length ? { skipped } : {}) };
+}
+
+// The writer, from the build's graph (the document) or from a view with switches on (play()'s drawn, fc82.21). Which
+// Strikes, gear and feats there are always comes from the build's own graph: a switch never adds or removes one. drawn
+// lists every damage component, keyed ones too, never as notes; components gives each Strike component's place.
+function write(result, { name, license } = {}, graph, drawn) {
+  const { applications, picks } = result;
   const has = new Set(graph.names());
   const value = (n) => (has.has(n) ? graph.resolve(n) : 0);
+  const paths = {};
+  const place = (pointer, fields) => { paths[pointer] = { ...paths[pointer], ...fields }; };
+  const component = new Map(); // a damage formula's pointer -> its component in the damage node, for paths.rule
+  const components = []; // each Strike component written: { pointer (its formula's), node, i, c (its explain) }
+  // A node's situational lines (against, doc 02), as pfsrd2 prints a creature's: "+2 status vs. emotion", the type left
+  // out when untyped. One per label, the difference it makes; a label that changes nothing isn't printed.
+  const situations = (n) => {
+    if (!has.has(n)) return [];
+    const resolved = graph.resolve(n);
+    return (graph.situational(n) ?? []).flatMap((x) => {
+      const lines = x.modifiers.filter((m) => m.against !== undefined && keyOf(m) === keyOf(x) && m.kept);
+      const types = [...new Set(lines.map((m) => m.bonus_type))];
+      const change = x.resolved - resolved;
+      // The type only when the lines count in full: +2 status vs. emotion over an always-on +1 status adds 1, and
+      // "+1 status" would read as a second status bonus that doesn't stack (521-Architect, #127).
+      const whole = lines.reduce((sum, m) => sum + m.value, 0) === change;
+      return change === 0 ? [] : [{ against: x.against, ...(x.situation ? { situation: true } : {}), value: change, type: whole && types.length === 1 && types[0] !== 'untyped' ? types[0] : undefined, sources: lines.map((m) => m.source).sort() }];
+    });
+  };
+  // A situation ('in forests') is printed as written, with no "vs." (fc82.19).
+  const note = (x, to = '') => section('modifier', { name: `${x.value < 0 ? x.value : `+${x.value}`}${x.type ? ` ${x.type}` : ''}${to} ${vs(x)}` });
   // The application answering root/<slot>: the smallest step id if a slot was answered twice (marked by build()).
   const top = Object.fromEntries(TOP.map((t) => [t, applications.filter((a) => a.slot === `root/${t}`).sort((a, b) => cmp(a.path, b.path))[0]]));
   const ancestry = top.ancestry?.record.json?.ancestry ?? {};
@@ -2530,19 +3627,25 @@ function characterDocument(result, { name, license } = {}) {
     for (const s of top[t]?.record.json?.sources ?? []) if (!sources.some((o) => o.name === s.name && o.page === s.page)) sources.push(s);
   }
   // Traits, languages and senses: the build's lists (fc82.2), each entry by its printed name, else its id in title case.
-  const held = (list) => (result.held?.[list] ?? []).map((e) => e.name ?? title(e.id));
-  const traits = held('traits').filter((t) => !RARITY.has(t.toLowerCase())).map((t) => ({ name: t, type: 'trait' }));
-  const languages = held('languages').map((l) => section('language', { name: l })).sort(byName('Common'));
+  // Each is [entry id, what's written], so paths can name the entry's sources (fc82.19).
+  const held = (list) => (result.held?.[list] ?? []).map((e) => [e.id, e.name ?? title(e.id)]);
+  // A trait entry with its published ids (aonid, game_id, entry_id) carries them, as pfsrd2-data writes a trait (fc82.14).
+  const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+  const traitList = (result.held?.traits ?? []).map((e) => [e.id, e.name ?? title(e.id), e]).filter(([, t]) => !RARITY.has(t.toLowerCase()))
+    .map(([id, t, e]) => [id, { name: t, type: 'trait', ...(Number.isInteger(e.aonid) && /^[0-9a-f]{32}$/.test(e.game_id ?? '') && UUID.test(e.entry_id ?? '')
+      ? { 'game-obj': 'Traits', 'game-id': e.game_id, 'entry-id': e.entry_id, link: { alt: t, aonid: e.aonid, 'game-obj': 'Traits', name: t, type: 'link' } } : {}) }]);
+  const languageList = held('languages').map(([id, l]) => [id, section('language', { name: l })]).sort(([, a], [, b]) => byName('Common')(a, b));
   // The strongest of a vision family shows; held keeps every entry.
-  const ids = new Set((result.held?.senses ?? []).map((e) => e.id));
+  const sensed = new Set((result.held?.senses ?? []).map((e) => e.id));
   const weaker = { low_light_vision: ['darkvision', 'greater_darkvision'], darkvision: ['greater_darkvision'] };
-  const senses = (result.held?.senses ?? []).filter((e) => !(weaker[e.id] ?? []).some((w) => ids.has(w)))
-    .map((e) => section('ability', {
+  const senseList = (result.held?.senses ?? []).filter((e) => !(weaker[e.id] ?? []).some((w) => sensed.has(w)))
+    .map((e) => [e.id, section('ability', {
       name: e.name ?? title(e.id), ability_type: 'special_sense',
       // As monsters in pfsrd2-data write "imprecise scent 30 feet": acuity a modifier, range in feet.
       ...(typeof e.acuity === 'string' ? { modifiers: [section('modifier', { name: e.acuity })] } : {}),
       ...(Number.isFinite(e.range) ? { range: section('range', { range: e.range, text: `${e.range} feet`, unit: 'feet' }) } : {}),
-    }));
+    })]);
+  const [traits, languages, senses] = [traitList, languageList, senseList].map((list) => list.map(([, x]) => x));
 
   const stat_block = {
     name, type: 'stat_block', sources,
@@ -2573,35 +3676,84 @@ function characterDocument(result, { name, license } = {}) {
     if (!n.startsWith('rank.')) continue;
     // Only the schema's places: a rank RANKS lists, or a trained skill or weapon group. Any other rank node stays out.
     const keys = n.slice(5).split('.');
-    const parent = keys.slice(0, -1).reduce((o, k) => o?.[k], proficiencies);
     const k = keys.at(-1);
-    const listed = keys.length === 2 && (keys[0] === 'skills' || keys[0] === 'weapon_groups');
+    const listed = keys.length === 2 && (keys[0] === 'skills' || keys[0] === 'weapon_groups' || keys[0] === 'weapon_groups_advanced');
+    // weapon_groups_advanced is optional (fc82.7): the key appears with its first trained group.
+    if (keys[0] === 'weapon_groups_advanced' && keys.length === 2 && graph.resolve(n) > 0) proficiencies.weapon_groups_advanced ??= {};
+    const parent = keys.slice(0, -1).reduce((o, x) => o?.[x], proficiencies);
     if (!parent || typeof parent !== 'object' || typeof parent[k] === 'object') continue;
     const r = graph.resolve(n);
     if (Object.hasOwn(parent, k) || (listed && r > 0)) parent[k] = r;
   }
-  for (const list of ['skills', 'weapon_groups']) proficiencies[list] = Object.fromEntries(Object.entries(proficiencies[list]).sort(([a], [b]) => cmp(a, b)));
+  for (const list of ['skills', 'weapon_groups', 'weapon_groups_advanced']) if (proficiencies[list]) proficiencies[list] = Object.fromEntries(Object.entries(proficiencies[list]).sort(([a], [b]) => cmp(a, b)));
 
   const key = picks.filter((p) => p.slot.endsWith('/key-attribute')).sort((a, b) => cmp(a.step, b.step))[0];
+  const givenApps = applications.filter((a) => a.how === 'given').sort((a, b) => a.level - b.level || cmp(a.path, b.path));
+  const feats = applications.filter((a) => a.record.type === 'feat')
+    .map((a) => ({ level: a.level, kind: KINDS.includes(a.via?.feat_kind) ? a.via.feat_kind : 'bonus', slot: a.slot, feat: refOf(a), ...(a.via?.daily === true ? { daily: true } : {}), path: a.path }))
+    .sort((a, b) => a.level - b.level || KINDS.indexOf(a.kind) - KINDS.indexOf(b.kind) || cmp(a.slot ?? '', b.slot ?? '') || cmp(a.path, b.path));
+  const features = applications.filter((a) => a.record.type === 'class_feature')
+    .map((a) => ({ level: a.level, slot: a.slot, name: a.record.name, path: a.path }))
+    .sort((a, b) => a.level - b.level || cmp(a.slot ?? '', b.slot ?? '') || cmp(a.path, b.path)); // a given one has no slot: first
   const character = {
     ...Object.fromEntries(TOP.map((t) => [t, top[t] ? refOf(top[t]) : null])),
     key_attribute: key?.value ?? null,
     class_dc: 0,
     proficiencies,
-    attribute_boosts: picks.filter((p) => (p.choice.effects ?? []).some((e) => e.target === 'attributes.{pick}'))
+    attribute_boosts: picks.filter((p) => (p.choice.effects ?? []).some((e) => e.target === 'boosts.{pick}'))
       .map((p) => ({ level: p.level, slot: p.slot, attribute: p.value }))
       .sort((a, b) => a.level - b.level || cmp(a.slot, b.slot) || ATTRIBUTES.indexOf(a.attribute) - ATTRIBUTES.indexOf(b.attribute)),
-    feats: applications.filter((a) => a.record.type === 'feat')
-      .map((a) => ({ level: a.level, kind: KINDS.includes(a.via?.feat_kind) ? a.via.feat_kind : 'bonus', slot: a.slot, feat: refOf(a), path: a.path }))
-      .sort((a, b) => a.level - b.level || KINDS.indexOf(a.kind) - KINDS.indexOf(b.kind) || cmp(a.slot, b.slot) || cmp(a.path, b.path)).map(({ path, ...f }) => f),
-    class_features: applications.filter((a) => a.record.type === 'class_feature')
-      .map((a) => ({ level: a.level, slot: a.slot, name: a.record.name, path: a.path }))
-      .sort((a, b) => a.level - b.level || cmp(a.slot, b.slot) || cmp(a.path, b.path)).map(({ path, ...f }) => f),
+    feats: feats.map(({ path, ...f }) => f),
+    class_features: features.map(({ path, ...f }) => f),
+    // Everything put on the character without a slot (fc82.19 c): by level, then step id. A given feat or class feature
+    // is in feats or class_features too, with no slot.
+    // Notes (fc82.19, labs.md §3): by step id, each naming what it's about, never a place on the sheet.
+    notes: (result.notes ?? []).map((n) => ({ step: n.step, on: n.on, text: n.text })),
+    given: givenApps.map((a) => {
+      const name = a.record.name ?? a.record.json?.name;
+      const text = a.record.text ?? a.record.json?.text;
+      return { level: a.level, ...(typeof name === 'string' ? { name } : {}), ...(typeof text === 'string' ? { text } : {}),
+        ...(a.why !== undefined ? { why: a.why } : {}), ...(a.ref ? { ref: refOf(a) } : {}) };
+    }),
+    // Crossed out (fc82.20): by step id, so the host draws the struck-through row and an export says so. Only when there are any.
+    ...((result.crossed ?? []).length ? { crossed: result.crossed.map((c) => {
+      const a = applications.find((x) => x.path === c.app);
+      const label = a?.record.name ?? a?.record.json?.name;
+      const why = result.marks?.find((m) => m.code === 'crossed_out' && m.step === c.step)?.why;
+      return { step: c.step, app: c.app, ...(why !== undefined ? { why } : {}), ...(typeof label === 'string' ? { name: label } : {}), ...(c.line !== undefined ? { line: c.line } : {}) };
+    }) } : {}),
   };
+  const featApps = feats.map((f) => f.path);
+  const featureApps = features.map((f) => f.path);
 
   const doc = graph.applyTo({ name, type: 'character', ...(license ? { license } : {}), stat_block, character });
   const sb = doc.stat_block;
   for (const m of sb.offense.speed.movement) m.name = `${m.value} feet`;
+  // Other Speeds and resistances (fc82.6), as pfsrd2-data writes a monster's: "climb 20 feet"; cold 1 under hitpoints.
+  for (const s of SPEEDS) if (value(`speed.${s}`) > 0) sb.offense.speed.movement.push(section('speed', { movement_type: s, name: `${s} ${value(`speed.${s}`)} feet`, value: value(`speed.${s}`) }));
+  // No land Speed (an aquatic animal's) is no walk entry, as pfsrd2-data writes a swimming monster's.
+  if (sb.offense.speed.movement.length > 1 && sb.offense.speed.movement[0].value <= 0) sb.offense.speed.movement.shift();
+  const resistances = RESISTANCES.filter((r) => value(`resistances.${r}`) > 0).map((r) => section('resistance', { name: r, value: value(`resistances.${r}`) }));
+  if (resistances.length) sb.defense.hitpoints[0].resistances = resistances;
+  // Chain and wood armor specialization (fc82.18, Core Rulebook p. 275, Treasure Vault p. 9): an ability with its number,
+  // named for the armor when an armor's line counts in the node, and for the effect when only a given bonus does.
+  const armorApps = new Set(applications.filter((a) => a.how === 'equipped' && a.record.json?.stat_block && gearKind(a.record.json) === 'armor').map((a) => a.path));
+  // Named for the armor whenever a worn armor's line is above 0 (521-Architect): an untyped or larger given bonus on top doesn't
+  // change that the specialization is active; explain() shows which line counts.
+  const fromArmor = (n) => graph.explain(n).modifiers.some((m) => m.value > 0 && armorApps.has(String(m.source).slice(String(m.source).lastIndexOf('@') + 1)));
+  const critical = [];
+  for (const [n, group, other, text, extra] of [
+    ['armor_specialization.critical_reduction', 'chain', 'Critical damage reduction',
+      (v) => `Reduce the damage from critical hits against you by ${v}. This can't reduce the damage to less than the damage rolled for the hit before doubling for a critical hit.`, () => ({})],
+    ['armor_specialization.critical_retaliation', 'wood', 'Critical retaliation',
+      // The type goes in damage, as pfsrd2's ability schema has it (additionalProperties false: no damage_type on an ability).
+      (v) => `If a foe critically hits you with a melee unarmed attack or critically hits you with any melee attack while adjacent to you, it takes ${v} piercing damage.`,
+      (v) => ({ damage: [section('attack_damage', { formula: String(v), damage_type: 'piercing' })] })],
+  ]) {
+    const v = value(n);
+    if (v > 0) critical.push([n, section('ability', { ability_type: 'automatic', name: fromArmor(n) ? `Armor Specialization (${group})` : other, text: text(v), value: v, ...extra(v) })]);
+  }
+  if (critical.length) (sb.defense.automatic_abilities ??= []).push(...critical.map(([, a]) => a));
 
   // Gear: everything equipped (an equip step's application) that has a published record, by step id. Strikes: every
   // application whose overlay lists them, equipped or granted (a heritage's claws), by application path (so by the
@@ -2609,67 +3761,432 @@ function characterDocument(result, { name, license } = {}) {
   // (strikes: { <id>: { mode, kind } }). The printed parts come from the published record, the numbers from its
   // nodes (doc 14 §1).
   const byPath = (a, b) => cmp(a.path, b.path);
-  const equipped = applications.filter((a) => a.slot === undefined && a.path !== 'root' && a.record.json?.stat_block).sort(byPath);
+  const equipped = applications.filter((a) => a.how === 'equipped' && a.record.json?.stat_block).sort(byPath);
   for (const a of equipped) {
     const entry = gearEntry(a.record.json);
     if (gearKind(a.record.json) === 'shield' && shieldStats(a.record.json).length) entry.modifiers = shieldStats(a.record.json);
     sb.gear.push(entry);
   }
   for (const a of applications.filter((x) => x.record.strikes).sort(byPath)) {
+    // A grant shown only while a node is above 0 and nothing else applies its record (the root's Fist, which an
+    // animal attack replaces, or a picked Fist repeats).
+    if (typeof a.via?.shown_while === 'string' && ((has.has(a.via.shown_while) ? result.graph.resolve(a.via.shown_while) : 0) <= 0 || applications.some((b) => b !== a && b.record.id === a.record.id))) continue;
     const item = a.record.json;
     for (const [id, s] of Object.entries(a.record.strikes)) {
-      const mode = (item?.stat_block?.offense?.weapon_modes ?? []).find((m) => m?.subtype === s?.mode);
+      const mode = strikeMode(item, s);
       // A mistake in the overlay, not in the build: say so.
       if (!mode) throw new Error(`${a.record.id}: Strike ${id} uses weapon mode ${JSON.stringify(s?.mode)}, which ${item?.name ?? 'its published record'} lacks`);
-      const at = modeKind(mode) === 'ranged' ? 'ranged' : s.kind ?? 'melee';
+      const at = strikeKind(mode, s);
       const n = `strikes.${a.path}.${id}`;
       const label = strikeLabel(at);
-      const damage = has.has(`${n}.damage.0.count`) ? graph.explain(`${n}.damage`).components.filter((c) => !c.passthrough) : [];
+      // The printed components first, then appended ones; a printed one's situational lines go in its notes. A component
+      // with a switch ("+1d6 persistent vitality vs. undead") is a note on the first one, never in the list a reader adds
+      // up; the document is always the default state, every switch off (fc82.21).
+      const all = has.has(`${n}.damage.0.count`) ? graph.explain(`${n}.damage`).components.map((c, i) => [c, i]).filter(([c]) => !c.passthrough) : [];
+      const damage = drawn ? all : all.filter(([c]) => c.against === undefined);
+      // Its words keep persistent, splash and its own notes; a line on it with another switch is a note of both.
+      // Read in one view with its own switch on, only its three numbers: their situational entries are then "its switch
+      // plus that one".
+      const keyed = drawn ? [] : all.filter(([c]) => c.against !== undefined).flatMap(([c, i]) => {
+        const view = graph.view([sw(c)]);
+        const on = Object.fromEntries(PARTS.map((p) => [p, view.explain(`${n}.damage.${c.source !== undefined ? appendSegment(c.source, c.id) : i}.${p}`)]));
+        const s = bySwitch(on);
+        const tail = c.notes ? ` (${c.notes})` : '';
+        const own = formulaFrom(on, s);
+        return [`+${own} ${words(c)} ${vs(c)}${tail}`, ...switchesOn(s).flatMap(([k, x]) => {
+          const f = formulaFrom(on, s, k);
+          return f === own ? [] : [`+${f} ${words(c)} ${vs(c)}, ${vs(x)}${tail}`];
+        })];
+      });
+      const where = `/stat_block/offense/offensive_actions/${sb.offense.offensive_actions.length}`;
+      const attack = situations(`${n}.attack`);
       sb.offense.offensive_actions.push(section('offensive_action', {
         name: label, offensive_action_type: 'attack',
         attack: section('attack', {
-          name: label, attack_type: at, weapon: String(item.name).toLowerCase(),
-          bonus: section('attack_bonus', { bonuses: ['attack', 'map2', 'map3'].map((k) => value(`${n}.${k}`)) }),
+          name: label, attack_type: at, weapon: String(mode.name ?? item.name).toLowerCase(),
+          // modifiers: our one addition to pfsrd2's attack_bonus (doc 14), shaped as a save's.
+          bonus: section('attack_bonus', { bonuses: ['attack', 'map2', 'map3'].map((k) => value(`${n}.${k}`)), ...(attack.length ? { modifiers: attack.map((x) => note(x)) } : {}) }),
           // A component keeps its other fields (persistent, notes), as applyTo keeps an appended one's.
-          damage: damage.map(({ formula, type, source, count, die, flat, ...rest }) => section('attack_damage', { ...rest, formula, damage_type: type })),
+          // The Strike's data (group, traits…) is for where, not print (fc82.19).
+          damage: damage.map(([c, i], j) => {
+            const { formula, type, source, id, count, die, flat, against, situation, off, ...rest } = c;
+            // A switch on its count or die is its formula in that situation, "2d4 vs. unholy targets"; one on its flat
+            // alone is "+2 vs. undead". A switch on both is the one formula.
+            const s = bySwitch(c);
+            // In drawn, a keyed component that's off keeps the note of what a line under its own switch makes it ("2d6 vs.
+            // undead"); on, the view no longer lists that switch (521-Architect on #134).
+            const dice = switchesOn(s).filter(([k]) => onDice(s, k)).flatMap(([k, x]) => {
+              const f = formulaFrom(c, s, k);
+              return f === formula ? [] : [[k, `${f} ${vs(x)}`]];
+            });
+            const flats = situations(`${n}.damage.${source !== undefined ? appendSegment(source, id) : i}.flat`).filter((x) => !onDice(s, keyOf(x)));
+            const notes = [rest.notes, ...dice.map(([, t]) => t), ...flats.map((x) => note(x).name), ...(j === 0 ? keyed : [])].filter(Boolean);
+            return section('attack_damage', {
+              ...Object.fromEntries(Object.entries(rest).filter(([k]) => !STRIKE_DATA.includes(k) && k !== 'rune')), ...(notes.length ? { notes: notes.join(', ') } : {}), formula, damage_type: type });
+          }),
+          // Reload from 1 (fc82.32, yf4yg): strikeTraits writes it, with its unit.
           traits: strikeTraits(item, mode, at),
         }),
       }));
+      place(where, { app: a.path });
+      ['attack', 'map2', 'map3'].forEach((k, i) => place(`${where}/attack/bonus/bonuses/${i}`, { app: a.path, node: `${n}.${k}` }));
+      damage.forEach(([c, i], j) => {
+        place(`${where}/attack/damage/${j}/formula`, { app: a.path, node: `${n}.damage` });
+        component.set(`${where}/attack/damage/${j}/formula`, i);
+        components.push({ pointer: `${where}/attack/damage/${j}/formula`, node: `${n}.damage`, i, c });
+      });
     }
   }
+  // Innate spells (fc82.10, 521-Architect's design on the bead): the spells.innate list, one '<Tradition> Innate Spells'
+  // action per tradition, as pfsrd2-data writes a creature's. Only cantrips so far: "A cantrip is heightened to a spell rank
+  // equal to half your level rounded up" (Seer Elf, Player Core p. 47), worked out here. An entry without a usable name, tradition or aonid is skipped and reported.
+  const skipped = [];
+  const innate = {};
+  for (const e of result.held?.['spells.innate'] ?? []) {
+    const why = typeof e.name !== 'string' || e.name.trim() === '' ? 'no name'
+      : !TRADITIONS.includes(e.tradition) ? 'no tradition' : e.cantrip !== true ? 'only cantrips so far' : !Number.isInteger(e.aonid) ? 'no aonid' : undefined;
+    if (why) { skipped.push({ list: 'spells.innate', id: e.id, why }); continue; }
+    const m = (innate[e.tradition] ??= new Map());
+    if (!m.has(e.name.toLowerCase())) m.set(e.name.toLowerCase(), e); // one spell twice in a tradition: listed once, the first
+  }
+  const rank = Math.ceil(value('level') / 2);
+  // Every tradition's block carries the spell attack and DC (fc82.32), as a printed creature's does.
+  const dc = value('spells.innate_dc');
+  for (const t of TRADITIONS.filter((x) => innate[x])) {
+    const name = `${title(t)} Innate Spells`;
+    const where = `/stat_block/offense/offensive_actions/${sb.offense.offensive_actions.length}/spells`;
+    place(`${where}/saving_throw/dc`, { node: 'spells.innate_dc' });
+    place(`${where}/spell_attack`, { node: 'spells.innate_attack' });
+    sb.offense.offensive_actions.push(section('offensive_action', { name, offensive_action_type: 'spells', spells: section('spells', {
+      name, saving_throw: section('save_dc', { dc, text: `DC ${dc}` }), spell_attack: value('spells.innate_attack'), spell_tradition: title(t), spell_type: 'Innate Spells',
+      spell_list: [section('spell_list', { cantrips: true, level: rank, level_text: `(${ordinal(rank)})`, spells: [...innate[t].values()].map((e) => section('spell', {
+        name: e.name, count: 1, links: [{ alt: e.name, aonid: e.aonid, 'game-obj': 'Spells', name: e.name, type: 'link' }],
+      })) })],
+    }) }));
+  }
+
+  // Reactions (fc82.13): the abilities.reactive list, each { id, name, aonid, game_obj }, written under reactive_abilities as
+  // pfsrd2-data writes a creature's: its name, the reaction and its link (the link is the rules, as a printed creature has
+  // it). A person's record can add here, so only a link to a known kind of record is written; the rest is skipped, reported.
+  const LINKED = ['Actions', 'Feats', 'MonsterAbilities'];
+  // pfsrd2's ability name: 2 characters or more, a word character among them (creature.schema 1.4).
+  const unnamed = (e) => typeof e.name !== 'string' || e.name.trim().length < 2 || !/\w/.test(e.name);
+  // One reaction from two sources is written once, naming every application that gives it (paths, 521-Architect):
+  // key -> { row, apps }.
+  const reactive = new Map();
+  const react = (key, row, apps) => {
+    if (!reactive.has(key)) reactive.set(key, { row, apps: new Set() });
+    for (const a of apps) reactive.get(key).apps.add(a);
+  };
+  for (const e of result.held?.['abilities.reactive'] ?? []) {
+    const why = unnamed(e) ? 'no name' : !LINKED.includes(e.game_obj) ? 'no known game_obj'
+      : !Number.isInteger(e.aonid) ? 'no aonid' : undefined;
+    if (why) { skipped.push({ list: 'abilities.reactive', id: e.id, why }); continue; }
+    react(`${e.game_obj}:${e.aonid}`, section('ability', { name: e.name.trim(), ability_type: 'reactive', action_type: section('action_type', { name: 'Reaction' }),
+      links: [{ alt: e.name.trim(), aonid: e.aonid, 'game-obj': e.game_obj, name: e.name.trim(), type: 'link' }] }), (e.sources ?? []).map((src) => src.slice(src.lastIndexOf('@') + 1)));
+  }
+  // Reactions from print (fc82.31, 521-Architect): a feat printed as a Reaction, or a Free Action with a trigger, linked
+  // as Reactive Strike is (the link is the rules); and the same kinds printed inside a feat, heritage or background
+  // (feat.abilities: Draconic Salvation), copied whole, as they have no entry to link to. pfsrd2 lists a triggered free
+  // action among a creature's reactions too. Not a person's own record (its json is theirs), and not one crossed out
+  // whole (its own row stays, struck through). By level, name and application path; class features add to the list.
+  const reacts = (a) => a?.action_type?.name === 'Reaction' || (a?.action_type?.name === 'Free Action' && typeof a.trigger === 'string' && a.trigger.trim() !== '');
+  const struck = new Set((result.crossed ?? []).filter((c) => c.line === undefined).map((c) => c.app));
+  const printed = applications.filter((a) => ['feat', 'heritage', 'background'].includes(a.record.type) && !a.user && !struck.has(a.path) && a.record.json?.[a.record.type])
+    .sort((a, b) => a.level - b.level || cmp(a.record.name ?? '', b.record.name ?? '') || cmp(a.path, b.path));
+  for (const a of printed) {
+    const { json } = a.record;
+    const body = json[a.record.type];
+    if (a.record.type === 'feat' && reacts(body) && Number.isInteger(json.aonid) && !unnamed(json)) {
+      react(`Feats:${json.aonid}`, section('ability', { name: json.name.trim(), ability_type: 'reactive', action_type: section('action_type', { name: body.action_type.name }),
+        links: [{ alt: json.name.trim(), aonid: json.aonid, 'game-obj': 'Feats', name: json.name.trim(), type: 'link' }] }), [a.path]);
+    }
+    for (const x of (Array.isArray(body.abilities) ? body.abilities : []).filter((x) => reacts(x) && !unnamed(x))) {
+      const row = { ...JSON.parse(JSON.stringify(x)), ability_type: 'reactive' };
+      react(JSON.stringify(row), row, [a.path]);
+    }
+  }
+  const reactions = [...reactive.values()];
+  if (reactions.length) (sb.defense.reactive_abilities ??= []).push(...reactions.map((r) => r.row));
+
+  // Automatic abilities (fc82.14, 521-Architect): rules that change no number, on the sheet where a printed creature has
+  // them. Each { id, name } with a link (aonid, game_obj), its text, or printed: true, the text of the printed ability of
+  // that name on the record that adds it. on: 'hitpoints' puts it on the Hit Points line (void healing). After chain and
+  // wood's abilities, whose paths keep their indexes. A bad entry is skipped and reported.
+  const autos = { hitpoints: [], defense: [] };
+  const seen = new Set();
+  for (const e of result.held?.['abilities.automatic'] ?? []) {
+    const link = e.aonid !== undefined || e.game_obj !== undefined;
+    const from = e.printed === true ? (e.sources ?? []).map((src) => applications.find((a) => a.path === src.slice(src.lastIndexOf('@') + 1)))
+      .map((a) => a?.record.json?.[a.record.type]?.abilities?.find((x) => x?.name === e.name && typeof x.text === 'string')).find(Boolean) : undefined;
+    const why = unnamed(e) ? 'no name' : ![undefined, 'hitpoints'].includes(e.on) ? 'no known place'
+      : link && !LINKED.includes(e.game_obj) ? 'no known game_obj' : link && !Number.isInteger(e.aonid) ? 'no aonid'
+        : e.printed === true && !from ? 'no printed ability' : !link && !from && (typeof e.text !== 'string' || !e.text.trim()) ? 'no text' : undefined;
+    if (why) { skipped.push({ list: 'abilities.automatic', id: e.id, why }); continue; }
+    const name = e.name.trim();
+    const text = from?.text ?? (typeof e.text === 'string' && e.text.trim() ? e.text.trim() : undefined);
+    // One ability from two sources is written once: the same place and link, or the same place, name and text.
+    const key = JSON.stringify([e.on ?? 'defense', link ? [e.game_obj, e.aonid] : [name, text]]);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const links = [...(link ? [{ alt: name, aonid: e.aonid, 'game-obj': e.game_obj, name, type: 'link' }] : []), ...(from?.links ?? []).map((l) => ({ ...l }))];
+    autos[e.on ?? 'defense'].push(section('ability', { name, ability_type: 'automatic', ...(text ? { text } : {}), ...(links.length ? { links } : {}) }));
+  }
+  if (autos.hitpoints.length) (sb.defense.hitpoints[0].automatic_abilities ??= []).push(...autos.hitpoints);
+  if (autos.defense.length) (sb.defense.automatic_abilities ??= []).push(...autos.defense);
+
   // A shield adds AC only while raised: an AC note, as on a creature (the first shield equipped).
   const shield = equipped.find((a) => gearKind(a.record.json) === 'shield');
   const bonus = shield?.record.json.stat_block.defense?.ac_bonus?.bonus_value;
-  if (Number.isFinite(bonus)) sb.defense.ac.modifiers = [raisedNote(sb.defense.ac.value + bonus)];
-  // Skills: trained or better, by name; a Lore by its label (doc 14 §2), else its id in title case.
-  sb.statistics.skills = Object.keys(proficiencies.skills).map((s) => {
+  const ac = [...situations('ac').map((x) => note(x)), ...(Number.isFinite(bonus) ? [raisedNote(sb.defense.ac.value + bonus)] : [])];
+  if (ac.length) sb.defense.ac.modifiers = ac;
+  const perception = situations('perception');
+  if (perception.length) sb.senses.perception.modifiers = perception.map((x) => note(x));
+  // Saves: one source giving all three the same value and label is "to all saves"; anything else is the one save's.
+  const SAVES = [['fort', 'saves.fortitude'], ['ref', 'saves.reflex'], ['will', 'saves.will']];
+  const bySave = SAVES.map(([, n]) => situations(n));
+  const same = (x) => JSON.stringify([keyOf(x), x.value, x.type ?? null, x.sources]);
+  const all = bySave[0].filter((x) => x.sources.length === 1 && bySave.every((list) => list.some((y) => same(y) === same(x))));
+  if (all.length) sb.defense.saves.modifiers = all.map((x) => note(x, ' to all saves'));
+  SAVES.forEach(([k], i) => {
+    const own = bySave[i].filter((x) => !all.some((y) => same(y) === same(x)));
+    if (own.length) sb.defense.saves[k].modifiers = own.map((x) => note(x));
+  });
+  // Skills (fc82.30, 521-Architect): every skill, trained or not, as a printed sheet lists them, so a printed bonus on an
+  // untrained one shows; a Lore when it's trained (a Lore's node exists only then: a line on another is a bad_reference).
+  // By name; a Lore by its label (doc 14 §2), else its id in title case. character.proficiencies.skills stays trained-only.
+  const listedSkills = [...new Set([...Object.keys(SKILL_ATTRIBUTES), ...Object.keys(proficiencies.skills)])];
+  sb.statistics.skills = listedSkills.map((s) => {
     const label = graph.explain(`rank.skills.${s}`).data?.label;
-    return section('skill', { name: label && label !== s ? label : title(s), value: value(`skills.${s}`) });
-  }).sort((a, b) => cmp(a.name, b.name));
-  return doc;
+    const lines = situations(`skills.${s}`);
+    return [s, section('skill', { name: label && label !== s ? label : title(s), value: value(`skills.${s}`), ...(lines.length ? { modifiers: lines.map((x) => note(x)) } : {}) })];
+  }).sort(([, a], [, b]) => cmp(a.name, b.name)).map(([s, skill], i) => (place(`/stat_block/statistics/skills/${i}/value`, { node: `skills.${s}` }), skill));
+
+  // paths: every number a node writes, by its pointer; the rest by the application it came from.
+  for (const n of has) {
+    const p = graph.pointer(n);
+    if (p !== undefined && !p.startsWith('/stat_block/offense/speed/')) place(p, { node: n });
+  }
+  sb.offense.speed.movement.forEach((m, i) => place(`/stat_block/offense/speed/movement/${i}/value`, { node: m.movement_type === 'walk' ? 'speed' : `speed.${m.movement_type}` }));
+  (sb.defense.hitpoints[0].resistances ?? []).forEach((r, i) => place(`/stat_block/defense/hitpoints/0/resistances/${i}/value`, { node: `resistances.${r.name}` }));
+  critical.forEach(([n, a]) => place(`/stat_block/defense/automatic_abilities/${sb.defense.automatic_abilities.indexOf(a)}/value`, { node: n }));
+  const ranks = (o, pointer, node) => Object.entries(o).forEach(([k, v]) => (typeof v === 'object' ? ranks(v, `${pointer}/${k}`, `${node}.${k}`) : has.has(`${node}.${k}`) && place(`${pointer}/${k}`, { node: `${node}.${k}` })));
+  ranks(doc.character.proficiencies, '/character/proficiencies', 'rank');
+  for (const t of TOP) if (top[t]) place(`/character/${t}`, { app: top[t].path });
+  if (top.ancestry) place('/stat_block/creature_type/size', { app: top.ancestry.path });
+  const listed = (pointer, list) => list.forEach((app, i) => place(`${pointer}/${i}`, { app }));
+  listed('/character/feats', featApps);
+  listed('/character/given', givenApps.map((a) => a.path));
+  listed('/character/class_features', featureApps);
+  listed('/stat_block/gear', equipped.map((a) => a.path));
+  // A list entry names every application (or pick's step) that adds it: its sources are '<record>@<app>'.
+  const appsOf = (list, id) => (result.held?.[list] ?? []).find((e) => e.id === id)?.sources.map((src) => src.slice(src.lastIndexOf('@') + 1));
+  reactions.forEach(({ apps }, i) => {
+    const list = [...apps].sort();
+    if (list.length) place(`/stat_block/defense/reactive_abilities/${i}`, { app: list.length === 1 ? list[0] : list });
+  });
+  for (const [list, written, pointer] of [['traits', traitList, '/stat_block/creature_type/traits'],
+    ['languages', languageList, '/stat_block/statistics/languages/languages'], ['senses', senseList, '/stat_block/senses/special_senses']]) {
+    written.forEach(([id], i) => {
+      const apps = [...new Set(appsOf(list, id) ?? [])].sort();
+      if (apps.length) place(`${pointer}/${i}`, { app: apps.length === 1 ? apps[0] : apps });
+    });
+  }
+  // rule (fc82.19, labs.md §3): on a number, the parts that count in it from an application a rule mark names, or from
+  // one under it (what a homemade record grants), each { app, value } with the marked application; a rank's { app }.
+  // Direct parts only: a homemade +1 to Dexterity marks Dexterity, not each save that reads it. A Strike's later
+  // attacks follow the first. A host colours the number red until every app in rule is approved, then blue.
+  // A crossed-out line isn't counted, so its mark reddens nothing else of the record (521-Architect, fc82.20).
+  // An off_book mark (fc82.28) reddens only its own node, below.
+  const marked = new Set((result.marks ?? []).filter((m) => m.kind === 'rule' && m.code !== 'crossed_out' && m.code !== 'off_book').flatMap((m) => [m.app, m.step, ...(m.apps ?? [])]).filter((x) => x !== undefined));
+  const parentOf = new Map(applications.map((a) => [a.path, a.parent]));
+  // Every marked application on the way up through parent, nearest first: a number stays red until all are approved
+  // (521-Architect: a pick into a homemade record's slot needs the record approved too).
+  const ruled = (app) => {
+    const found = [];
+    for (let at = app, seen = 0; at !== undefined && seen < 64; at = parentOf.get(at), seen++) if (marked.has(at)) found.push(at);
+    return found;
+  };
+  const numbers = new Set([...has, ...graph.damages()]);
+  if (marked.size) {
+    const damageParts = new Map(); // a damage node's parts, once each
+    for (const [pointer, p] of Object.entries(paths)) {
+      if (!numbers.has(p.node)) continue;
+      let parts;
+      if (component.has(pointer)) {
+        if (!damageParts.has(p.node)) damageParts.set(p.node, graph.parts(p.node));
+        parts = damageParts.get(p.node).filter((x) => x.component === component.get(pointer));
+      } else if (/\.map[23]$/.test(p.node)) {
+        // A later attack: the first's parts, and its own but for the line that reads the first.
+        const first = p.node.replace(/\.map[23]$/, '.attack');
+        parts = [...graph.parts(first), ...graph.parts(p.node).filter((x) => x.from !== first)];
+      } else parts = graph.parts(p.node);
+      const seen = new Set();
+      const rule = parts.flatMap(({ source, value, op }) => {
+        const apps = ruled(source.slice(source.lastIndexOf('@') + 1));
+        if (!apps.length || (value === undefined && seen.has(apps.join()))) return [];
+        seen.add(apps.join());
+        return [{ apps, ...(value !== undefined ? { value } : {}), ...(op ? { op } : {}) }];
+      });
+      if (rule.length) p.rule = rule;
+    }
+  }
+  // off_book (fc82.28, 521-Architect): the parts of its own node that come from its application, and nothing else.
+  for (const m of (result.marks ?? []).filter((x) => x.code === 'off_book' && numbers.has(x.node))) {
+    const parts = graph.parts(m.node).filter(({ source }) => source.slice(source.lastIndexOf('@') + 1) === m.app);
+    if (!parts.length) continue;
+    for (const p of Object.values(paths).filter((x) => x.node === m.node)) {
+      p.rule = [...(p.rule ?? []).filter((x) => !(x.apps.length === 1 && x.apps[0] === m.app)), ...parts.map(({ value }) => ({ apps: [m.app], ...(value !== undefined ? { value } : {}) }))];
+    }
+  }
+  // A part of an application crossed out whole (a feat, a class feature, a Strike and its numbers) says so: crossed, the step.
+  const whole = new Map((result.crossed ?? []).filter((c) => c.line === undefined).map((c) => [c.app, c.step]));
+  for (const p of Object.values(paths)) if (typeof p.app === 'string' && whole.has(p.app)) p.crossed = whole.get(p.app);
+  return { json: doc, paths: Object.fromEntries(Object.entries(paths).sort(([a], [b]) => cmp(a, b))), components, skipped };
 }
 
-return { SIZE_AT, characterDocument };
+// The sheet for play (fc82.21, 521-Architect's design on the bead): play(result, { on, off }) -> { drawn, paths, switches }.
+// on: switches to count, { against: label } or { situation: label }; off: damage types to switch off on every Strike.
+// drawn has the document's shape, written by the same writer from a view, so texts made from numbers follow; it is
+// never exported (characterDocument is always the default state). A Strike lists every component, off ones included:
+// paths on its formula's pointer says why, off: { type } or { against | situation }, and a host draws it off and doesn't
+// roll it. A number that differs from the default has paths[pointer].play = { from, parts }: what it was, and the keyed
+// lines that count in it directly (empty when the change came through another number). switches lists the situations
+// that reach this sheet, every damage type on its Strikes, and unused: what was passed that isn't on it, which changes
+// nothing (a host keeps it, so drawing the sword again restores the switch). A toggle runs no replay: keep build()'s
+// result and call play() again.
+// conditions (fc82.29, 521-Architect): [{ name, value?, ...options }], as conditions.js's condition() takes them, applied
+// as passed (gaining() is for the moment one is gained) to a copy of the graph, never build()'s. A condition's line in
+// parts says condition: <key>; it is neither a switch nor a rule break. Off-guard { against } is a switch like any other.
+// An unknown name throws.
+function play(result, { on: given = [], off = [], conditions = [], name, license } = {}) {
+  if (!Array.isArray(given) || !Array.isArray(off) || !off.every((t) => typeof t === 'string')) throw new Error('play takes on: [switches] and off: [damage types]');
+  if (!Array.isArray(conditions) || !conditions.every((c) => c !== null && typeof c === 'object' && typeof c.name === 'string')) {
+    throw new Error('play takes conditions: [{ name, value?, ...options }]');
+  }
+  const loaded = [];
+  const listed = new Set();
+  for (const { name: cname, value, ...options } of conditions) {
+    // Once each: a creature has one value of a condition (off-guard to different creatures is one each).
+    const { key } = conditionInfo(cname);
+    const once = `${key}\u0000${options.against ?? ''}`;
+    if (listed.has(once)) throw new Error(`${key} is listed twice${options.against !== undefined ? ` against ${options.against}` : ''}`);
+    listed.add(once);
+    loaded.push(condition(cname, value, options, { nodes: 'character' }));
+  }
+  const bySource = new Map(loaded.map((o) => [o.id, o.id.slice(o.id.lastIndexOf(':') + 1)]));
+  // Only a switch's key is read, so a host can pass back switches.situations entries ({ against, on, sources }) as they
+  // are (review of #134). Anything else still fails view()'s check.
+  const on = given.map((k) => (k !== null && typeof k === 'object' && !Array.isArray(k) && ('against' in k) !== ('situation' in k)
+    ? ('against' in k ? { against: k.against } : { situation: k.situation }) : k));
+  const base = result.graph;
+  const now = loaded.length ? base.copy() : base;
+  for (const o of loaded) now.load(o, CONDITION_MODULES());
+  const view = now.view(on);
+  const { json: drawn, paths, components } = write(result, { name, license }, view, true);
+  const offTypes = new Set(off);
+  // A condition's line worth 0 (a finesse attack's that the other attribute escapes) isn't a reason.
+  const keyed = (x) => x.against !== undefined || x.situation !== undefined || (bySource.has(x.source) && x.value !== 0);
+  const line = ({ source, value, against, situation }) => ({ source, value, ...(bySource.has(source) ? { condition: bySource.get(source) } : {}),
+    ...(against !== undefined ? { against } : situation !== undefined ? { situation } : {}) });
+  for (const { pointer, c } of components) {
+    if (offTypes.has(c.type)) paths[pointer].off = { type: c.type };
+    else if (c.off) paths[pointer].off = sw(c);
+  }
+  // Numbers by node: a Speed's row can appear only in the view, so its default is the node's.
+  const numbers = new Set(base.names());
+  for (const p of Object.values(paths)) {
+    if (!numbers.has(p.node)) continue;
+    const was = base.resolve(p.node);
+    if (view.resolve(p.node) !== was) p.play = { from: was, parts: view.parts(p.node).filter(keyed).map(line) };
+  }
+  const defaults = new Map(); // damage node -> [its default components, its parts in the view]
+  for (const { pointer, node, i, c } of components) {
+    if (!defaults.has(node)) defaults.set(node, [base.explain(node).components, view.parts(node)]);
+    const [was, parts] = defaults.get(node);
+    if (c.formula !== was[i].formula) paths[pointer].play = { from: was[i].formula, parts: parts.filter((x) => x.component === i && keyed(x) && x.value !== undefined).map(line) };
+  }
+  // The situations whose lines reach a number or Strike on this sheet, or a Speed or resistance it could show.
+  // A crossed-out Strike offers none (fc82.20).
+  const sheet = new Set(Object.values(paths).filter((p) => p.crossed === undefined).map((p) => p.node).filter((n) => n !== undefined));
+  // The land Speed too: its row is left out at 0 when another Speed shows (521-Architect on #134).
+  for (const n of numbers) if (n === 'speed' || n.startsWith('speed.') || n.startsWith('resistances.')) sheet.add(n);
+  const passed = new Set(on.map(switchKey));
+  const situations = now.switches([...sheet]).map(({ sources, ...k }) => ({ ...k, on: passed.has(switchKey(k)), sources }));
+  const offered = new Set(situations.map(({ sources, on: _, ...k }) => switchKey(k)));
+  const types = [...new Set(components.filter(({ pointer }) => paths[pointer].crossed === undefined).map(({ c }) => c.type))].sort();
+  // Each once: by switch, then by type.
+  const unusedKeys = new Map();
+  for (const k of on) if (!offered.has(switchKey(k)) && !unusedKeys.has(switchKey(k))) unusedKeys.set(switchKey(k), k);
+  const unused = [...unusedKeys.values(), ...new Set(off.filter((t) => !types.includes(t)))].map((x) => (typeof x === 'string' ? { type: x } : { ...x }))
+    .sort((a, b) => cmp(JSON.stringify(a), JSON.stringify(b)));
+  return { drawn, paths, switches: { situations, damage_types: types.map((type) => ({ type, on: !offTypes.has(type) })), unused } };
+}
+
+// The value a character gains a condition at (fc82.29, 521-Architect): the value printed, plus the condition_gained.<key>
+// lines (Bravery's -1 to frightened), never below 0; 0 means it isn't gained. A host calls it when the condition is
+// gained and keeps what it returns; play() applies a value as passed. A condition without a value comes back as it was.
+function gaining(result, name, value) {
+  const { key, valued } = conditionInfo(name);
+  if (!valued) return { value, changes: [] };
+  if (!Number.isInteger(value) || value < 0) throw new Error(`${key} needs a whole number value of 0 or more, got ${value}`);
+  const node = `condition_gained.${key}`;
+  if (!result.graph.hasNode(node)) return { value, changes: [] };
+  const changes = result.graph.parts(node).filter((p) => p.value).map(({ source, value: v }) => ({ source, value: v }));
+  return { value: Math.max(0, value + result.graph.resolve(node)), changes };
+}
+
+return { SIZE_AT, characterDocument, play, gaining };
 })();
-const { CHECKS_AND_DCS, condition, removeCondition } = (() => {
+const { CHECKS_AND_DCS, condition, conditionInfo, VALUED_CONDITIONS, removeCondition } = (() => {
 // Remastered conditions (Player Core) as game objects. Effects name generic nodes, never document paths,
 // so a condition works on anything with these nodes: a converted creature or a character.
 
 
-// Every check and DC: AC, Perception, saves, skills and each Strike's attack bonus. A Strike's 2nd and 3rd
-// attacks read its first, so they take the penalty through it.
-const CHECKS_AND_DCS = ['ac', 'perception', 'saving_throws.*', 'skills.*', 'attacks.*.bonus'];
+// Effects name a role, not a node (fc82.29, 521-Architect): each role is a converted creature's nodes or a character's.
+// checks: every check and DC (AC, Perception, saves, skills, each Strike's attack bonus, and a character's class DC).
+// A Strike's 2nd and 3rd attacks read its first, so they take the penalty through it: never target them.
+const NODES = {
+  creature: { checks: ['ac', 'perception', 'saving_throws.*', 'skills.*', 'attacks.*.bonus'], ac: ['ac'], perception: ['perception'], skills: ['skills.*'],
+    saves: ['saving_throws.*'], reflex: ['saving_throws.reflex'], attacks: ['attacks.*.bonus'], speeds: ['speed.*'], damage: ['attacks.*.damage.*.flat'] },
+  // A character's land Speed is the node speed, its others speed.<type>. Its nodes carry data.attribute (fc82.29 part 2)
+  // but for the class DC, whose key attribute is chosen, and a finesse attack, whose is the better: CHARACTER_LINES.
+  character: { checks: ['ac', 'perception', 'saves.*', 'skills.*', 'strikes.*.*.attack', 'class_dc', 'spells.innate_attack', 'spells.innate_dc'], ac: ['ac'], perception: ['perception'], skills: ['skills.*'],
+    saves: ['saves.*'], reflex: ['saves.reflex'], attacks: ['strikes.*.*.attack', 'spells.innate_attack'], speeds: ['speed', 'speed.*'], damage: ['strikes.*.*.damage.*.flat'] },
+};
+const CHECKS_AND_DCS = NODES.creature.checks;
+
+// A character's own lines for a condition at value v (fc82.29 part 2, 521-Architect): the value finesse reads
+// (condition_value.<key>, the highest counts), the class DC while its key attribute is one the condition is on, and a
+// finesse attack's share (modules.js finesseClumsy and finesseEnfeebled; clumsy's own type, so encumbered's 1 and
+// clumsy's count once).
+const ON = { clumsy: ['dex'], enfeebled: ['str'], stupefied: ['int', 'wis', 'cha'], drained: ['con'], encumbered: ['dex'] };
+// A melee finesse attack only: a thrown finesse dagger's attack is Dex, which data.attribute covers (fc82.32).
+const FINESSE_ATTACK = { target: 'strikes.*.*.attack', where: { traits: 'finesse', kind: 'melee' } };
+const STACKING = { condition_value: 'highest', finesse_clumsy: 'highest' };
+function characterLines(key, v) {
+  const clumsy = key === 'encumbered' ? 'clumsy' : key;
+  return [
+    ...(['clumsy', 'frightened', 'sickened'].includes(clumsy) ? [{ target: `condition_value.${clumsy}`, value: v, bonus_type: 'condition_value' }] : []),
+    ...(ON[key] ?? []).map((a) => ({ target: 'class_dc', compute: WHEN_NODE, args: { node: `key_attribute.${a}`, value: -v }, bonus_type: 'status' })),
+    ...(clumsy === 'clumsy' ? [{ ...FINESSE_ATTACK, compute: FINESSE_CLUMSY, args: { value: v }, bonus_type: 'finesse_clumsy' }] : []),
+    ...(key === 'enfeebled' ? [{ ...FINESSE_ATTACK, compute: FINESSE_ENFEEBLED, args: { value: v } }] : []),
+    ...(key === 'drained' ? [{ target: 'hp_max', compute: DRAINED_HP_CHARACTER, args: { value: v } }] : []),
+  ];
+}
 
 // The checks and DCs built on these attributes, read from each node's data.attribute.
-const basedOn = (...attributes) => attributes.flatMap((attribute) => CHECKS_AND_DCS.map((target) => ({ target, where: { attribute } })));
+const basedOn = (...attributes) => attributes.map((attribute) => ({ role: 'checks', where: { attribute } }));
+// Each effect's role as the set's nodes, in order.
+const expand = (effects, nodes) => effects.flatMap(({ role, ...e }) => (role === undefined ? [{ ...e }] : NODES[nodes][role].map((target) => ({ target, ...e }))));
 
 // Player Core pp. 442-446: each puts a status penalty equal to its value on these.
 const VALUED = {
-  frightened: { name: 'Frightened', targets: CHECKS_AND_DCS.map((target) => ({ target })) },
-  sickened: { name: 'Sickened', targets: CHECKS_AND_DCS.map((target) => ({ target })) },
+  frightened: { name: 'Frightened', targets: [{ role: 'checks' }] },
+  sickened: { name: 'Sickened', targets: [{ role: 'checks' }] },
   clumsy: { name: 'Clumsy', targets: basedOn('dex') },
   // Strength-based damage too: a Strike's main damage, the component built on Str.
-  enfeebled: { name: 'Enfeebled', targets: [...basedOn('str'), { target: 'attacks.*.damage.*.flat', where: { attribute: 'str' } }] },
+  enfeebled: { name: 'Enfeebled', targets: [...basedOn('str'), { role: 'damage', where: { attribute: 'str' } }] },
   stupefied: { name: 'Stupefied', targets: basedOn('int', 'wis', 'cha') },
   drained: { name: 'Drained', targets: basedOn('con') },
   // Dying puts no penalty of its own: it is unconscious. Its value is the node conditions.dying.
@@ -2678,12 +4195,12 @@ const VALUED = {
 
 // Player Core pp. 442-445: conditions without a value. Each is the node conditions.<key> (base 1) plus its
 // penalties. The node's data.note gives the rules that change no number: explain() reports them, nothing applies them.
-const OFF_GUARD_AC = { target: 'ac', value: -2, bonus_type: 'circumstance' };
+const OFF_GUARD_AC = { role: 'ac', value: -2, bonus_type: 'circumstance' };
 // Unconscious: -4 status to AC, Perception and Reflex, and it is blinded and off-guard. Blinded's -4 status to
 // Perception is the same penalty, so it is already here. Dying carries these too.
 const UNCONSCIOUS = [
-  { target: 'ac', value: -4, bonus_type: 'status' }, { target: 'perception', value: -4, bonus_type: 'status' },
-  { target: 'saving_throws.reflex', value: -4, bonus_type: 'status' }, OFF_GUARD_AC,
+  { role: 'ac', value: -4, bonus_type: 'status' }, { role: 'perception', value: -4, bonus_type: 'status' },
+  { role: 'reflex', value: -4, bonus_type: 'status' }, OFF_GUARD_AC,
 ];
 const UNCONSCIOUS_NOTE = 'Blinded and off-guard. Can\'t act. On gaining it, falls prone and drops what it holds unless the GM rules otherwise. '
   + 'Prone\'s penalties are not applied: its attack penalty is moot and its AC penalty is the same as off-guard\'s.';
@@ -2693,17 +4210,17 @@ const BINARY = {
     note: 'Applies against everything, unless given { against } for the creatures or attacks it is off-guard to.',
   },
   prone: {
-    name: 'Prone', effects: [OFF_GUARD_AC, { target: 'attacks.*.bonus', value: -2, bonus_type: 'circumstance' }],
+    name: 'Prone', effects: [OFF_GUARD_AC, { role: 'attacks', value: -2, bonus_type: 'circumstance' }],
     note: 'Off-guard. Can move only by Crawl and Stand. Can Take Cover for greater cover against ranged attacks (+4 circumstance to AC against them; { takingCover: true }).',
   },
   fatigued: {
-    name: 'Fatigued', effects: [{ target: 'ac', value: -1, bonus_type: 'status' }, { target: 'saving_throws.*', value: -1, bonus_type: 'status' }],
+    name: 'Fatigued', effects: [{ role: 'ac', value: -1, bonus_type: 'status' }, { role: 'saves', value: -1, bonus_type: 'status' }],
     note: 'Can\'t use exploration activities performed while traveling.',
   },
   // The -4 assumes vision is the only precise sense. The engine doesn't read a creature's senses: the host (the GM,
   // or a caller that knows them) passes { otherPreciseSense: true } to condition() to drop it.
   blinded: {
-    name: 'Blinded', effects: [{ target: 'perception', value: -4, bonus_type: 'status' }],
+    name: 'Blinded', effects: [{ role: 'perception', value: -4, bonus_type: 'status' }],
     note: 'The -4 to Perception applies only if vision is the only precise sense. Critically fails Perception checks that need sight. '
       + 'All normal terrain is difficult terrain. Immune to visual effects. Overrides dazzled.',
   },
@@ -2715,11 +4232,11 @@ const BINARY = {
   // once (stacking), and taking either one off leaves the other's.
   unconscious: { name: 'Unconscious', effects: UNCONSCIOUS, note: UNCONSCIOUS_NOTE },
   encumbered: {
-    name: 'Encumbered', effects: [...basedOn('dex').map((t) => ({ ...t, value: -1, bonus_type: 'status' })), { target: 'speed.*', value: -10 }],
+    name: 'Encumbered', effects: [...basedOn('dex').map((t) => ({ ...t, value: -1, bonus_type: 'status' })), { role: 'speeds', value: -10 }],
     note: 'Clumsy 1, and a 10-foot penalty to every Speed. The speed nodes\' data.min keeps a Speed from going below 5 feet.',
   },
   fascinated: {
-    name: 'Fascinated', effects: ['perception', 'skills.*'].map((target) => ({ target, value: -2, bonus_type: 'status' })),
+    name: 'Fascinated', effects: ['perception', 'skills'].map((role) => ({ role, value: -2, bonus_type: 'status' })),
     note: 'No concentrate actions unless they relate to the subject of the fascination (the GM decides). Ends if a creature uses hostile actions against it or its allies.',
   },
   // Its -2 is only to initiative and sound-based Perception checks, which the engine has no node for.
@@ -2764,8 +4281,10 @@ const keyOf = (key) => ALIASES[key] ?? key;
 // several load together, and with plain Off-Guard; removeCondition takes off every one. Prone takes { takingCover: true }: +4 circumstance to AC against
 // ranged attacks (Take Cover, as Prone's text gives it).
 const OPTIONS = { blinded: ['otherPreciseSense'], 'off-guard': ['against'], prone: ['takingCover'] };
-function condition(name, value, options = {}) {
+// { nodes: 'character' } writes it for a character's nodes, with its own lines (fc82.29). It needs the pf2e registry.
+function condition(name, value, options = {}, { nodes = 'creature' } = {}) {
   const key = keyOf(name);
+  if (!NODES[nodes]) throw new Error(`nodes is creature or character, got ${JSON.stringify(nodes)}`);
   const unknown = Object.keys(options).filter((o) => !(OPTIONS[key] ?? []).includes(o));
   if (unknown.length) throw new Error(`${key} takes no option ${unknown.join(', ')}`);
   if (options.against !== undefined && (typeof options.against !== 'string' || options.against.trim() === '')) {
@@ -2781,7 +4300,7 @@ function condition(name, value, options = {}) {
   if (BINARY[key]) {
     const { name: label, effects, note } = BINARY[key];
     if (value !== undefined) throw new Error(`${label} takes no value, got ${value}`);
-    const obj = { id: idOf(key), name: label, type: 'condition', nodes: { [`conditions.${key}`]: { base: 1, data: { note } } }, effects: effects.map((e) => ({ ...e })) };
+    const obj = { id: idOf(key), name: label, type: 'condition', nodes: { [`conditions.${key}`]: { base: 1, data: { note } } }, effects: expand(effects, nodes) };
     if (options.against !== undefined) {
       const against = options.against.trim();
       obj.name = `${label} to ${against}`;
@@ -2792,6 +4311,7 @@ function condition(name, value, options = {}) {
       obj.name = `${label}, taking cover`;
       obj.effects.push({ target: 'ac', value: 4, bonus_type: 'circumstance', against: 'ranged attacks' });
     }
+    if (nodes === 'character' && key === 'encumbered') Object.assign(obj, { effects: [...obj.effects, ...characterLines(key, 1)], stacking: STACKING });
     return obj;
   }
   const def = VALUED[key];
@@ -2799,17 +4319,28 @@ function condition(name, value, options = {}) {
   if (!Number.isInteger(value) || value < 0) throw new Error(`${def.name} needs a whole number value of 0 or more, got ${value}`);
   const obj = { id: idOf(key), name: `${def.name} ${value}`, type: 'condition', effects: [] };
   if (value === 0) return obj;
-  obj.effects = def.targets.map((t) => ({ ...t, value: -value, bonus_type: 'status' }));
-  if (key === 'drained') {
+  obj.effects = expand(def.targets.map((t) => ({ ...t, value: -value, bonus_type: 'status' })), nodes);
+  if (nodes === 'character') {
+    const own = characterLines(key, value);
+    if (own.length) Object.assign(obj, { effects: [...obj.effects, ...own], stacking: STACKING });
+  } else if (key === 'drained') {
     obj.nodes = { 'conditions.drained': { base: value } };
     obj.effects.push({ target: 'hp_max', compute: DRAINED_HP });
   }
   if (key === 'dying') {
     obj.nodes = { 'conditions.dying': { base: value, data: { note: `Unconscious. Dies at dying 4, less its doomed value. ${UNCONSCIOUS_NOTE}` } } };
-    obj.effects = UNCONSCIOUS.map((e) => ({ ...e }));
+    obj.effects = expand(UNCONSCIOUS, nodes);
   }
   return obj;
 }
+
+// A condition's key (an alias's too) and whether it has a value; an unknown name throws.
+function conditionInfo(name) {
+  const key = keyOf(name);
+  if (!VALUED[key] && !BINARY[key]) throw new Error(`unknown condition: ${key}`);
+  return { key, valued: !!VALUED[key] };
+}
+const VALUED_CONDITIONS = Object.keys(VALUED);
 
 // Takes the condition's effects, and its conditions.<key> node if it has one, out of the DAG. Takes an alias too.
 function removeCondition(dag, name) {
@@ -2819,7 +4350,7 @@ function removeCondition(dag, name) {
   if (dag.hasNode(`conditions.${key}`)) dag.removeNode(`conditions.${key}`);
 }
 
-return { CHECKS_AND_DCS, condition, removeCondition };
+return { CHECKS_AND_DCS, condition, conditionInfo, VALUED_CONDITIONS, removeCondition };
 })();
 const { convertCreature } = (() => {
 // pfsrd2-data creature (schema 1.4) -> engine game object.
@@ -2981,6 +4512,1703 @@ function convertCreature(doc) {
 
 return { convertCreature };
 })();
+const { degreeOf } = (() => {
+// Degrees of success (Player Core p. 401), the reference for what a save's degree entries mean (fc82.11). Plain JS, for
+// a browser or goja; nothing on the graph reads it.
+const DEGREES = ['critical_failure', 'failure', 'success', 'critical_success'];
+
+// total vs dc gives the degree; a natural 20 or 1 (die) moves it a step "before anything else", never past either end.
+// Then adjustments, a save's held entries { from, to, traits? }, apply once to that degree, never chained: an entry
+// matches when the degree is its from and the check has every one of its traits, and the best to wins.
+function degreeOf({ total, dc, die, adjustments = [], traits = [] }) {
+  let d = total >= dc + 10 ? 3 : total >= dc ? 2 : total <= dc - 10 ? 0 : 1;
+  if (die === 20) d = Math.min(3, d + 1);
+  else if (die === 1) d = Math.max(0, d - 1);
+  const rolled = DEGREES[d];
+  const to = adjustments.filter((a) => a.from === rolled && (a.traits ?? []).every((t) => traits.includes(t))).map((a) => DEGREES.indexOf(a.to));
+  const known = to.filter((i) => i >= 0);
+  return DEGREES[known.length ? Math.max(...known) : d];
+}
+
+return { degreeOf };
+})();
+const { FEAT_REFS } = (() => {
+// The feats backgrounds link, by the background's edition and the link's aonid: a ref with ids, the feat's own name and its
+// kind (skill, general or bonus). Generated by tools/gen-pf2e-feat-refs.mjs from pfsrd2-data 4550874b32; don't edit by hand.
+const FEAT_REFS = {
+ "legacy": {
+  "69": {
+   "name": "Haughty Obstinacy",
+   "entry_id": "0f6d8a8e-da63-42a7-b669-bef06adccc42",
+   "game_id": "2f92022b1f9d9b419ce07eb065505fbe",
+   "version": "1.0",
+   "book": "Core Rulebook",
+   "page": 57,
+   "kind": "bonus"
+  },
+  "750": {
+   "name": "Additional Lore",
+   "entry_id": "655cba39-ecaf-42c1-b7b0-28123b1d01d6",
+   "game_id": "301a629766f6ddb4fdb4c370cc76d344",
+   "version": "1.0",
+   "book": "Core Rulebook",
+   "page": 258,
+   "kind": "skill"
+  },
+  "752": {
+   "name": "Alchemical Crafting",
+   "entry_id": "892442d0-6d8f-44bf-9be9-3baa55dabe08",
+   "game_id": "862e6c8b02b850a07a5013189ff38364",
+   "version": "1.0",
+   "book": "Core Rulebook",
+   "page": 258,
+   "kind": "skill"
+  },
+  "754": {
+   "name": "Arcane Sense",
+   "entry_id": "223b1cdc-1bad-466d-84e0-6f316d5d932b",
+   "game_id": "b43959ac170669b142da012bd787c805",
+   "version": "1.0",
+   "book": "Core Rulebook",
+   "page": 258,
+   "kind": "skill"
+  },
+  "756": {
+   "name": "Assurance",
+   "entry_id": "960d3d79-fe50-4a50-95d3-868039463efd",
+   "game_id": "7ab4dc7decbded636cd0a3039074400a",
+   "version": "1.0",
+   "book": "Core Rulebook",
+   "page": 258,
+   "kind": "skill"
+  },
+  "758": {
+   "name": "Bargain Hunter",
+   "entry_id": "cde286c4-6e87-4e64-b1c4-7848a786c307",
+   "game_id": "c15f2324d8f3cc543ed66b25c6b50273",
+   "version": "1.0",
+   "book": "Core Rulebook",
+   "page": 258,
+   "kind": "skill"
+  },
+  "760": {
+   "name": "Battle Medicine",
+   "entry_id": "199912f4-9995-460e-9fe0-ff6e41afb593",
+   "game_id": "50f491f64f3af66e79420332c31ae989",
+   "version": "1.0",
+   "book": "Core Rulebook",
+   "page": 258,
+   "kind": "skill"
+  },
+  "764": {
+   "name": "Canny Acumen",
+   "entry_id": "7ab391a5-40ae-4cec-9552-7976f5c22bf1",
+   "game_id": "0c0b0c770e24a1cdf07e418623357fa8",
+   "version": "1.0",
+   "book": "Core Rulebook",
+   "page": 259,
+   "kind": "general"
+  },
+  "765": {
+   "name": "Cat Fall",
+   "entry_id": "ebfa1483-8579-4194-a54c-eb4c33d22b10",
+   "game_id": "15bbde50fac7d9c56bfd212cbbd3249b",
+   "version": "1.0",
+   "book": "Core Rulebook",
+   "page": 259,
+   "kind": "skill"
+  },
+  "766": {
+   "name": "Charming Liar",
+   "entry_id": "b420bac8-33c6-47d7-9c3e-8fb211628a0c",
+   "game_id": "9185984c097b5f82f06b269ae4edddc7",
+   "version": "1.0",
+   "book": "Core Rulebook",
+   "page": 259,
+   "kind": "skill"
+  },
+  "768": {
+   "name": "Combat Climber",
+   "entry_id": "9315d583-7d6e-4298-8827-4a0db295d301",
+   "game_id": "67b4cafeaeb4e404124ae302d61b7389",
+   "version": "1.0",
+   "book": "Core Rulebook",
+   "page": 260,
+   "kind": "skill"
+  },
+  "772": {
+   "name": "Courtly Graces",
+   "entry_id": "901f96bd-bc2d-482e-9653-6b050d5ee5a8",
+   "game_id": "b1be677c8d84e4a840b46d7b2fa22843",
+   "version": "1.0",
+   "book": "Core Rulebook",
+   "page": 260,
+   "kind": "skill"
+  },
+  "774": {
+   "name": "Diehard",
+   "entry_id": "50c4bbda-223f-496e-a499-26dc935d6f41",
+   "game_id": "f14d8df2c3f8a8392027961fed5ccdc2",
+   "version": "1.0",
+   "book": "Core Rulebook",
+   "page": 260,
+   "kind": "general"
+  },
+  "776": {
+   "name": "Dubious Knowledge",
+   "entry_id": "7555a915-aa92-41a6-8260-c849fb281ddf",
+   "game_id": "c0efac36f5aca7df7b6bbfa5924f985b",
+   "version": "1.0",
+   "book": "Core Rulebook",
+   "page": 260,
+   "kind": "skill"
+  },
+  "778": {
+   "name": "Experienced Professional",
+   "entry_id": "392e5308-7809-45f3-b757-7258cb730f35",
+   "game_id": "fb1b53b0bc3d8b9d26f06935bbd967e7",
+   "version": "1.0",
+   "book": "Core Rulebook",
+   "page": 261,
+   "kind": "skill"
+  },
+  "779": {
+   "name": "Experienced Smuggler",
+   "entry_id": "435d8fb7-792b-4eaf-9525-86902c9f2fc6",
+   "game_id": "f3e6e0d7835cc69d148acfb3802bd871",
+   "version": "1.0",
+   "book": "Core Rulebook",
+   "page": 261,
+   "kind": "skill"
+  },
+  "780": {
+   "name": "Experienced Tracker",
+   "entry_id": "fbba3d10-a7d1-4d47-b1d4-c1368ebcdc83",
+   "game_id": "09e29b0e1d06c493201a4c83e9f72e5c",
+   "version": "1.0",
+   "book": "Core Rulebook",
+   "page": 261,
+   "kind": "skill"
+  },
+  "781": {
+   "name": "Fascinating Performance",
+   "entry_id": "38a882c6-7f44-482f-a2c8-a364a05796ae",
+   "game_id": "044a4a7d0b786a9b12e10aa393d762e8",
+   "version": "1.0",
+   "book": "Core Rulebook",
+   "page": 261,
+   "kind": "skill"
+  },
+  "786": {
+   "name": "Forager",
+   "entry_id": "1c0eb0d8-16f4-4bba-9dd5-a2f92f732792",
+   "game_id": "9465a0a97079c289bc78387d091638e0",
+   "version": "1.0",
+   "book": "Core Rulebook",
+   "page": 261,
+   "kind": "skill"
+  },
+  "788": {
+   "name": "Group Coercion",
+   "entry_id": "ec86fba3-7b38-4abf-a64b-a72e8c9ca7e8",
+   "game_id": "6f528e996113720ef80d65f6d6e6e980",
+   "version": "1.0",
+   "book": "Core Rulebook",
+   "page": 262,
+   "kind": "skill"
+  },
+  "789": {
+   "name": "Group Impression",
+   "entry_id": "be7d00ca-1d95-4340-a59d-ba03db039a2d",
+   "game_id": "f9182c0bb48660812d04b4a70cdcd429",
+   "version": "1.0",
+   "book": "Core Rulebook",
+   "page": 262,
+   "kind": "skill"
+  },
+  "790": {
+   "name": "Hefty Hauler",
+   "entry_id": "5fed782a-e716-4582-91dc-b53a51719dbc",
+   "game_id": "9c516c2e57b3ffecd7f22947cde0a8da",
+   "version": "1.0",
+   "book": "Core Rulebook",
+   "page": 262,
+   "kind": "skill"
+  },
+  "791": {
+   "name": "Hobnobber",
+   "entry_id": "f953943f-0918-4e8d-9c20-552958be2034",
+   "game_id": "3ea3af283ffafab81ec95c7178c245e8",
+   "version": "1.0",
+   "book": "Core Rulebook",
+   "page": 262,
+   "kind": "skill"
+  },
+  "793": {
+   "name": "Impressive Performance",
+   "entry_id": "7d38fa43-5992-4dd7-8a49-4e2c70a43533",
+   "game_id": "7e608d90ee92b7762eeb086a64ed3104",
+   "version": "1.0",
+   "book": "Core Rulebook",
+   "page": 262,
+   "kind": "skill"
+  },
+  "796": {
+   "name": "Intimidating Glare",
+   "entry_id": "aea80dc0-4384-4d53-9770-99b6d59cf424",
+   "game_id": "11328ee65b5545fee6142efa2676d394",
+   "version": "1.0",
+   "book": "Core Rulebook",
+   "page": 262,
+   "kind": "skill"
+  },
+  "810": {
+   "name": "Lengthy Diversion",
+   "entry_id": "0d691c92-def0-4ee5-aba5-3dd332714c68",
+   "game_id": "3fea728e21228a967d0aff4c43bfa06e",
+   "version": "1.0",
+   "book": "Core Rulebook",
+   "page": 263,
+   "kind": "skill"
+  },
+  "811": {
+   "name": "Lie to Me",
+   "entry_id": "c3e42654-dadb-4428-ba43-559cc9f6f310",
+   "game_id": "5e3af97d6513ece9931bb36425f57ed4",
+   "version": "1.0",
+   "book": "Core Rulebook",
+   "page": 263,
+   "kind": "skill"
+  },
+  "814": {
+   "name": "Multilingual",
+   "entry_id": "840f25e1-f503-4594-b331-415e3778cb05",
+   "game_id": "6c70865d58144fb0926b9c18befe2cce",
+   "version": "1.0",
+   "book": "Core Rulebook",
+   "page": 264,
+   "kind": "skill"
+  },
+  "815": {
+   "name": "Natural Medicine",
+   "entry_id": "1bfc0f9c-86c0-4d51-a0d2-0159f30a25ea",
+   "game_id": "a80e642fdeef39f37e049a7a9afbfc4e",
+   "version": "1.0",
+   "book": "Core Rulebook",
+   "page": 264,
+   "kind": "skill"
+  },
+  "817": {
+   "name": "Oddity Identification",
+   "entry_id": "13b8e401-f638-4515-892a-c6f07569c482",
+   "game_id": "768313de9a4f19700c301b99be694f50",
+   "version": "1.0",
+   "book": "Core Rulebook",
+   "page": 264,
+   "kind": "skill"
+  },
+  "818": {
+   "name": "Pickpocket",
+   "entry_id": "3a92ba8c-10aa-4a9f-acac-d18548acf5fd",
+   "game_id": "82c15e5758d2ea995ccfb342c5504d47",
+   "version": "1.0",
+   "book": "Core Rulebook",
+   "page": 264,
+   "kind": "skill"
+  },
+  "822": {
+   "name": "Quick Coercion",
+   "entry_id": "997dd147-7a2a-490b-9a45-a5e01bab714a",
+   "game_id": "622cc315f250ce6b50d2b095aaa4ac00",
+   "version": "1.0",
+   "book": "Core Rulebook",
+   "page": 264,
+   "kind": "skill"
+  },
+  "824": {
+   "name": "Quick Identification",
+   "entry_id": "796b94f0-d96f-4b43-a915-afa600da9b60",
+   "game_id": "43487288b764ff2e37b1684063b9393a",
+   "version": "1.0",
+   "book": "Core Rulebook",
+   "page": 264,
+   "kind": "skill"
+  },
+  "825": {
+   "name": "Quick Jump",
+   "entry_id": "d1f8038b-be57-4790-b9e4-547608cd2650",
+   "game_id": "142ffc49cad77770cb3aeedefb6a8c18",
+   "version": "1.0",
+   "book": "Core Rulebook",
+   "page": 264,
+   "kind": "skill"
+  },
+  "827": {
+   "name": "Quick Repair",
+   "entry_id": "a66b70e5-4a53-4b26-97a9-639d6af32327",
+   "game_id": "5dabc7395bc932dd859d9ddac9d5636d",
+   "version": "1.0",
+   "book": "Core Rulebook",
+   "page": 265,
+   "kind": "skill"
+  },
+  "833": {
+   "name": "Read Lips",
+   "entry_id": "2d0fff54-dddc-42ac-91c8-18a361c2b9ef",
+   "game_id": "258bc39c015844c20035e87827045996",
+   "version": "1.0",
+   "book": "Core Rulebook",
+   "page": 265,
+   "kind": "skill"
+  },
+  "834": {
+   "name": "Recognize Spell",
+   "entry_id": "3cae4fa4-6d11-4262-bfab-2bc7666f97cc",
+   "game_id": "720f9ded1395222638f03bcac6d4df4b",
+   "version": "1.0",
+   "book": "Core Rulebook",
+   "page": 265,
+   "kind": "skill"
+  },
+  "840": {
+   "name": "Sign Language",
+   "entry_id": "740cb99a-1568-40be-a3bd-0615f8d67b51",
+   "game_id": "ce876028e1fd4aa96cb02ed87997a8f4",
+   "version": "1.0",
+   "book": "Core Rulebook",
+   "page": 266,
+   "kind": "skill"
+  },
+  "841": {
+   "name": "Skill Training",
+   "entry_id": "5c11d436-80cd-414b-9fae-695b091d5bf3",
+   "game_id": "e0651c3d8c877b6e6f520e5d42d0bdb6",
+   "version": "1.0",
+   "book": "Core Rulebook",
+   "page": 266,
+   "kind": "skill"
+  },
+  "844": {
+   "name": "Specialty Crafting",
+   "entry_id": "1c60309f-69af-4df3-b679-3b315ef9202e",
+   "game_id": "40d186213684ac3096186f8a6a78d17e",
+   "version": "1.0",
+   "book": "Core Rulebook",
+   "page": 266,
+   "kind": "skill"
+  },
+  "845": {
+   "name": "Steady Balance",
+   "entry_id": "a13466ca-a22c-4e1b-8361-6046250e0713",
+   "game_id": "f21017c6400a7add449ce0db658a708d",
+   "version": "1.0",
+   "book": "Core Rulebook",
+   "page": 267,
+   "kind": "skill"
+  },
+  "846": {
+   "name": "Streetwise",
+   "entry_id": "14b01c96-11c0-4f47-bc5a-3d8ee5ea619d",
+   "game_id": "652854b3aa00300e29ea26392467c6bc",
+   "version": "1.0",
+   "book": "Core Rulebook",
+   "page": 267,
+   "kind": "skill"
+  },
+  "847": {
+   "name": "Student of the Canon",
+   "entry_id": "080a8acc-46f5-472e-b113-8f41c3f53487",
+   "game_id": "d2de6fd36570eaeaa297032c331e356c",
+   "version": "1.0",
+   "book": "Core Rulebook",
+   "page": 267,
+   "kind": "skill"
+  },
+  "848": {
+   "name": "Subtle Theft",
+   "entry_id": "3588e1dd-7ddf-4942-8653-402d8b176ca4",
+   "game_id": "4aa64215d5e29774b1ec5eabcab414c2",
+   "version": "1.0",
+   "book": "Core Rulebook",
+   "page": 267,
+   "kind": "skill"
+  },
+  "849": {
+   "name": "Survey Wildlife",
+   "entry_id": "b3c90e6e-e461-4a28-aec9-61e37a5fa7cf",
+   "game_id": "94b64a449970ce039262974288937e31",
+   "version": "1.0",
+   "book": "Core Rulebook",
+   "page": 267,
+   "kind": "skill"
+  },
+  "851": {
+   "name": "Terrain Expertise",
+   "entry_id": "7d872880-742e-41d8-8b13-afb606380a61",
+   "game_id": "aa8c2100ab55051aaa561a175bfb0372",
+   "version": "1.0",
+   "book": "Core Rulebook",
+   "page": 267,
+   "kind": "skill"
+  },
+  "852": {
+   "name": "Terrain Stalker",
+   "entry_id": "5d2cd11c-bc86-49ad-9d4e-7c773bc9ec51",
+   "game_id": "538ee4b66dc339dc83c01ae85981ce4b",
+   "version": "1.0",
+   "book": "Core Rulebook",
+   "page": 267,
+   "kind": "skill"
+  },
+  "854": {
+   "name": "Titan Wrestler",
+   "entry_id": "2205197b-426d-41ea-9655-7341dc40e5de",
+   "game_id": "80db3b21d1db349cfbbb517ec4c939a8",
+   "version": "1.0",
+   "book": "Core Rulebook",
+   "page": 268,
+   "kind": "skill"
+  },
+  "855": {
+   "name": "Toughness",
+   "entry_id": "dcb57a5e-8d6f-42f7-a988-f6c6d1d6a453",
+   "game_id": "d5c5529df424c094470d7ca93f9614d2",
+   "version": "1.0",
+   "book": "Core Rulebook",
+   "page": 268,
+   "kind": "general"
+  },
+  "856": {
+   "name": "Train Animal",
+   "entry_id": "f0dce9d5-03a5-485a-b7cb-a02ee6cab4d2",
+   "game_id": "b19c83220c7652b3dbf8ee0185adfdfd",
+   "version": "1.0",
+   "book": "Core Rulebook",
+   "page": 268,
+   "kind": "skill"
+  },
+  "857": {
+   "name": "Trick Magic Item",
+   "entry_id": "aaba917f-04e8-41b2-b563-38b6c2d17607",
+   "game_id": "2e56e550e39cddbef6062eeffe9301ff",
+   "version": "1.0",
+   "book": "Core Rulebook",
+   "page": 268,
+   "kind": "skill"
+  },
+  "858": {
+   "name": "Underwater Marauder",
+   "entry_id": "a7a20096-e08a-4e55-a1ad-5c000bef5bc0",
+   "game_id": "cae93bf08b3453d1983a87753ad04f38",
+   "version": "1.0",
+   "book": "Core Rulebook",
+   "page": 268,
+   "kind": "skill"
+  },
+  "862": {
+   "name": "Virtuosic Performer",
+   "entry_id": "422c07e3-f558-4f09-bc6d-cfd8c0f84d8f",
+   "game_id": "a97acf6bcaa26f4224fbb111cc1ab6fe",
+   "version": "1.0",
+   "book": "Core Rulebook",
+   "page": 268,
+   "kind": "skill"
+  },
+  "1213": {
+   "name": "Ravening's Desperation",
+   "entry_id": "56d87cd5-f4db-46e8-a5e3-8e89b420b5b9",
+   "game_id": "b6a98e172cf480714e6f5c1897f9cbd4",
+   "version": "1.0",
+   "book": "Pathfinder #153: Life's Long Shadows",
+   "page": 67,
+   "kind": "skill"
+  },
+  "2109": {
+   "name": "Armor Assist",
+   "entry_id": "8ab46c1a-b43d-4d2c-8378-682912183388",
+   "game_id": "6c275391fa4649d95d21bbbdd1205f8a",
+   "version": "1.0",
+   "book": "Advanced Player's Guide",
+   "page": 203,
+   "kind": "skill"
+  },
+  "2116": {
+   "name": "Concealing Legerdemain",
+   "entry_id": "cd629ac4-cb5d-43fa-886a-be112d710587",
+   "game_id": "a331fe0b2327399e9a55f379fe6635d1",
+   "version": "1.0",
+   "book": "Advanced Player's Guide",
+   "page": 204,
+   "kind": "skill"
+  },
+  "2118": {
+   "name": "Crafter's Appraisal",
+   "entry_id": "ca7cabed-f0fd-4ad6-9ce8-20366c65795b",
+   "game_id": "4568ec12da3834fe86b2cf7852fa80e4",
+   "version": "1.0",
+   "book": "Advanced Player's Guide",
+   "page": 204,
+   "kind": "skill"
+  },
+  "2120": {
+   "name": "Deceptive Worship",
+   "entry_id": "e3cdf1b8-8e60-4b47-a39f-86a9dd50e3dd",
+   "game_id": "839081821154447c54e366e4a2af723a",
+   "version": "1.0",
+   "book": "Advanced Player's Guide",
+   "page": 204,
+   "kind": "skill"
+  },
+  "2126": {
+   "name": "Express Rider",
+   "entry_id": "4cd6bc6f-68a7-4b67-a133-0a006eca8494",
+   "game_id": "eb34b6807f0322467ec20a79192da671",
+   "version": "1.0",
+   "book": "Advanced Player's Guide",
+   "page": 206,
+   "kind": "skill"
+  },
+  "2127": {
+   "name": "Eye for Numbers",
+   "entry_id": "250b63a8-f58b-40e8-b5f6-e281e91b4896",
+   "game_id": "3913f41ac2f5897a2efe9f5294a05ea2",
+   "version": "1.0",
+   "book": "Advanced Player's Guide",
+   "page": 206,
+   "kind": "skill"
+  },
+  "2128": {
+   "name": "Forensic Acumen",
+   "entry_id": "43aacc1e-bce9-4c8b-9ef2-aea456220827",
+   "game_id": "8a30f7ac9668ec0cdd02b577427bacbc",
+   "version": "1.0",
+   "book": "Advanced Player's Guide",
+   "page": 206,
+   "kind": "skill"
+  },
+  "2129": {
+   "name": "Glean Contents",
+   "entry_id": "dc889d09-7afa-4e3b-aa97-eeb2738254fe",
+   "game_id": "e1329d84c62e4202b4ea5c79dcba130e",
+   "version": "1.0",
+   "book": "Advanced Player's Guide",
+   "page": 206,
+   "kind": "skill"
+  },
+  "2135": {
+   "name": "Inoculation",
+   "entry_id": "32df3642-9e48-443d-b2a0-ef19661fa924",
+   "game_id": "8c590d95528f138eccaf62f2eb470f3d",
+   "version": "1.0",
+   "book": "Advanced Player's Guide",
+   "page": 207,
+   "kind": "skill"
+  },
+  "2139": {
+   "name": "No Cause for Alarm",
+   "entry_id": "ce76f810-fb3a-4ac9-8277-9472991e6ce9",
+   "game_id": "be88b3632fd2b420b2b8f7fc27a45385",
+   "version": "1.0",
+   "book": "Advanced Player's Guide",
+   "page": 208,
+   "kind": "skill"
+  },
+  "2141": {
+   "name": "Pilgrim's Token",
+   "entry_id": "ab54df2c-78cb-4b2e-b5f3-5de092dc102d",
+   "game_id": "d9c617f0459480caf430c0e81ccb2ae7",
+   "version": "1.0",
+   "book": "Advanced Player's Guide",
+   "page": 208,
+   "kind": "skill"
+  },
+  "2146": {
+   "name": "Risky Surgery",
+   "entry_id": "4378b845-724a-4897-86b1-c317c2429626",
+   "game_id": "1987d93f1229b078a2855b35ca5df1d7",
+   "version": "1.0",
+   "book": "Advanced Player's Guide",
+   "page": 208,
+   "kind": "skill"
+  },
+  "2147": {
+   "name": "Root Magic",
+   "entry_id": "8080a0e3-24ff-428b-baa5-4bb3012bf8db",
+   "game_id": "76f1604414e9f63ad0ee8991d87724cc",
+   "version": "1.0",
+   "book": "Advanced Player's Guide",
+   "page": 208,
+   "kind": "skill"
+  },
+  "2148": {
+   "name": "Schooled in Secrets",
+   "entry_id": "704f9ed4-64c2-4aec-b297-c0b5414a88ce",
+   "game_id": "4a58b16fc9cdebd56d6c16247081a5be",
+   "version": "1.0",
+   "book": "Advanced Player's Guide",
+   "page": 208,
+   "kind": "skill"
+  },
+  "2149": {
+   "name": "Seasoned",
+   "entry_id": "6b3b026b-20e5-443c-9106-a8412a5f5b2c",
+   "game_id": "4c986ccc55b574b3b2158390fd7fc780",
+   "version": "1.0",
+   "book": "Advanced Player's Guide",
+   "page": 209,
+   "kind": "skill"
+  },
+  "3495": {
+   "name": "Stitch Flesh",
+   "entry_id": "670204aa-f676-47f3-bf20-ff1d6b76270a",
+   "game_id": "3fee96e8565efad327a3d86265ea0554",
+   "version": "1.0",
+   "book": "Book of the Dead",
+   "page": 45,
+   "kind": "skill"
+  },
+  "3780": {
+   "name": "Blasting Beams",
+   "entry_id": "3f59d998-8fb2-4e21-a36c-097432f6fde1",
+   "game_id": "02c5567e15494ea31c825a4c79f9a8ec",
+   "version": "1.0",
+   "book": "Gatewalkers Player's Guide",
+   "page": 9,
+   "kind": "bonus"
+  },
+  "3781": {
+   "name": "Consume Energy",
+   "entry_id": "3042d3bb-6442-4ba8-bbc1-d87fd71b472a",
+   "game_id": "cdc80e06cb23b71e3c4122bd3b6faf72",
+   "version": "1.0",
+   "book": "Gatewalkers Player's Guide",
+   "page": 9,
+   "kind": "bonus"
+  },
+  "3784": {
+   "name": "Bone Spikes",
+   "entry_id": "ed3273a6-5353-46d5-8067-3c12f0ccc81b",
+   "game_id": "04eb5424e89783f09563bf1c9c4ca143",
+   "version": "1.0",
+   "book": "Gatewalkers Player's Guide",
+   "page": 10,
+   "kind": "bonus"
+  },
+  "3785": {
+   "name": "Titan Swing",
+   "entry_id": "07a6675c-7f34-41f7-94e1-187a9b426fc3",
+   "game_id": "c499ad1b79bdcb0fc6b7fb9efa0c53c1",
+   "version": "1.0",
+   "book": "Gatewalkers Player's Guide",
+   "page": 10,
+   "kind": "bonus"
+  },
+  "3788": {
+   "name": "Eerie Flicker",
+   "entry_id": "39307d37-d2e4-414d-9f83-a5b1febd4a5e",
+   "game_id": "e7d813592741524e8502c549549d388b",
+   "version": "1.0",
+   "book": "Gatewalkers Player's Guide",
+   "page": 11,
+   "kind": "bonus"
+  },
+  "3789": {
+   "name": "Ghostly Grasp (Deviant)",
+   "entry_id": "70103886-e44a-49bb-824e-2c50f2eb2f40",
+   "game_id": "fcdcb2524ca0cd580fe9bfbf4e37be9d",
+   "version": "1.0",
+   "book": "Gatewalkers Player's Guide",
+   "page": 11,
+   "kind": "bonus"
+  },
+  "4164": {
+   "name": "Contract Negotiator",
+   "entry_id": "f796b618-e8a2-436e-9996-40e33acc00de",
+   "game_id": "26a839e83b601168498b4eae18d0cf67",
+   "version": "1.0",
+   "book": "Highhelm",
+   "page": 72,
+   "kind": "skill"
+  }
+ },
+ "remastered": {
+  "750": {
+   "name": "Additional Lore",
+   "entry_id": "63c799b2-0e41-44e5-b6e1-59fcb03c5e6f",
+   "game_id": "6af843f7788d851183d91f86ac158532",
+   "version": "1.0",
+   "book": "Player Core",
+   "page": 252,
+   "kind": "skill"
+  },
+  "756": {
+   "name": "Assurance",
+   "entry_id": "a0d9e06f-9aa6-48e8-8c1e-304503884162",
+   "game_id": "ef8c7da1f588b0d76d0816f299434f1a",
+   "version": "1.0",
+   "book": "Player Core",
+   "page": 252,
+   "kind": "skill"
+  },
+  "758": {
+   "name": "Bargain Hunter",
+   "entry_id": "de0cd3de-464d-4c37-9a7c-f84e7a3cbef8",
+   "game_id": "1eb479b0dcc4c2cbb0d1b162a721e4c0",
+   "version": "1.0",
+   "book": "Player Core",
+   "page": 252,
+   "kind": "skill"
+  },
+  "760": {
+   "name": "Battle Medicine",
+   "entry_id": "8c22c741-a4d8-42f0-93d3-2cc5f179295b",
+   "game_id": "d12ec0bbc08f5d2f399bfc49b992c989",
+   "version": "1.0",
+   "book": "Player Core",
+   "page": 253,
+   "kind": "skill"
+  },
+  "763": {
+   "name": "Breath Control",
+   "entry_id": "ccda23f7-b34f-4cd6-a23e-1ae6f230ab0f",
+   "game_id": "eafa1cd3871bb04e69f3cbc121db0972",
+   "version": "1.0",
+   "book": "Player Core",
+   "page": 253,
+   "kind": "general"
+  },
+  "765": {
+   "name": "Cat Fall",
+   "entry_id": "cc270079-3c07-418d-81ab-733e455cbb2a",
+   "game_id": "8a6ab9059f1c9244b777c2984326f67a",
+   "version": "1.0",
+   "book": "Player Core",
+   "page": 253,
+   "kind": "skill"
+  },
+  "766": {
+   "name": "Charming Liar",
+   "entry_id": "906e0288-b225-47d4-a8d7-f0b23c57d08e",
+   "game_id": "dc4949afaa233919c9a73a9e9b9353d4",
+   "version": "1.0",
+   "book": "Player Core",
+   "page": 253,
+   "kind": "skill"
+  },
+  "772": {
+   "name": "Courtly Graces",
+   "entry_id": "015a57c3-1648-40cf-9386-4c368cd03a5c",
+   "game_id": "1dad989f5a8a2ed8af7b3c11fc3a0dd2",
+   "version": "1.0",
+   "book": "Player Core",
+   "page": 254,
+   "kind": "skill"
+  },
+  "776": {
+   "name": "Dubious Knowledge",
+   "entry_id": "e2e59347-fc1e-4b1e-8f08-9da170012897",
+   "game_id": "0539319f9bebe9c2e3a3ecf1e3fb9506",
+   "version": "1.0",
+   "book": "Player Core",
+   "page": 254,
+   "kind": "skill"
+  },
+  "778": {
+   "name": "Experienced Professional",
+   "entry_id": "32339b3f-ee02-4415-ab33-cd38082751ac",
+   "game_id": "92cab1839025140fc859a53dd8261f64",
+   "version": "1.0",
+   "book": "Player Core",
+   "page": 254,
+   "kind": "skill"
+  },
+  "779": {
+   "name": "Experienced Smuggler",
+   "entry_id": "37499e51-310a-4b33-9839-5acb11e80a4f",
+   "game_id": "ee4e90f3e613a3b63ac3d61bdcc15563",
+   "version": "1.0",
+   "book": "Player Core",
+   "page": 255,
+   "kind": "skill"
+  },
+  "780": {
+   "name": "Experienced Tracker",
+   "entry_id": "c6e34d83-018e-45ad-a1b0-b5cc90065898",
+   "game_id": "921b11e399689e90abfbeda962aa4633",
+   "version": "1.0",
+   "book": "Player Core",
+   "page": 255,
+   "kind": "skill"
+  },
+  "781": {
+   "name": "Fascinating Performance",
+   "entry_id": "292b6256-e021-4266-9c23-ab81b029502f",
+   "game_id": "0b8e528f11600135886878fdb3c24e8b",
+   "version": "1.0",
+   "book": "Player Core",
+   "page": 255,
+   "kind": "skill"
+  },
+  "786": {
+   "name": "Forager",
+   "entry_id": "efcb2e69-690e-49ca-b0aa-69a6894198b4",
+   "game_id": "6d087c6b09866cd7b7abfb3b8dc147d6",
+   "version": "1.0",
+   "book": "Player Core",
+   "page": 256,
+   "kind": "skill"
+  },
+  "788": {
+   "name": "Group Coercion",
+   "entry_id": "1fb06cb4-0abd-4f3b-954f-98212d49969a",
+   "game_id": "2476b3636cba0229a9ea1ddbf74baa0d",
+   "version": "1.0",
+   "book": "Player Core",
+   "page": 256,
+   "kind": "skill"
+  },
+  "789": {
+   "name": "Group Impression",
+   "entry_id": "5a1fff65-063f-43f3-96ef-bbbc7ac91ceb",
+   "game_id": "d752493153a0258a48032c5844a326d9",
+   "version": "1.0",
+   "book": "Player Core",
+   "page": 256,
+   "kind": "skill"
+  },
+  "790": {
+   "name": "Hefty Hauler",
+   "entry_id": "6d57f57a-4747-4149-ae71-234269a75aac",
+   "game_id": "c7198c402440116165dd162d9344c6d6",
+   "version": "1.0",
+   "book": "Player Core",
+   "page": 256,
+   "kind": "skill"
+  },
+  "791": {
+   "name": "Hobnobber",
+   "entry_id": "1463f1a7-56f2-4ff0-bb67-4d16919bd477",
+   "game_id": "cf6ef4e11e7cbf966a9a73bc6654ad63",
+   "version": "1.0",
+   "book": "Player Core",
+   "page": 256,
+   "kind": "skill"
+  },
+  "793": {
+   "name": "Impressive Performance",
+   "entry_id": "d35e8c02-93b8-4803-a3a5-b31531f16557",
+   "game_id": "9c05af03bc5749971c8b652c515e1e09",
+   "version": "1.0",
+   "book": "Player Core",
+   "page": 256,
+   "kind": "skill"
+  },
+  "796": {
+   "name": "Intimidating Glare",
+   "entry_id": "3263e0c1-1e76-4361-8f05-b89483815eec",
+   "game_id": "ba2f7b988d36aeb75bd81756c9d66227",
+   "version": "1.0",
+   "book": "Player Core",
+   "page": 257,
+   "kind": "skill"
+  },
+  "811": {
+   "name": "Lie to Me",
+   "entry_id": "496ae2b7-edac-4ebf-bcad-521c6caee02b",
+   "game_id": "ad18639fb92f1975fc700cd9c84b8bbd",
+   "version": "1.0",
+   "book": "Player Core",
+   "page": 258,
+   "kind": "skill"
+  },
+  "814": {
+   "name": "Multilingual",
+   "entry_id": "c31c2ef7-4ef7-40f5-8683-cf1382457bb6",
+   "game_id": "065409066e98dc60242c057bba0cb9e7",
+   "version": "1.0",
+   "book": "Player Core",
+   "page": 258,
+   "kind": "skill"
+  },
+  "815": {
+   "name": "Natural Medicine",
+   "entry_id": "d2db1e0a-78ed-4bd7-a6fb-2437a0077c84",
+   "game_id": "96baca49b306644fb0aadf3777b5d25c",
+   "version": "1.0",
+   "book": "Player Core",
+   "page": 258,
+   "kind": "skill"
+  },
+  "817": {
+   "name": "Oddity Identification",
+   "entry_id": "64c5a043-0839-4b53-9d32-9af5af07ccc2",
+   "game_id": "716b99aecb69307498ed085ffd195bff",
+   "version": "1.0",
+   "book": "Player Core",
+   "page": 259,
+   "kind": "skill"
+  },
+  "818": {
+   "name": "Pickpocket",
+   "entry_id": "9d6b8421-d047-4828-af7c-5811dbed971a",
+   "game_id": "cee9011b894b1e51b5db85517bc41b6e",
+   "version": "1.0",
+   "book": "Player Core",
+   "page": 259,
+   "kind": "skill"
+  },
+  "822": {
+   "name": "Quick Coercion",
+   "entry_id": "219495b3-d356-4a13-9542-9f4d315bdc0c",
+   "game_id": "f79cb490e644e82bb3cad59913a5f795",
+   "version": "1.0",
+   "book": "Player Core",
+   "page": 260,
+   "kind": "skill"
+  },
+  "824": {
+   "name": "Quick Identification",
+   "entry_id": "52ed4ed3-41ab-46aa-bf5a-9c84e6c472fd",
+   "game_id": "b5c2bc0943527eab4efdccc5a10a4e35",
+   "version": "1.0",
+   "book": "Player Core",
+   "page": 260,
+   "kind": "skill"
+  },
+  "825": {
+   "name": "Quick Jump",
+   "entry_id": "c23d8ad3-7f6f-4eab-8103-d5d19942c801",
+   "game_id": "46b41f43f17fa01d8ea03a6aea00141a",
+   "version": "1.0",
+   "book": "Player Core",
+   "page": 260,
+   "kind": "skill"
+  },
+  "827": {
+   "name": "Quick Repair",
+   "entry_id": "8a2d182a-d055-441c-aa51-a455d8309a19",
+   "game_id": "daa8eb242e5190fa90d2797f653ac0f3",
+   "version": "1.0",
+   "book": "Player Core",
+   "page": 260,
+   "kind": "skill"
+  },
+  "844": {
+   "name": "Specialty Crafting",
+   "entry_id": "2d091102-d073-4ecf-b76a-9f6ea9bb8fa7",
+   "game_id": "732dd5f8f793f4882f59f006b04673bd",
+   "version": "1.0",
+   "book": "Player Core",
+   "page": 262,
+   "kind": "skill"
+  },
+  "845": {
+   "name": "Steady Balance",
+   "entry_id": "74efa557-c617-4b86-b36c-fc2fb1d97122",
+   "game_id": "8c89b32e0d30bc63004fb74e2f95d521",
+   "version": "1.0",
+   "book": "Player Core",
+   "page": 263,
+   "kind": "skill"
+  },
+  "846": {
+   "name": "Streetwise",
+   "entry_id": "f12b7ff0-2b9f-4a0f-af92-a7c9e7b6132c",
+   "game_id": "70a500441a5dbf8e9028dba4db17608e",
+   "version": "1.0",
+   "book": "Player Core",
+   "page": 263,
+   "kind": "skill"
+  },
+  "847": {
+   "name": "Student of the Canon",
+   "entry_id": "124df015-e3d7-482a-9e59-ec17a538ac06",
+   "game_id": "db5c22d19602f88533907e8e31e6ed2c",
+   "version": "1.0",
+   "book": "Player Core",
+   "page": 263,
+   "kind": "skill"
+  },
+  "849": {
+   "name": "Survey Wildlife",
+   "entry_id": "9a5ed3f7-9c46-44d3-a7d3-4ccc2339a91c",
+   "game_id": "9d4aae483437e791c08f40e189a2abd3",
+   "version": "1.0",
+   "book": "Player Core",
+   "page": 263,
+   "kind": "skill"
+  },
+  "851": {
+   "name": "Terrain Expertise",
+   "entry_id": "46960020-566e-4dab-892d-3d1d497442c2",
+   "game_id": "b42f57f9ce95d3831291936f35a4dc0e",
+   "version": "1.0",
+   "book": "Player Core",
+   "page": 263,
+   "kind": "skill"
+  },
+  "856": {
+   "name": "Train Animal",
+   "entry_id": "a9abf66e-c681-4744-b78d-414189e5138c",
+   "game_id": "de17d5a3cbe044da6dc1db7e9e6e0c2b",
+   "version": "1.0",
+   "book": "Player Core",
+   "page": 264,
+   "kind": "skill"
+  },
+  "858": {
+   "name": "Underwater Marauder",
+   "entry_id": "3745b4ca-439d-4c2a-93e8-7f42a0e9e365",
+   "game_id": "983e83e0d01377ef68fc53fa8e8307fb",
+   "version": "1.0",
+   "book": "Player Core",
+   "page": 264,
+   "kind": "skill"
+  },
+  "2109": {
+   "name": "Armor Assist",
+   "entry_id": "0acd4c2e-6a3d-411d-9f59-fa6ecdbe74fb",
+   "game_id": "ea4304c514f8b07b923f658daf4030f1",
+   "version": "1.0",
+   "book": "Player Core 2",
+   "page": 227,
+   "kind": "skill"
+  },
+  "2114": {
+   "name": "Bon Mot",
+   "entry_id": "aff6c800-05c8-422d-b651-8c6d5ef75bdb",
+   "game_id": "5a6cffb8d8190a85c620e3858d28a4cf",
+   "version": "1.0",
+   "book": "Player Core 2",
+   "page": 228,
+   "kind": "skill"
+  },
+  "2116": {
+   "name": "Concealing Legerdemain",
+   "entry_id": "e8d98423-7778-4b87-a8bf-bce9213b830d",
+   "game_id": "668718a847007829ea250f89bfdd0494",
+   "version": "1.0",
+   "book": "Player Core 2",
+   "page": 228,
+   "kind": "skill"
+  },
+  "2126": {
+   "name": "Express Rider",
+   "entry_id": "5a360c6f-0d40-4fde-8d36-6babb2a59a31",
+   "game_id": "e4c6a0dc40cf975dc65bf245836bf065",
+   "version": "1.0",
+   "book": "Player Core 2",
+   "page": 230,
+   "kind": "skill"
+  },
+  "2127": {
+   "name": "Eye for Numbers",
+   "entry_id": "6f77c9ca-060d-450c-9ca4-e1c0ca51a51e",
+   "game_id": "61572fe8945607d7c4e4886f875ba747",
+   "version": "1.0",
+   "book": "Player Core 2",
+   "page": 230,
+   "kind": "skill"
+  },
+  "2129": {
+   "name": "Glean Contents",
+   "entry_id": "ff6ee386-8b0f-4da9-a16c-a1f88facc243",
+   "game_id": "65bead2326ec8f7fe536382641f5a912",
+   "version": "1.0",
+   "book": "Player Core 2",
+   "page": 231,
+   "kind": "skill"
+  },
+  "2141": {
+   "name": "Pilgrim's Token",
+   "entry_id": "1e69787f-4b65-43a1-a4fc-f71ed33c295e",
+   "game_id": "7481f9286863e236d5cfa0600580db7d",
+   "version": "1.0",
+   "book": "Player Core 2",
+   "page": 232,
+   "kind": "skill"
+  },
+  "2143": {
+   "name": "Prescient Planner",
+   "entry_id": "6d12c44c-cec8-4b42-964c-9a9e23422527",
+   "game_id": "7addaabc49d0b68b6a4573139f28f3af",
+   "version": "1.0",
+   "book": "Player Core",
+   "page": 260,
+   "kind": "general"
+  },
+  "2146": {
+   "name": "Risky Surgery",
+   "entry_id": "b4e4896d-f651-46f3-b6c8-2ec166df5ee8",
+   "game_id": "8e0a3afad094d561d4cd0be8cb195371",
+   "version": "1.0",
+   "book": "Player Core 2",
+   "page": 233,
+   "kind": "skill"
+  },
+  "2147": {
+   "name": "Root Magic",
+   "entry_id": "2f64c814-a2be-43d4-9c3a-db472ce514eb",
+   "game_id": "664a81a7a0894d3a92206979197c7d82",
+   "version": "1.0",
+   "book": "Player Core 2",
+   "page": 233,
+   "kind": "skill"
+  },
+  "2148": {
+   "name": "Schooled in Secrets",
+   "entry_id": "438d8c7a-38a6-45eb-9130-888c3e2cfa9d",
+   "game_id": "9966e7ebd4e5199afcd1eb565a5196c5",
+   "version": "1.0",
+   "book": "Player Core",
+   "page": 262,
+   "kind": "skill"
+  },
+  "5114": {
+   "name": "Additional Lore",
+   "entry_id": "63c799b2-0e41-44e5-b6e1-59fcb03c5e6f",
+   "game_id": "6af843f7788d851183d91f86ac158532",
+   "version": "1.0",
+   "book": "Player Core",
+   "page": 252,
+   "kind": "skill"
+  },
+  "5119": {
+   "name": "Arcane Sense",
+   "entry_id": "373aef72-ada1-4d49-9d9f-1f1b2b497e35",
+   "game_id": "eec99f2d8b4c118a788b6387061e7144",
+   "version": "1.0",
+   "book": "Player Core",
+   "page": 252,
+   "kind": "skill"
+  },
+  "5121": {
+   "name": "Assurance",
+   "entry_id": "a0d9e06f-9aa6-48e8-8c1e-304503884162",
+   "game_id": "ef8c7da1f588b0d76d0816f299434f1a",
+   "version": "1.0",
+   "book": "Player Core",
+   "page": 252,
+   "kind": "skill"
+  },
+  "5123": {
+   "name": "Bargain Hunter",
+   "entry_id": "de0cd3de-464d-4c37-9a7c-f84e7a3cbef8",
+   "game_id": "1eb479b0dcc4c2cbb0d1b162a721e4c0",
+   "version": "1.0",
+   "book": "Player Core",
+   "page": 252,
+   "kind": "skill"
+  },
+  "5125": {
+   "name": "Battle Medicine",
+   "entry_id": "8c22c741-a4d8-42f0-93d3-2cc5f179295b",
+   "game_id": "d12ec0bbc08f5d2f399bfc49b992c989",
+   "version": "1.0",
+   "book": "Player Core",
+   "page": 253,
+   "kind": "skill"
+  },
+  "5131": {
+   "name": "Cat Fall",
+   "entry_id": "cc270079-3c07-418d-81ab-733e455cbb2a",
+   "game_id": "8a6ab9059f1c9244b777c2984326f67a",
+   "version": "1.0",
+   "book": "Player Core",
+   "page": 253,
+   "kind": "skill"
+  },
+  "5132": {
+   "name": "Charming Liar",
+   "entry_id": "906e0288-b225-47d4-a8d7-f0b23c57d08e",
+   "game_id": "dc4949afaa233919c9a73a9e9b9353d4",
+   "version": "1.0",
+   "book": "Player Core",
+   "page": 253,
+   "kind": "skill"
+  },
+  "5138": {
+   "name": "Courtly Graces",
+   "entry_id": "015a57c3-1648-40cf-9386-4c368cd03a5c",
+   "game_id": "1dad989f5a8a2ed8af7b3c11fc3a0dd2",
+   "version": "1.0",
+   "book": "Player Core",
+   "page": 254,
+   "kind": "skill"
+  },
+  "5140": {
+   "name": "Diehard",
+   "entry_id": "3885f116-af47-4f6b-b236-50ad6e8860f4",
+   "game_id": "7997399761c0c033bf148403c9380631",
+   "version": "1.0",
+   "book": "Player Core",
+   "page": 254,
+   "kind": "general"
+  },
+  "5142": {
+   "name": "Dubious Knowledge",
+   "entry_id": "e2e59347-fc1e-4b1e-8f08-9da170012897",
+   "game_id": "0539319f9bebe9c2e3a3ecf1e3fb9506",
+   "version": "1.0",
+   "book": "Player Core",
+   "page": 254,
+   "kind": "skill"
+  },
+  "5144": {
+   "name": "Experienced Professional",
+   "entry_id": "32339b3f-ee02-4415-ab33-cd38082751ac",
+   "game_id": "92cab1839025140fc859a53dd8261f64",
+   "version": "1.0",
+   "book": "Player Core",
+   "page": 254,
+   "kind": "skill"
+  },
+  "5147": {
+   "name": "Fascinating Performance",
+   "entry_id": "292b6256-e021-4266-9c23-ab81b029502f",
+   "game_id": "0b8e528f11600135886878fdb3c24e8b",
+   "version": "1.0",
+   "book": "Player Core",
+   "page": 255,
+   "kind": "skill"
+  },
+  "5152": {
+   "name": "Forager",
+   "entry_id": "efcb2e69-690e-49ca-b0aa-69a6894198b4",
+   "game_id": "6d087c6b09866cd7b7abfb3b8dc147d6",
+   "version": "1.0",
+   "book": "Player Core",
+   "page": 256,
+   "kind": "skill"
+  },
+  "5155": {
+   "name": "Group Impression",
+   "entry_id": "5a1fff65-063f-43f3-96ef-bbbc7ac91ceb",
+   "game_id": "d752493153a0258a48032c5844a326d9",
+   "version": "1.0",
+   "book": "Player Core",
+   "page": 256,
+   "kind": "skill"
+  },
+  "5156": {
+   "name": "Hefty Hauler",
+   "entry_id": "6d57f57a-4747-4149-ae71-234269a75aac",
+   "game_id": "c7198c402440116165dd162d9344c6d6",
+   "version": "1.0",
+   "book": "Player Core",
+   "page": 256,
+   "kind": "skill"
+  },
+  "5157": {
+   "name": "Hobnobber",
+   "entry_id": "1463f1a7-56f2-4ff0-bb67-4d16919bd477",
+   "game_id": "cf6ef4e11e7cbf966a9a73bc6654ad63",
+   "version": "1.0",
+   "book": "Player Core",
+   "page": 256,
+   "kind": "skill"
+  },
+  "5159": {
+   "name": "Impressive Performance",
+   "entry_id": "d35e8c02-93b8-4803-a3a5-b31531f16557",
+   "game_id": "9c05af03bc5749971c8b652c515e1e09",
+   "version": "1.0",
+   "book": "Player Core",
+   "page": 256,
+   "kind": "skill"
+  },
+  "5162": {
+   "name": "Intimidating Glare",
+   "entry_id": "3263e0c1-1e76-4361-8f05-b89483815eec",
+   "game_id": "ba2f7b988d36aeb75bd81756c9d66227",
+   "version": "1.0",
+   "book": "Player Core",
+   "page": 257,
+   "kind": "skill"
+  },
+  "5176": {
+   "name": "Lengthy Diversion",
+   "entry_id": "59f922a9-b870-413d-876a-0176fd03de33",
+   "game_id": "aeb950863091fe69ae8130312ea1a01a",
+   "version": "1.0",
+   "book": "Player Core",
+   "page": 258,
+   "kind": "skill"
+  },
+  "5177": {
+   "name": "Lie to Me",
+   "entry_id": "496ae2b7-edac-4ebf-bcad-521c6caee02b",
+   "game_id": "ad18639fb92f1975fc700cd9c84b8bbd",
+   "version": "1.0",
+   "book": "Player Core",
+   "page": 258,
+   "kind": "skill"
+  },
+  "5181": {
+   "name": "Multilingual",
+   "entry_id": "c31c2ef7-4ef7-40f5-8683-cf1382457bb6",
+   "game_id": "065409066e98dc60242c057bba0cb9e7",
+   "version": "1.0",
+   "book": "Player Core",
+   "page": 258,
+   "kind": "skill"
+  },
+  "5182": {
+   "name": "Natural Medicine",
+   "entry_id": "d2db1e0a-78ed-4bd7-a6fb-2437a0077c84",
+   "game_id": "96baca49b306644fb0aadf3777b5d25c",
+   "version": "1.0",
+   "book": "Player Core",
+   "page": 258,
+   "kind": "skill"
+  },
+  "5184": {
+   "name": "No Cause for Alarm",
+   "entry_id": "05ef042b-4d41-4ba4-be88-ff1c882a6eef",
+   "game_id": "f38491aa17fdf10023563a448a1eb48a",
+   "version": "1.0",
+   "book": "Player Core",
+   "page": 259,
+   "kind": "skill"
+  },
+  "5185": {
+   "name": "Oddity Identification",
+   "entry_id": "64c5a043-0839-4b53-9d32-9af5af07ccc2",
+   "game_id": "716b99aecb69307498ed085ffd195bff",
+   "version": "1.0",
+   "book": "Player Core",
+   "page": 259,
+   "kind": "skill"
+  },
+  "5186": {
+   "name": "Pet",
+   "entry_id": "8afff8a9-82f0-4379-87d7-2a23fdaf3f61",
+   "game_id": "e11ea5fee04b0feba64105296192cb21",
+   "version": "1.0",
+   "book": "Player Core",
+   "page": 259,
+   "kind": "general"
+  },
+  "5193": {
+   "name": "Quick Coercion",
+   "entry_id": "219495b3-d356-4a13-9542-9f4d315bdc0c",
+   "game_id": "f79cb490e644e82bb3cad59913a5f795",
+   "version": "1.0",
+   "book": "Player Core",
+   "page": 260,
+   "kind": "skill"
+  },
+  "5195": {
+   "name": "Quick Identification",
+   "entry_id": "52ed4ed3-41ab-46aa-bf5a-9c84e6c472fd",
+   "game_id": "b5c2bc0943527eab4efdccc5a10a4e35",
+   "version": "1.0",
+   "book": "Player Core",
+   "page": 260,
+   "kind": "skill"
+  },
+  "5198": {
+   "name": "Quick Repair",
+   "entry_id": "8a2d182a-d055-441c-aa51-a455d8309a19",
+   "game_id": "daa8eb242e5190fa90d2797f653ac0f3",
+   "version": "1.0",
+   "book": "Player Core",
+   "page": 260,
+   "kind": "skill"
+  },
+  "5204": {
+   "name": "Read Lips",
+   "entry_id": "1de6ce16-7272-4116-9759-fb7206c89736",
+   "game_id": "15872062921b1f291946e6fa0b9fe810",
+   "version": "1.0",
+   "book": "Player Core",
+   "page": 261,
+   "kind": "skill"
+  },
+  "5205": {
+   "name": "Recognize Spell",
+   "entry_id": "30fe5986-49a4-4e88-b764-5556a8449095",
+   "game_id": "adf1a3a7ed562f9b14889ee2f7c09e2f",
+   "version": "1.0",
+   "book": "Player Core",
+   "page": 261,
+   "kind": "skill"
+  },
+  "5210": {
+   "name": "Seasoned",
+   "entry_id": "b61bc4d7-07d3-46ae-be23-ff369f3c8ba9",
+   "game_id": "2280447bdf386f025ed9079d2b470e8d",
+   "version": "1.0",
+   "book": "Player Core",
+   "page": 262,
+   "kind": "skill"
+  },
+  "5213": {
+   "name": "Sign Language",
+   "entry_id": "1b9963fd-7954-4fb2-af58-7cfe217c7983",
+   "game_id": "770c0481ef89d03aa5f34df9b482df63",
+   "version": "1.0",
+   "book": "Player Core",
+   "page": 262,
+   "kind": "skill"
+  },
+  "5216": {
+   "name": "Specialty Crafting",
+   "entry_id": "2d091102-d073-4ecf-b76a-9f6ea9bb8fa7",
+   "game_id": "732dd5f8f793f4882f59f006b04673bd",
+   "version": "1.0",
+   "book": "Player Core",
+   "page": 262,
+   "kind": "skill"
+  },
+  "5218": {
+   "name": "Streetwise",
+   "entry_id": "f12b7ff0-2b9f-4a0f-af92-a7c9e7b6132c",
+   "game_id": "70a500441a5dbf8e9028dba4db17608e",
+   "version": "1.0",
+   "book": "Player Core",
+   "page": 263,
+   "kind": "skill"
+  },
+  "5220": {
+   "name": "Subtle Theft",
+   "entry_id": "ed35bee7-7b6d-497d-91fa-b2a7023d2fd7",
+   "game_id": "0f4798a09ed263645681f225c2b8a289",
+   "version": "1.0",
+   "book": "Player Core",
+   "page": 263,
+   "kind": "skill"
+  },
+  "5221": {
+   "name": "Survey Wildlife",
+   "entry_id": "9a5ed3f7-9c46-44d3-a7d3-4ccc2339a91c",
+   "game_id": "9d4aae483437e791c08f40e189a2abd3",
+   "version": "1.0",
+   "book": "Player Core",
+   "page": 263,
+   "kind": "skill"
+  },
+  "5223": {
+   "name": "Terrain Expertise",
+   "entry_id": "46960020-566e-4dab-892d-3d1d497442c2",
+   "game_id": "b42f57f9ce95d3831291936f35a4dc0e",
+   "version": "1.0",
+   "book": "Player Core",
+   "page": 263,
+   "kind": "skill"
+  },
+  "5224": {
+   "name": "Terrain Stalker",
+   "entry_id": "84c914c1-11c9-448f-b0a2-a49188e14750",
+   "game_id": "679d2596d7bd5a7351d162b7fc26a887",
+   "version": "1.0",
+   "book": "Player Core",
+   "page": 263,
+   "kind": "skill"
+  },
+  "5226": {
+   "name": "Titan Wrestler",
+   "entry_id": "98c3f7e3-51cc-4e1c-aa52-509e55a0bb19",
+   "game_id": "02921461d3ed0ba4ad7fd102d54aba4e",
+   "version": "1.0",
+   "book": "Player Core",
+   "page": 263,
+   "kind": "skill"
+  },
+  "5228": {
+   "name": "Train Animal",
+   "entry_id": "a9abf66e-c681-4744-b78d-414189e5138c",
+   "game_id": "de17d5a3cbe044da6dc1db7e9e6e0c2b",
+   "version": "1.0",
+   "book": "Player Core",
+   "page": 264,
+   "kind": "skill"
+  },
+  "5229": {
+   "name": "Trick Magic Item",
+   "entry_id": "97308bc4-50c4-4066-b524-d2efcdeeffd4",
+   "game_id": "7f30e4230f51f1e19729e6da2c6db320",
+   "version": "1.0",
+   "book": "Player Core",
+   "page": 264,
+   "kind": "skill"
+  },
+  "5230": {
+   "name": "Underwater Marauder",
+   "entry_id": "3745b4ca-439d-4c2a-93e8-7f42a0e9e365",
+   "game_id": "983e83e0d01377ef68fc53fa8e8307fb",
+   "version": "1.0",
+   "book": "Player Core",
+   "page": 264,
+   "kind": "skill"
+  },
+  "6458": {
+   "name": "Acrobatic Performer",
+   "entry_id": "7fc4ddad-6c71-4bcc-9455-3998ae9d6aa0",
+   "game_id": "92b642da9ebfd395547e5cb16a71e5a5",
+   "version": "1.0",
+   "book": "Player Core 2",
+   "page": 226,
+   "kind": "skill"
+  },
+  "6460": {
+   "name": "Armor Assist",
+   "entry_id": "0acd4c2e-6a3d-411d-9f59-fa6ecdbe74fb",
+   "game_id": "ea4304c514f8b07b923f658daf4030f1",
+   "version": "1.0",
+   "book": "Player Core 2",
+   "page": 227,
+   "kind": "skill"
+  },
+  "6466": {
+   "name": "Bon Mot",
+   "entry_id": "aff6c800-05c8-422d-b651-8c6d5ef75bdb",
+   "game_id": "5a6cffb8d8190a85c620e3858d28a4cf",
+   "version": "1.0",
+   "book": "Player Core 2",
+   "page": 228,
+   "kind": "skill"
+  },
+  "6470": {
+   "name": "Crafter's Appraisal",
+   "entry_id": "1058e179-725f-4edb-846b-ffb8104b4699",
+   "game_id": "c077e7fbb85ad8e0e7cccb3a6c03fd9c",
+   "version": "1.0",
+   "book": "Player Core 2",
+   "page": 229,
+   "kind": "skill"
+  },
+  "6472": {
+   "name": "Dirty Trick",
+   "entry_id": "7adccf50-0ecb-4d4e-9d8a-cbd549094bf3",
+   "game_id": "77a90f8ec25323034bcaf7b7440ac3db",
+   "version": "1.0",
+   "book": "Player Core 2",
+   "page": 229,
+   "kind": "skill"
+  },
+  "6480": {
+   "name": "Express Rider",
+   "entry_id": "5a360c6f-0d40-4fde-8d36-6babb2a59a31",
+   "game_id": "e4c6a0dc40cf975dc65bf245836bf065",
+   "version": "1.0",
+   "book": "Player Core 2",
+   "page": 230,
+   "kind": "skill"
+  },
+  "6485": {
+   "name": "Improvise Tool",
+   "entry_id": "9ad01f47-0134-4c2d-b5d4-9dc14021806c",
+   "game_id": "daa44b4515bd62e4900ecfeea52d24d4",
+   "version": "1.0",
+   "book": "Player Core 2",
+   "page": 231,
+   "kind": "skill"
+  },
+  "6489": {
+   "name": "Inoculation",
+   "entry_id": "7b3accce-2bf1-4500-8f6a-5785f0a5f8a8",
+   "game_id": "9ad0255b16fe4b3d8c8ba0345f1d7adf",
+   "version": "1.0",
+   "book": "Player Core 2",
+   "page": 232,
+   "kind": "skill"
+  },
+  "8026": {
+   "name": "Blasting Beams",
+   "entry_id": "6805d850-7c35-4ab7-8bf7-afd0223ce64b",
+   "game_id": "a33e3f11af034bdbe2456bfd8b9924c9",
+   "version": "1.0",
+   "book": "Gatewalkers Player's Guide (Remastered)",
+   "page": 9,
+   "kind": "bonus"
+  },
+  "8027": {
+   "name": "Consume Energy",
+   "entry_id": "1bdc82bd-7725-48d4-88d7-e25af462d377",
+   "game_id": "73c95372248301328c811164397a4a4a",
+   "version": "1.0",
+   "book": "Gatewalkers Player's Guide (Remastered)",
+   "page": 9,
+   "kind": "bonus"
+  },
+  "8030": {
+   "name": "Sonic Dash",
+   "entry_id": "8cf5ab29-7f51-45e3-9cae-364d0772028b",
+   "game_id": "87382c03f6421f2f1eb02eb6a90fd1de",
+   "version": "1.0",
+   "book": "Gatewalkers Player's Guide (Remastered)",
+   "page": 10,
+   "kind": "bonus"
+  },
+  "8031": {
+   "name": "Overclock Senses",
+   "entry_id": "12972ada-abad-4cfd-acba-137c8c2a2f0f",
+   "game_id": "e9450d9ca12d519b04a2788594e7de5f",
+   "version": "1.0",
+   "book": "Gatewalkers Player's Guide (Remastered)",
+   "page": 10,
+   "kind": "bonus"
+  },
+  "8034": {
+   "name": "Draining Touch",
+   "entry_id": "10cc946a-05f0-4219-a11f-488c8da83e53",
+   "game_id": "105e2f341910c765a153752c899487ae",
+   "version": "1.0",
+   "book": "Gatewalkers Player's Guide (Remastered)",
+   "page": 11,
+   "kind": "bonus"
+  },
+  "8035": {
+   "name": "Borrowed Ability",
+   "entry_id": "5c249fe2-2460-4733-bd37-b20329c288fb",
+   "game_id": "10532aad41545ee90206f78af8cf6d00",
+   "version": "1.0",
+   "book": "Gatewalkers Player's Guide (Remastered)",
+   "page": 11,
+   "kind": "bonus"
+  },
+  "8038": {
+   "name": "Bone Spikes",
+   "entry_id": "7b4f35f0-0bad-4b7e-8280-e4cda4f52d30",
+   "game_id": "3d1022bcdfee5a8141976363547003e6",
+   "version": "1.0",
+   "book": "Gatewalkers Player's Guide (Remastered)",
+   "page": 12,
+   "kind": "bonus"
+  },
+  "8039": {
+   "name": "Titan Swing",
+   "entry_id": "302df87c-5926-4ff9-a6ab-dd29f0950da4",
+   "game_id": "5a6c6df1cbf28e764753c73dea17040d",
+   "version": "1.0",
+   "book": "Gatewalkers Player's Guide (Remastered)",
+   "page": 13,
+   "kind": "bonus"
+  },
+  "8042": {
+   "name": "Eerie Flicker",
+   "entry_id": "416b6ebd-2667-4c17-b7a9-527d92c7c62c",
+   "game_id": "52a2474bf2821662e2965891b6803372",
+   "version": "1.0",
+   "book": "Gatewalkers Player's Guide (Remastered)",
+   "page": 13,
+   "kind": "bonus"
+  },
+  "8043": {
+   "name": "Ghostly Grasp (Deviant)",
+   "entry_id": "eb8f2fdb-46ad-48b4-9887-0984315bc8fa",
+   "game_id": "c143d7a48d6e1aa50606cdeaeae0fadc",
+   "version": "1.0",
+   "book": "Gatewalkers Player's Guide (Remastered)",
+   "page": 13,
+   "kind": "bonus"
+  }
+ }
+};
+
+return { FEAT_REFS };
+})();
 const { averageDamage, impliedLevel, rate, levelInputs, calculatedLevel, defaultRank, proficiency, moveKnowledgeDcs } = (() => {
 // calculated_level: the level a stat block plays at, read off the GM Core tables.
 // Run it on a published creature or on dag.applyTo() output. Nothing in the DAG reads it.
@@ -3079,7 +6307,7 @@ function moveKnowledgeDcs(statBlock, from, to) {
 
 return { averageDamage, impliedLevel, rate, levelInputs, calculatedLevel, defaultRank, proficiency, moveKnowledgeDcs };
 })();
-const { MODULES, HP_CON_SHARE, DRAINED_HP } = (() => {
+const { MODULES, HP_CON_SHARE, DRAINED_HP, PROFICIENCY, BOOSTED, HALF_LEVEL_MIN_1, STRIKE_PROFICIENCY, FINESSE, CLASS_HP, WHILE_UNARMORED, WEAPON_SPECIALIZATION, DEX_CAP, ARMOR_SPEED, WHEN_NODE, CRITICAL_SPECIALIZATION, ARMOR_CHECK, FINESSE_CLUMSY, FINESSE_ENFEEBLED, DRAINED_HP_CHARACTER, PROPULSIVE, FROM_LEVEL, SKILL_SLOTS } = (() => {
 // Vetted compute modules, keyed by cmp:<first 12 hex of the sha256 of the function's source>
 // (test/pf2e-modules.test.js checks the ids).
 
@@ -3089,16 +6317,141 @@ const conTimesLevel = ({ graph }) => graph.resolve('attributes.con') * graph.res
 // Drained (Player Core p. 443): max HP down by level (minimum 1) times the drained value.
 const drainedHp = ({ graph }) => -Math.max(1, graph.resolve('rules_level')) * graph.resolve('conditions.drained');
 
-const MODULES = { 'cmp:082031233884': conTimesLevel, 'cmp:fa8096a61188': drainedHp };
+// A character's proficiency bonus (Player Core p. 13): 2 per rank plus level when trained, else 0. One module serves
+// every ranked number: the effect names its rank node in args (doc 14 §2).
+const proficiency = ({ graph, args }) => {
+  const r = graph.resolve(args.rank);
+  return r > 0 ? 2 * r + graph.resolve('level') : 0;
+};
+
+// An attribute modifier from its boosts less its flaws (Player Core p. 19): a boost to a modifier already +4 or higher
+// is a partial boost, and two of them raise it by 1. Flaws come at 1st level, before any boost can pass +4.
+const boosted = ({ graph, args }) => {
+  const r = graph.resolve(args.raw);
+  return r > 4 ? 4 + Math.floor((r - 4) / 2) : r;
+};
+
+// Arctic Elf (Player Core p. 47): cold resistance equal to half your level (minimum 1).
+const halfLevelMin1 = ({ graph }) => Math.max(1, Math.floor(graph.resolve('level') / 2));
+
+// A Strike's proficiency (Player Core p. 13): the better of its weapon category's and its group's ranks.
+const strikeProficiency = ({ graph, args }) => {
+  const r = Math.max(...args.ranks.map((n) => graph.resolve(n)));
+  return r > 0 ? 2 * r + graph.resolve('level') : 0;
+};
+
+// Finesse (Player Core p. 282): the attack uses Strength or Dexterity, whichever is better. Damage stays Strength.
+const finesse = ({ graph }) => Math.max(graph.resolve('attributes.str'), graph.resolve('attributes.dex'));
+
+// A class's Hit Points: its printed number plus Con, "at 1st level and every level thereafter" (the Fighter, Player Core p. 137).
+const classHp = ({ graph, args }) => (args.hp + graph.resolve('attributes.con')) * graph.resolve('level');
+
+// Unarmored (Armor Class, Player Core p. 271): Dex and unarmored proficiency count only while no armor is worn; armor gives its own.
+const whileUnarmored = ({ graph, args }) => (graph.resolve('armor.worn') > 0 ? 0 : graph.resolve(args.node));
+
+// Weapon specialization (the Fighter, Player Core p. 139; 20 classes print it): extra damage by the Strike's rank,
+// 2/3/4 at expert/master/legendary, and 4/6/8 with greater weapon specialization; nothing below expert.
+const weaponSpecialization = ({ graph, args }) => [[0, 0, 0, 0, 0], [0, 0, 2, 3, 4], [0, 0, 4, 6, 8]][graph.resolve('weapon_specialization')]?.[Math.max(...args.ranks.map((n) => graph.resolve(n)))] ?? 0;
+
+// Armor's Dex cap (Armor Class, Player Core p. 271): Dex counts up to the cap.
+const dexCap = ({ graph, args }) => Math.min(graph.resolve('attributes.dex'), args.cap);
+
+// Armor's Speed penalty (Player Core p. 271): meeting its Strength value takes 5 feet off it, so -5 becomes 0 and -10
+// becomes -5; with no printed Strength value it is never met. Each Speed node's data.min keeps it from going below 5 feet, and a Speed of 0 stays 0.
+const armorSpeed = ({ graph, args }) => (args.strength !== undefined && graph.resolve('attributes.str') >= args.strength ? Math.min(0, args.penalty + 5) : args.penalty);
+
+// A value that counts only while a node is above 0 (fc82.9: armor specialization, by its category's node).
+const whenNode = ({ graph, args }) => (graph.resolve(args.node) > 0 ? args.value : 0);
+
+// Armor's check penalty (Player Core p. 274): gone when you meet its Strength value, unless always is set (noisy, on
+// Stealth). With no printed Strength value it is never met.
+const armorCheck = ({ graph, args }) => (!args.always && args.strength !== undefined && graph.resolve('attributes.str') >= args.strength ? 0 : args.penalty);
+
+// Critical specialization (fc82.17): 1 while a grant's node is set and the Strike's best rank (its category or its
+// group, as STRIKE_PROFICIENCY) is at least min. The Fighter's Weapon Mastery is critical_specialization.master, min 3.
+const criticalSpecialization = ({ graph, args }) => (graph.resolve(args.node) > 0 && Math.max(...args.ranks.map((n) => graph.resolve(n))) >= args.min ? 1 : 0);
+
+// A finesse Strike under conditions (fc82.29 part 2, 521-Architect): the attack uses Strength or Dexterity, whichever is
+// better after every penalty, and status penalties don't stack, so which is better depends on frightened and sickened too.
+// With S the higher of those two, f(c, e) = max(str - max(S, e), dex - max(S, c)) is the book's attack attribute less its
+// penalties. Clumsy's line is f(c, 0) - f(0, 0), enfeebled's f(c, e) - f(c, 0) (c from condition_value.clumsy); with
+// FINESSE and frightened's own -S they add up to f(c, e), and each names its condition.
+// ponytail: a status penalty a person adds to the attack by hand isn't in S, so the total can be off by it; read the
+// node's other status lines if that matters.
+const finesseClumsy = ({ graph, args }) => {
+  const [str, dex, s] = [graph.resolve('attributes.str'), graph.resolve('attributes.dex'), Math.max(graph.resolve('condition_value.frightened'), graph.resolve('condition_value.sickened'))];
+  const f = (c) => Math.max(str - s, dex - Math.max(s, c));
+  return f(args.value) - f(0);
+};
+const finesseEnfeebled = ({ graph, args }) => {
+  const [str, dex, s, c] = [graph.resolve('attributes.str'), graph.resolve('attributes.dex'), Math.max(graph.resolve('condition_value.frightened'), graph.resolve('condition_value.sickened')), graph.resolve('condition_value.clumsy')];
+  const f = (e) => Math.max(str - Math.max(s, e), dex - Math.max(s, c));
+  return f(args.value) - f(0);
+};
+
+// Drained on a character (fc82.29): max HP down by its level (minimum 1) times the value. Creatures keep drainedHp.
+const drainedHpCharacter = ({ graph, args }) => -Math.max(1, graph.resolve('level')) * args.value;
+// Propulsive (Player Core p. 283): half your Strength modifier to damage if it's positive, all of it if it's negative.
+const propulsive = ({ graph }) => { const s = graph.resolve('attributes.str'); return s > 0 ? Math.floor(s / 2) : s; };
+// A value from a level on (fc82.32: innate spell proficiency is expert from 12th, Player Core p. 298).
+const fromLevel = ({ graph, args }) => (graph.resolve('level') >= args.level ? args.value : 0);
+// A class's skill picks (fc82.38, 521-Architect): Intelligence plus its number, at least its floor, plus one for each
+// skill the class trains that was trained before it ("you can select another skill", Player Core p. 92).
+const skillSlots = ({ graph, args }) => Math.max(args.min, graph.resolve('attributes.int') + args.plus)
+  + args.skills.filter((s) => graph.resolve(`skills.before_class.${s}`) > 0 && graph.resolve(`${args.trains}.${s}`) > 0).length;
+
+const MODULES = { 'cmp:082031233884': conTimesLevel, 'cmp:fa8096a61188': drainedHp, 'cmp:19c6dca4defd': proficiency, 'cmp:ace8ac63bcab': boosted,
+  'cmp:524521368d66': halfLevelMin1, 'cmp:dc73adc787cb': strikeProficiency, 'cmp:1f4dc005fb0e': finesse,
+  'cmp:63eecabb9533': classHp, 'cmp:71c41d23f5fe': whileUnarmored,
+  'cmp:1082ca427a81': weaponSpecialization,
+  'cmp:74d8361084bb': dexCap, 'cmp:171ff5eba391': armorSpeed,
+  'cmp:447aa816e94c': whenNode, 'cmp:0e2e86c1d44b': criticalSpecialization, 'cmp:98740d49e2f6': armorCheck,
+  'cmp:d52e2cb5e2b4': finesseClumsy, 'cmp:2cc420320f42': finesseEnfeebled, 'cmp:4f4994b40d66': drainedHpCharacter, 'cmp:9b916efabf3c': propulsive,
+  'cmp:9a9f6d7a2dbd': fromLevel, 'cmp:f890761a6062': skillSlots };
 const HP_CON_SHARE = 'cmp:082031233884';
 const DRAINED_HP = 'cmp:fa8096a61188';
+const PROFICIENCY = 'cmp:19c6dca4defd';
+const BOOSTED = 'cmp:ace8ac63bcab';
+const HALF_LEVEL_MIN_1 = 'cmp:524521368d66';
+const STRIKE_PROFICIENCY = 'cmp:dc73adc787cb';
+const FINESSE = 'cmp:1f4dc005fb0e';
+const CLASS_HP = 'cmp:63eecabb9533';
+const WHILE_UNARMORED = 'cmp:71c41d23f5fe';
+const WEAPON_SPECIALIZATION = 'cmp:1082ca427a81';
+const DEX_CAP = 'cmp:74d8361084bb';
+const ARMOR_SPEED = 'cmp:171ff5eba391';
+const WHEN_NODE = 'cmp:447aa816e94c';
+const CRITICAL_SPECIALIZATION = 'cmp:0e2e86c1d44b';
+const ARMOR_CHECK = 'cmp:98740d49e2f6';
+const FINESSE_CLUMSY = 'cmp:d52e2cb5e2b4';
+const FINESSE_ENFEEBLED = 'cmp:2cc420320f42';
+const DRAINED_HP_CHARACTER = 'cmp:4f4994b40d66';
+const PROPULSIVE = 'cmp:9b916efabf3c';
+const FROM_LEVEL = 'cmp:9a9f6d7a2dbd';
+const SKILL_SLOTS = 'cmp:f890761a6062';
 
-return { MODULES, HP_CON_SHARE, DRAINED_HP };
+return { MODULES, HP_CON_SHARE, DRAINED_HP, PROFICIENCY, BOOSTED, HALF_LEVEL_MIN_1, STRIKE_PROFICIENCY, FINESSE, CLASS_HP, WHILE_UNARMORED, WEAPON_SPECIALIZATION, DEX_CAP, ARMOR_SPEED, WHEN_NODE, CRITICAL_SPECIALIZATION, ARMOR_CHECK, FINESSE_CLUMSY, FINESSE_ENFEEBLED, DRAINED_HP_CHARACTER, PROPULSIVE, FROM_LEVEL, SKILL_SLOTS };
 })();
-const { entryId, RARITY, publishedEffects, mergeOverlay } = (() => {
+const { overlayFor, entryId, RARITY, publishedEffects, LAUNCHED, printedRules, mergeOverlay, shippedRecords, ownRecord } = (() => {
 // Published records and their overlays (doc 14 §6). A host's loadRecord returns mergeOverlay(published, overlay):
 // the overlay's rules, the published record as json, and the effects the published record's structured fields give
 // (fc82.2), so an overlay never repeats a printed field.
+
+
+
+
+
+
+
+
+// The overlay for a ref: by its entry_id (a published record's), else its id (a rule's, such as pf2e:rules:character).
+// null if there is none: such a record loads with no rules (§6). Indexed on first use, since goja's bundle defines
+// OVERLAYS after this file.
+let byKey;
+function overlayFor(ref) {
+  byKey ??= new Map(OVERLAYS.flatMap((o) => [o.entry_id, o.id].filter((k) => typeof k === 'string').map((k) => [k, o])));
+  return byKey.get(ref?.entry_id) ?? byKey.get(ref?.id) ?? null;
+}
 
 // An entry's id from its printed name: lower case, apostrophes dropped, any other run of punctuation or spaces one
 // '_' ("D'ziriak" is dziriak, Mi-Go is mi_go). Saved picks hold these ids, so the rule is fixed: no two of the 132
@@ -3124,13 +6477,376 @@ function publishedEffects(published) {
   ];
 }
 
+const ATTRIBUTES = ['str', 'dex', 'con', 'int', 'wis', 'cha'];
+const SIZE_AT = '/stat_block/creature_type/size'; // pf2e/character.js's
+// "Dexterity" is dex: the first three letters.
+const attribute = (name) => (typeof name === 'string' && ATTRIBUTES.includes(name.slice(0, 3).toLowerCase()) ? name.slice(0, 3).toLowerCase() : null);
+const list = (x) => (Array.isArray(x) ? x : []);
+const boost = (target, n) => ({ target: `boosts.${target}`, value: n });
+
+// A shield's Shield Bash (fc82.35, 521-Architect): "a maneuver in which you thrust or swing your shield to hit your foe"
+// (Player Core p. 278), its own weapon entry, granted from print by edition, so its Strike comes from print as any weapon's.
+// An attached boss or spikes is its own weapon and Strike, the player's choice ("attack with the spikes instead of a
+// shield bash"). The grant exists only once the shield is loaded, so a host calls refsOf again after loading (doc 14 §5).
+const bashRef = (entry_id, game_id, book, page) => ({ name: 'Shield Bash', entry_id, game_id, version: '1.0', book, page });
+const SHIELD_BASH = {
+  remastered: bashRef('f3a4b34e-a8ff-4746-8a9d-f3fce388a8ec', '27cd5985211568731adc65e29c49bca2', 'Player Core', 278),
+  legacy: bashRef('17dffdd8-c58c-407d-a12b-805675004697', '8ed2be82136bf57d6ebdd4ead97bbbf2', 'Core Rulebook', 281),
+};
+// A background's rules from print (fc82.38, 521-Architect): its boosts, skills, Lores and feats, read from the fields;
+// anything else it prints is not_encoded, quoted. Boosts: the count is the text's ("Choose two", "gain one"): one
+// restricted pick if attributes lists any (fixed if one), or, with none and one more than the free count, open to all six
+// with the printed text (a deity's attribute); then the free ones, each "to a different attribute" than the restricted
+// one (Player Core p. 26). Skills: a skill or Lore is trained, a list a choice, a note alone ("any one skill of your
+// choice") a choice from the skills with the note, "Lore" a Lore the player names. Feats: by the generated table
+// (pf2e/feat-refs.js), since print links only an aonid, sometimes the other edition's; a choice among them by name.
+const COUNT = { one: 1, two: 2, three: 3, four: 4 };
+const sentences = (t) => String(t ?? '').split(/(?<=[.!?])\s+/).map((x) => x.trim()).filter(Boolean);
+function backgroundRules(published) {
+  const b = published.background;
+  const edition = published.edition === 'legacy' ? 'legacy' : 'remastered';
+  const nodes = {};
+  const effects = [];
+  const choices = [];
+  const grants = [];
+  const not_encoded = [];
+  const ab = b.attribute_boosts;
+  if (ab && typeof ab === 'object') {
+    const A = list(ab.attributes).map(attribute).filter(Boolean);
+    const F = Number.isInteger(ab.free) ? ab.free : 0;
+    const n = COUNT[/\b(?:choose|gain)\s+(one|two|three|four)\b/i.exec(ab.text ?? '')?.[1]?.toLowerCase()];
+    const open = !A.length && n === F + 1;
+    const restricted = A.length || open ? 1 : 0;
+    if (n !== restricted + F) not_encoded.push(`Attribute boosts: "${ab.text ?? ''}"`);
+    else {
+      // A free boost goes to a different attribute than the restricted one: it sets background.{app}.boost.<attr>.
+      for (const t of ATTRIBUTES) nodes[`background.{app}.boost.${t}`] = { base: 0 };
+      const mark = (t) => [boost(t, 1), { target: `background.{app}.boost.${t}`, value: 1 }];
+      if (A.length === 1) effects.push(...mark(A[0]));
+      else if (restricted) choices.push({ id: 'boost', level: 1, options: open ? ATTRIBUTES : A, ...(open ? { text: ab.text } : {}), effects: mark('{pick}') });
+      if (F) {
+        choices.push({ id: 'boost-free', level: 1, count: F, distinct: true, ...(F > 1 && !restricted ? { text: ab.text } : {}),
+          options: ATTRIBUTES.map((t) => (restricted ? { id: t, when: { node: `background.{app}.boost.${t}`, max: 0 } } : t)), effects: [boost('{pick}', 1)] });
+      }
+    }
+  }
+  const benefits = b.benefits;
+  if (!benefits || typeof benefits !== 'object') not_encoded.push(`${published.name} prints no skill or feat benefits`);
+  else {
+    const training = benefits.training ?? {};
+    let skill = 0;
+    // An entry print gives only on a condition ("If you have the Underdog persona trait") isn't given; it's quoted (review of #162).
+    const conditional = (e, what) => (typeof e?.condition === 'string' ? (not_encoded.push(`${published.name}: ${what} "${e.condition}": not on the sheet`), true) : false);
+    const before = (s) => ({ target: `skills.before_class.${s}`, value: 1 });
+    const names_ = (e) => list(e?.choices).map((c) => c?.name).filter((x) => typeof x === 'string');
+    for (const e of list(training.skills)) {
+      const names = names_(e);
+      if (conditional(e, names.join(' or ') || 'a skill')) continue;
+      // Several of one entry (Concordance Researcher: 4 of 6 Lores) are one choice with its count.
+      const many = Number.isInteger(e?.count) && e.count > 1 ? { count: e.count, distinct: true } : {};
+      const text = typeof e?.note === 'string' ? e.note : benefits.text;
+      // Only choices take an id, so a fixed skill doesn't move them: 'skill', 'skill-2'.
+      const next = () => `skill${skill++ ? `-${skill}` : ''}`;
+      const lore = (x) => /\blore$/i.test(x);
+      if (!names.length) { choices.push({ id: next(), level: 1, ...many, from: { list: 'skills' }, text, effects: [rankUp('skills.{pick}', 1), before('{pick}')] }); continue; }
+      // "Lore" alone is a Lore the player names.
+      if (names.some((x) => x.toLowerCase() === 'lore')) { choices.push({ id: next(), level: 1, ...many, new: 'skill', text, effects: [rankUp('skills.{pick}', 1)] }); continue; }
+      const ids = names.map(entryId);
+      // A core skill trained here is trained before the class (fc82.38); a Lore never is a class's.
+      const core = ids.every((s) => s in SKILL_ATTRIBUTES);
+      if (ids.length === 1 && !many.count) effects.push({ ...rankUp(`skills.${ids[0]}`, 1), ...(lore(names[0]) ? { new: 'skill' } : {}) }, ...(core ? [before(ids[0])] : []));
+      else choices.push({ id: next(), level: 1, ...many, options: ids, ...(names.some(lore) ? { new: 'skill' } : {}), effects: [rankUp('skills.{pick}', 1), ...(core ? [before('{pick}')] : [])] });
+    }
+    let feat = 0;
+    for (const e of list(training.feats)) {
+      const cs = list(e?.choices);
+      if (conditional(e, names_(e).join(' or ') || 'a feat')) continue;
+      // "with Athletics", "for Boneyard Lore": the feat is given, what it's for isn't yet (fc82.39).
+      for (const n of [e?.note, ...cs.map((c) => c?.note)].filter((x) => typeof x === 'string')) not_encoded.push(`${published.name}: ${names_(e).join(' or ')} "${n}": not on the sheet`);
+      const id = `feat${cs.length === 1 ? '' : feat++ ? `-${feat}` : ''}`;
+      if (!cs.length) { choices.push({ id, level: 1, feat_kind: 'skill', text: typeof e?.note === 'string' ? e.note : benefits.text, from: { type: 'feat', traits: ['skill'], level: { max: 1 } } }); continue; }
+      const refs = cs.map((c) => [c, c?.link?.aonid !== undefined ? FEAT_REFS[edition][c.link.aonid] : undefined]);
+      const lost = refs.filter(([, r]) => !r).map(([c]) => c?.name ?? 'a feat');
+      if (lost.length) { not_encoded.push(...lost.map((x) => `${x}: not in the feat table (pf2e/feat-refs.js), so not granted`)); continue; }
+      const kind = refs[0][1].kind;
+      if (refs.length === 1) {
+        const { kind: _k, ...ref } = refs[0][1];
+        grants.push({ id: entryId(ref.name), level: 1, ref, feat_kind: kind });
+      } else choices.push({ id, level: 1, feat_kind: kind, from: { type: 'feat', names: refs.map(([, r]) => r.name), level: { max: 1 } } });
+    }
+    // Every other sentence is a rule not on the sheet, quoted ("You gain the Assurance skill feat with Athletics" too, until fc82.39).
+    for (const t of sentences(benefits.text)) {
+      // Only a sentence that is training and nothing more: one that also gains something ("and you gain resistance…",
+      // "…Assurance with that skill") is quoted (review of #162).
+      const training = /^you(?:['’]re| are) trained in\b/i.test(t) && !/\b(?:gain|resistance|language)\b/i.test(t);
+      if (training || /^you gain the [^.]+? (?:skill |general )?feats?\.$/i.test(t)) continue;
+      not_encoded.push(`${published.name}: "${t}"`);
+    }
+  }
+  return { nodes, effects, choices, grants, not_encoded };
+}
+
+function shieldRules(published) {
+  return { nodes: {}, effects: [], choices: [], not_encoded: [], grants: [{ id: 'bash', ref: { ...SHIELD_BASH[published.edition === 'legacy' ? 'legacy' : 'remastered'] } }] };
+}
+
+// Treasure Vault's shield traits that attack (fc82.36, 521-Architect): weapon modes on the shield's own record, each with
+// an id its Strike names, only its own traits (never "Integrated 1d6 S" on the Strike), its own category and its name.
+// Shown beside the Shield Bash. Integrated: "a martial weapon in the shield weapon group", its damage and traits in the
+// value ("1d6 S (Versatile P)"). Shield Throw: "a martial thrown ranged weapon. Its damage dice and type are the same as
+// its shield bash attack… you can choose to attack with [an integrated weapon] instead", Str to damage, a bare Thrown
+// and the value's range increment. Launching: the named weapon fired from the shield, no Str and not Thrown (a Wrist
+// Launcher's dart isn't either), Reload 1 ("the normal number of Interact actions, to a minimum of 1 action").
+const DAMAGE_TYPE = { b: 'bludgeoning', p: 'piercing', s: 'slashing' };
+const shieldGroup = () => ({ name: 'Shield', text: 'You knock the target back from you 5 feet. This is forced movement.' });
+// Shield Bash's 1d4 B (Player Core p. 278; Core Rulebook p. 281 prints the same).
+const bashDamage = () => [{ formula: '1d4', damage_type: 'bludgeoning', dice_count: 1, die_size: 4 }];
+// A launched weapon, as its entry prints it.
+const LAUNCHED = {
+  // Dart, Player Core p. 280.
+  dart: () => ({ category: 'simple', traits: [{ name: 'Agile' }], damage: [{ formula: '1d4', damage_type: 'piercing', dice_count: 1, die_size: 4 }], range: { range: 20, unit: 'feet' },
+    weapon_group: { name: 'Dart', text: "The target takes 1d6 persistent bleed damage. You gain an item bonus to this bleed damage equal to the weapon's item bonus to attack rolls." } }),
+};
+function shieldAttacks(published) {
+  const sb = published?.stat_block;
+  if (sb?.subtype !== 'shield') return undefined;
+  const trait = (n) => (sb.traits ?? []).find((t) => typeof t?.name === 'string' && t.name.toLowerCase() === n);
+  const [integrated, thrown, launching] = ['integrated', 'shield throw', 'launching'].map(trait);
+  if (!integrated && !thrown && !launching) return undefined;
+  const modes = [];
+  const strikes = {};
+  const not_encoded = [];
+  const mode = (id, subtype, rest) => { modes.push({ id, subtype, own_traits: true, ...rest }); strikes[id] = { mode: id }; };
+  let blade;
+  if (integrated) {
+    const m = /^(\d+)d(\d+)\s+([bps])\s*(?:\(([^)]*)\))?$/i.exec(String(integrated.value ?? '').trim());
+    if (!m) not_encoded.push(`Integrated ${integrated.value ?? ''}: its damage isn't read, so it has no Strike`);
+    else {
+      blade = () => ({ damage: [{ formula: `${m[1]}d${m[2]}`, damage_type: DAMAGE_TYPE[m[3].toLowerCase()], dice_count: Number(m[1]), die_size: Number(m[2]) }],
+        traits: (m[4] ?? '').split(',').map((t) => t.trim()).filter(Boolean).map((t) => { const [name, ...v] = t.split(/\s+/); return { name, ...(v.length ? { value: v.join(' ') } : {}) }; }) });
+      mode('integrated', 'melee', { category: 'martial', weapon_group: shieldGroup(), ...blade() });
+      // The book lets runes go on it (bd fc82.37); a composed shield with any but its own reinforcing rune says so.
+      if (Array.isArray(sb.runes) && sb.runes.some((r) => r?.slot !== 'reinforcing')) not_encoded.push(`Integrated: runes on ${published.name}'s integrated weapon aren't read`);
+    }
+  }
+  if (thrown) {
+    const feet = /\d+/.exec(String(thrown.value ?? ''))?.[0];
+    if (!feet) not_encoded.push(`Shield Throw ${thrown.value ?? ''}: its range isn't read, so it has no Strike`);
+    else {
+      const ranged = () => ({ category: 'martial', weapon_group: shieldGroup(), range: { range: Number(feet), unit: 'feet' } });
+      // Two thrown Strikes are told apart by name: the bash one is "razor disc (shield bash)".
+      mode('thrown', 'ranged', { ...ranged(), ...(blade ? { name: `${published.name} (shield bash)` } : {}), traits: [{ name: 'Thrown' }], damage: bashDamage() });
+      if (blade) { const b = blade(); mode('integrated_thrown', 'ranged', { ...ranged(), damage: b.damage, traits: [{ name: 'Thrown' }, ...b.traits] }); }
+      // An integrated shield can't take an attachment; any other can, which the build doesn't track.
+      else not_encoded.push(`Shield Throw: throwing ${published.name} to attack with an attached weapon instead isn't on the sheet`);
+    }
+  }
+  if (launching) {
+    const w = LAUNCHED[String(launching.value ?? '').toLowerCase()];
+    if (!w) not_encoded.push(`Launching ${launching.value ?? ''}: that weapon isn't read, so it has no Strike`);
+    else mode('launching', 'ranged', { ...w(), name: `launching ${String(launching.value).toLowerCase()}`, reload: { unit: 'action', value: 1 } });
+  }
+  return { json: { ...published, stat_block: { ...sb, offense: { ...sb.offense, weapon_modes: [...(sb.offense?.weapon_modes ?? []), ...modes] } } }, strikes, not_encoded };
+}
+
+// The rules an ancestry's printed fields give (doc 14 §6, fc82.6), so its overlay never repeats a number: Hit Points
+// (or Hit Points by size, through the size choice), Speeds, its boosts and flaws with Player Core's alternate boosts
+// and voluntary flaws (p. 24), its additional languages, its size choice, and its name as ancestry.trait.
+function printedRules(published) {
+  if (published?.stat_block?.subtype === 'armor') return armorRules(published);
+  if (published?.stat_block?.subtype === 'shield') return shieldRules(published);
+  if (published?.background !== null && typeof published?.background === 'object' && !Array.isArray(published.background)) return backgroundRules(published);
+  if (published?.class !== null && typeof published?.class === 'object' && !Array.isArray(published.class)) return classRules(published);
+  const a = published?.ancestry;
+  if (a === null || typeof a !== 'object') return { nodes: {}, effects: [], choices: [], not_encoded: [] };
+  const nodes = {};
+  const effects = [];
+  const choices = [];
+  if (typeof published.name === 'string') {
+    nodes['ancestry.trait'] = { base: 0, data: { value: entryId(published.name) } };
+    effects.push(add('ancestry.feat_traits', published.name));
+  }
+  if (Number.isFinite(a.hit_points)) effects.push({ target: 'hp_max', value: a.hit_points });
+  for (const m of list(a.speed?.movement)) {
+    if (Number.isFinite(m?.value) && typeof m.movement_type === 'string') effects.push({ target: m.movement_type === 'walk' ? 'speed' : `speed.${m.movement_type}`, value: m.value, bonus_type: 'speed' });
+  }
+
+  // Boosts (Player Core p. 19, 24): the printed boosts and flaws read nodes that the alternate pick moves, so its two
+  // free boosts replace them with no record of their own.
+  const fixed = list(a.attribute_boosts?.attributes).map(attribute).filter(Boolean);
+  const flaws = list(a.attribute_flaws).map(attribute).filter(Boolean);
+  const free = Number.isInteger(a.attribute_boosts?.free) ? a.attribute_boosts.free : 0;
+  Object.assign(nodes, { 'ancestry.boosts.fixed': { base: 1 }, 'ancestry.boosts.flaw': { base: -1 }, 'ancestry.boosts.free': { base: free }, 'ancestry.boosts.alternate': { base: 0 } });
+  effects.push(...fixed.map((t) => ({ target: `boosts.${t}`, from: 'ancestry.boosts.fixed' })), ...flaws.map((t) => ({ target: `boosts.${t}`, from: 'ancestry.boosts.flaw' })));
+  choices.push(
+    // A free boost goes to an attribute the ancestry doesn't already boost (one source's boosts differ, p. 19).
+    { id: 'boosts', level: 1, count: { node: 'ancestry.boosts.free' }, distinct: true, options: ATTRIBUTES.filter((t) => !fixed.includes(t)), effects: [boost('{pick}', 1)] },
+    { id: 'alternate', level: 1, optional: true, options: ['alternate'], effects: [
+      { target: 'ancestry.boosts.fixed', value: -1 }, { target: 'ancestry.boosts.flaw', value: 1 },
+      { target: 'ancestry.boosts.free', value: -free }, { target: 'ancestry.boosts.alternate', value: 2 }] },
+    { id: 'alternate_boosts', level: 1, count: { node: 'ancestry.boosts.alternate' }, distinct: true, options: ATTRIBUTES, effects: [boost('{pick}', 1)] },
+    // "You can't apply more than one flaw to any single attribute modifier" (p. 24): a printed flaw's attribute is an
+    // option only while the alternate boosts have taken that flaw away (ancestry.boosts.flaw 0).
+    { id: 'voluntary_flaws', level: 1, optional: true, count: ATTRIBUTES.length, distinct: true,
+      options: ATTRIBUTES.map((t) => (flaws.includes(t) ? { id: t, when: { node: 'ancestry.boosts.flaw', min: 0 } } : t)), effects: [boost('{pick}', -1)] },
+  );
+
+  // Additional languages (p. 89): Intelligence plus the printed base, at least the base, from the printed choices and
+  // the common languages; any other needs access, so it applies and is marked for the GM.
+  const extra = a.languages?.additional;
+  if (Number.isInteger(extra?.base)) {
+    const printed = list(extra.choices).map((c) => c?.name).filter((n) => typeof n === 'string').map(entryId);
+    choices.push({ id: 'languages', level: 1, at: '/stat_block/statistics/languages', count: { node: 'attributes.int', plus: extra.base, min: extra.base },
+      distinct: true, from: { list: 'languages' }, options: [...new Set([...printed, ...COMMON_LANGUAGES])], access: true,
+      effects: [{ target: 'languages', op: 'add', entry: { id: '{pick}' } }] });
+  }
+
+  // Size (Devon, #98): several printed sizes are a choice. Hit Points by size go through it: a node per size, 0 for
+  // the sizes print doesn't give (fc82.3).
+  const sizes = list(a.sizes).filter((s) => typeof s === 'string').map((s) => s.toLowerCase());
+  if (sizes.length > 1) {
+    const bySize = list(a.hit_points_by_size);
+    if (bySize.length) {
+      for (const s of ['tiny', 'small', 'medium', 'large', 'huge', 'gargantuan']) nodes[`ancestry.{app}.hp.${s}`] = { base: 0 };
+      for (const r of bySize) for (const s of list(r?.sizes)) if (Number.isFinite(r.hit_points)) nodes[`ancestry.{app}.hp.${String(s).toLowerCase()}`] = { base: r.hit_points };
+    }
+    choices.push({ id: 'size', level: 1, at: SIZE_AT, options: sizes, ...(bySize.length ? { effects: [{ target: 'hp_max', from: 'ancestry.{app}.hp.{pick}' }] } : {}) });
+  }
+  return { nodes, effects, choices, not_encoded: [] };
+}
+
+const RANK = { trained: 1, expert: 2, master: 3, legendary: 4 };
+// A class's printed proficiencies by their words (fc82.7); anything else is not_encoded, never a throw (labs.md §6).
+const PROFICIENCY_TARGETS = {
+  perception: ['perception'], fortitude: ['saves.fortitude'], reflex: ['saves.reflex'], will: ['saves.will'],
+  'all armor': ['armor.light', 'armor.medium', 'armor.heavy'], 'light armor': ['armor.light'], 'medium armor': ['armor.medium'],
+  'heavy armor': ['armor.heavy'], 'unarmored defense': ['armor.unarmored'],
+  'simple weapons': ['weapons.simple'], 'martial weapons': ['weapons.martial'], 'advanced weapons': ['weapons.advanced'], 'unarmed attacks': ['weapons.unarmed'],
+};
+// Features every class lists that the root or the class's slots already give.
+const GIVEN = new Set(['ancestry and background', 'attribute boosts', 'initial proficiencies', 'ancestry feat', 'skill feat', 'general feat', 'skill increase']);
+const feat = (id, level, traits, kind) => ({ id, level, feat_kind: kind, from: { type: 'feat', traits, level: { max: level } } });
+const rankUp = (n, value) => ({ target: `rank.${n}`, op: 'rank', value });
+
+// The rules a class's printed fields give (doc 14 §6, fc82.7): its Hit Points, key attribute, initial proficiencies,
+// class skills, and its feat and skill-increase slots at every level. Its other named features are the overlay's to
+// grant: `features` lists them (with their levels) for a test to check. What it can't read goes to not_encoded.
+function classRules(published) {
+  const c = published.class;
+  if (typeof published.name !== 'string' || !published.name) return { nodes: {}, effects: [], choices: [], not_encoded: ['A class with no name'], features: [] };
+  const cls = entryId(published.name);
+  const nodes = { 'class.trait': { base: 0, data: { value: cls } } };
+  const effects = [];
+  const choices = [];
+  const not_encoded = [];
+  if (Number.isFinite(c.hit_points?.value)) effects.push({ target: 'hp_max', compute: CLASS_HP, args: { hp: c.hit_points.value } });
+
+  // Key attribute: one is fixed, several a choice; or_other (the Rogue's racket) is the overlay's.
+  const keys = list(c.key_attribute?.attributes).map(attribute).filter(Boolean);
+  const keyEffects = (t) => [boost(t, 1), { target: 'class_dc', from: `attributes.${t}`, bonus_type: 'ability' }, { target: `key_attribute.${t}`, value: 1 }];
+  if (c.key_attribute?.or_other || !keys.length) not_encoded.push(`Key attribute: ${c.key_attribute?.text ?? 'not printed'}`);
+  else if (keys.length === 1) effects.push(...keyEffects(keys[0]));
+  else choices.push({ id: 'key-attribute', level: 1, options: keys, effects: keyEffects('{pick}') });
+
+  const p = c.proficiencies ?? {};
+  for (const group of ['perception', 'saving_throws', 'class_dc', 'defenses', 'attacks']) {
+    for (const e of list(p[group])) {
+      const name = String(e?.name ?? '').toLowerCase();
+      const rank = RANK[String(e?.rank ?? '').toLowerCase()];
+      const targets = group === 'class_dc' && /class dc$/.test(name) ? ['class_dc'] : PROFICIENCY_TARGETS[name];
+      if (String(e?.rank ?? '').toLowerCase() === 'untrained' && targets) continue; // the default
+      if (rank && targets) effects.push(...targets.map((t) => rankUp(t, rank)));
+      else not_encoded.push(`${e?.rank ?? ''} in ${e?.name ?? ''}`.trim());
+    }
+  }
+  // Skills by their words: "your choice of X or Y" is a choice, a plain skill name a fixed rank. Each sets
+  // class.{app}.trains.<skill>, so a skill trained before the class gives another pick (fc82.38).
+  for (const s of Object.keys(SKILL_ATTRIBUTES)) nodes[`class.{app}.trains.${s}`] = { base: 0 };
+  const trains = (s) => ({ target: `class.{app}.trains.${s}`, value: 1 });
+  let n = 0;
+  for (const e of list(p.skills)) {
+    const name = String(e?.name ?? '').toLowerCase();
+    const rank = RANK[String(e?.rank ?? '').toLowerCase()];
+    const either = name.match(/^your choice of ([a-z]+) or ([a-z]+)$/);
+    if (rank && either && either.slice(1).every((s) => s in SKILL_ATTRIBUTES)) {
+      choices.push({ id: n++ ? `class-skill-${n}` : 'class-skill', level: 1, options: either.slice(1), effects: [rankUp('skills.{pick}', rank), trains('{pick}')] });
+    } else if (rank && name in SKILL_ATTRIBUTES) effects.push(rankUp(`skills.${name}`, rank), trains(name));
+    else if (!(Number.isInteger(p.additional_skills) && /^a number of (additional )?skills equal to/.test(name))) not_encoded.push(`${e?.rank ?? ''} in ${e?.name ?? ''}`.trim());
+  }
+  if (Number.isInteger(p.additional_skills)) {
+    // Intelligence plus the class's number, at least 0, plus one per skill the class trains that was already trained.
+    nodes['class.{app}.skill_slots'] = { base: 0 };
+    effects.push({ target: 'class.{app}.skill_slots', compute: SKILL_SLOTS, args: { min: 0, plus: p.additional_skills, trains: 'class.{app}.trains', skills: Object.keys(SKILL_ATTRIBUTES) } });
+    choices.push({ id: 'skills', level: 1, count: { node: 'class.{app}.skill_slots' }, distinct: true, from: { list: 'skills' },
+      text: "If your class would make you trained in a skill you're already trained in (typically due to your background), you can select another skill to become trained in. (Player Core p. 92)",
+      effects: [rankUp('skills.{pick}', 1)] });
+  }
+
+  // Slots at every level print gives (Player Core p. 37's table, the class's advancement).
+  const features = [];
+  for (const { level, features: names } of list(c.advancement?.levels).filter((e) => e && typeof e === 'object')) {
+    for (const raw of list(names)) {
+      const f = String(raw).toLowerCase();
+      if (f === `${published.name.toLowerCase()} feat`) choices.push(feat(`${cls}-feat-${level}`, level, [cls], 'class'));
+      else if (f === 'skill feat') choices.push(feat(`skill-feat-${level}`, level, ['skill'], 'skill'));
+      else if (f === 'general feat') choices.push(feat(`general-feat-${level}`, level, ['general'], 'general'));
+      else if (f === 'skill increase') choices.push({ id: `skill-increase-${level}`, level, from: { list: 'skills' }, effects: [{ target: 'rank.skills.{pick}', op: 'increase' }] });
+      else if (!GIVEN.has(f)) features.push({ level, name: String(raw) });
+    }
+  }
+  return { nodes, effects, choices, not_encoded, features };
+}
+
 // The overlay's own effects come first, so a mark's effect index into them stays right. An overlay that adds an entry
 // the published record already gives that list is a mistake.
 // The record's own fields come from print: its id (the entry id, the primary key, which survives a corrected book or page; else the game id), name, type, level and trait ids (as filters
 // read them, rarity kept). A feat keeps its level and traits under feat, an ancestry under ancestry, an item under
 // stat_block. The overlay's own fields win; null or no overlay is a record with no rules (§6).
-function mergeOverlay(published, overlay) {
+// The grade an equip names (fc82.34, 521-Architect): the variant's exact printed name ("Alchemist's Fire (Moderate)"),
+// passed on the ref; the gear entry and Strike take its name. An unknown one makes the step wait (waits). A bomb's grade
+// is read into a ranged weapon mode (pf2e/bombs.js); several grades and none named: no Strike, and a line to choose.
+function graded(published, variant) {
+  const names = (published?.stat_block?.variants ?? []).map((v) => v?.name).filter((x) => typeof x === 'string');
+  if (variant !== undefined && !names.includes(variant)) return { json: published, waits: `${published?.name} has no grade ${JSON.stringify(variant)}` };
+  const named = variant !== undefined ? { ...published, name: variant } : published;
+  if (!isBomb(published)) return { json: named };
+  const g = bombVariant(published, variant);
+  if (g.choose) return { json: named, repeatable: true, not_encoded: [`Choose a grade (${g.choose.join(', ')}): no Strike until one is named`] };
+  // A bomb that prints its own use, "can be thrown up to 30 feet" then a save in a burst (Blindpepper Bomb), has no attack
+  // roll and no range increment: no Strike, the sentence quoted (521-Architect, fc82.34).
+  const own = /[^.]*\bthrown up to \d+ feet[^.]*\./i.exec(`${g.variant.text ?? ''} ${published.stat_block.text ?? ''}`);
+  if (own) return { json: named, repeatable: true, not_encoded: [`${g.variant.name ?? published.name}: "${own[0].trim()}" No attack roll, so no Strike`] };
+  const { mode, not_encoded } = bombMode(published, g.variant);
+  const sb = published.stat_block;
+  return {
+    json: { ...published, name: g.variant.name ?? published.name, stat_block: { ...sb, statistics: { ...sb.statistics, category: 'Martial' }, offense: { ...sb.offense, weapon_modes: [mode] } } },
+    // Bombs are consumables: two grades, or two of one, are both carried.
+    repeatable: true, strikes: { ranged: { mode: 'ranged' } }, not_encoded,
+  };
+}
+
+// A feat printed as one you can take more than once (fc82.39; 185 of 7,838 in pfsrd2-data). The 6 other "this feat
+// again" sentences are about using it again, and "You gain the Multilingual skill feat twice" grants another feat.
+// A printed limit is a number: "a second time" or "twice" 2, "a third time" 3, "up to five times" 5. A level the
+// later copies need ("a second time if you're 14th level or higher") isn't read, as prerequisites aren't.
+const REPEATABLE = /\byou can (?:select|take|choose) this (?:ancestry )?feat (?:more than once|multiple times|again|a second time|twice|up to (\w+) times)\b|\b(?:if|when) you (?:select|take|choose) this feat (?:again|more than once|multiple times)\b|\beach time you (?:select|take|choose) this feat\b/i;
+const TIMES = { two: 2, three: 3, four: 4, five: 5 };
+const repeatable = (text) => {
+  const m = REPEATABLE.exec(text);
+  if (!m) return undefined;
+  if (m[1]) return TIMES[m[1].toLowerCase()] ?? true;
+  if (/this (?:ancestry )?feat (?:a second time|twice)/i.test(m[0])) return /\ba third time\b/i.test(text) ? 3 : 2;
+  return true;
+};
+
+function mergeOverlay(published, overlay, { variant } = {}) {
+  // A published feat or heritage with no overlay and not reviewed as needing nothing says so (fc82.39), so a sheet
+  // never looks complete when it isn't.
+  const unread = overlay == null && ['feat', 'heritage'].includes(published?.type) && !NO_RULES.some((r) => r.entry_id === published?.['entry-id']);
   overlay ??= {};
+  const grade = graded(published, variant);
+  const armed = shieldAttacks(grade.json);
+  published = armed?.json ?? grade.json;
   const body = published?.[published?.type] ?? published?.stat_block;
   const traits = (Array.isArray(body?.traits) ? body.traits : []).map((t) => t?.name).filter((n) => typeof n === 'string' && n !== '').map(entryId);
   const own = {
@@ -3139,18 +6855,82 @@ function mergeOverlay(published, overlay) {
     ...(typeof published?.type === 'string' ? { type: published.type } : {}),
     ...(Number.isInteger(body?.level) ? { level: body.level } : {}),
     ...(traits.length ? { traits } : {}),
+    // A heritage's ancestry, by name (fc82.6): the remastered and legacy Elf are different records.
+    ...(typeof published?.heritage?.ancestry?.name === 'string' ? { ancestry: entryId(published.heritage.ancestry.name) } : {}),
+    ...((r) => (r ? { repeatable: r } : {}))(published?.type === 'feat' ? repeatable(JSON.stringify(body ?? null)) : undefined),
   };
   overlay = { ...own, ...overlay };
   const given = publishedEffects(published);
   const keys = new Set(given.map((e) => `${e.target}\u0000${e.entry.id}`));
   const again = (overlay.effects ?? []).find((e) => e?.entry && keys.has(`${e.target}\u0000${e.entry.id}`));
   if (again) throw new Error(`${overlay.id}: the overlay adds ${again.entry.id} to ${again.target}, which the published record gives`);
-  return { ...overlay, json: published, effects: [...(overlay.effects ?? []), ...given] };
+  const rules = printedRules(published);
+  // A DC that's "your class DC or spell DC, whichever is higher", or "the higher of", or "class DC or your spell DC"
+  // (about 200 records in pfsrd2-data), has no node yet (fc82.32).
+  if (/class DC or (?:your )?spell DC/i.test(JSON.stringify(published ?? null))) rules.not_encoded.push('A DC of your class DC or spell DC, whichever is higher: not on the sheet');
+  // A named class feature print lists and the overlay doesn't grant is not_encoded, so nothing goes missing silently.
+  const granted = new Set((overlay.grants ?? []).map((g) => g?.feature));
+  for (const f of rules.features ?? []) if (!granted.has(f.name.toLowerCase())) rules.not_encoded.push(`${f.name} (level ${f.level})`);
+  // An overlay that lists Strikes and writes none of their nodes gets them from the printed mode (fc82.6: the Fist).
+  // A published weapon whose overlay lists none gets its Strikes from print (fc82.33); an overlay's own win whole.
+  const strikes = overlay.strikes ?? grade.strikes ?? armed?.strikes ?? (published?.type === 'weapon' ? defaultStrikes(published) : undefined);
+  rules.not_encoded.push(...(grade.not_encoded ?? []), ...(armed?.not_encoded ?? []));
+  if (unread) rules.not_encoded.push(`${published.name ?? 'This record'}: its rules aren't read yet`);
+  let built;
+  if (strikes && !Object.keys(overlay.nodes ?? {}).some((k) => k.startsWith('strikes.'))) {
+    const strike = strikeRules(published, strikes);
+    built = strike.strikes;
+    Object.assign(rules.nodes, strike.nodes);
+    rules.effects.push(...strike.effects);
+    rules.not_encoded.push(...strike.not_encoded);
+    rules.damage = strike.damage;
+  }
+  for (const [kind, ids] of [['node', Object.keys(rules.nodes)], ['choice', rules.choices.map((c) => c.id)]]) {
+    const mine = kind === 'node' ? Object.keys(overlay.nodes ?? {}) : (overlay.choices ?? []).map((c) => c?.id);
+    const both = ids.find((id) => mine.includes(id));
+    if (both) throw new Error(`${overlay.id}: the overlay declares ${kind} ${both}, which the published record gives`);
+  }
+  // The Strikes built replace the listed ones: one whose mode prints no damage is never listed (review of #153).
+  const { strikes: _listed, ...rest } = overlay;
+  return {
+    ...rest, json: published,
+    ...(grade.waits ? { waits: grade.waits } : {}), ...(grade.repeatable && rest.repeatable === undefined ? { repeatable: true } : {}),
+    ...(built ? (Object.keys(built).length ? { strikes: built } : {}) : overlay.strikes ? { strikes: overlay.strikes } : {}),
+    ...(Object.keys(rules.nodes).length ? { nodes: { ...rules.nodes, ...overlay.nodes } } : {}),
+    ...(rules.damage ? { damage: { ...rules.damage, ...overlay.damage } } : {}),
+    effects: [...(overlay.effects ?? []), ...given, ...rules.effects],
+    ...(rules.choices.length ? { choices: [...rules.choices, ...(overlay.choices ?? [])] } : {}),
+    // Grants from print (a shield's Shield Bash, fc82.35) after the overlay's; one the overlay grants already, by id, isn't added.
+    ...(rules.grants?.length ? { grants: [...(overlay.grants ?? []), ...rules.grants.filter((g) => !(overlay.grants ?? []).some((o) => o?.id === g.id))] } : {}),
+    ...(rules.not_encoded.length ? { not_encoded: [...(overlay.not_encoded ?? []), ...rules.not_encoded] } : {}),
+    // Rule breaks the printed record carries (fc82.28): { id, node, text }, each an off_book mark on its own node.
+    ...(rules.breaks?.length ? { breaks: [...(overlay.breaks ?? []), ...rules.breaks] } : {}),
+  };
 }
 
-return { entryId, RARITY, publishedEffects, mergeOverlay };
+// Every record of our own a host can offer a player (doc 14 §6), for it to filter as it filters the data API's records:
+// its ref (format 0.1's shipped ref, which a pick saves) and the fields a filter reads. The rules root isn't one.
+function shippedRecords() {
+  return OVERLAYS.filter((o) => o.id && !o.entry_id && o.type !== 'rule').map((o) => {
+    const src = o.json?.sources?.[0];
+    const { book, page } = src ? { book: src.name, page: src.page } : (o.source ?? o.class ?? {});
+    const name = o.name ?? o.json?.name;
+    return { ref: { id: o.id, name, book, page }, id: o.id, name, type: o.type ?? o.json?.type, traits: ownRecord({ id: o.id }).traits ?? [], book, page };
+  });
+}
+
+// A record of our own that carries its printed form as json (fc82.6: the animal attacks Howl of the Wild prints only
+// as a table) loads as a published one would; any other overlay loads as it is.
+function ownRecord(ref) {
+  const o = overlayFor(ref);
+  if (!o?.json) return o;
+  const { json, ...overlay } = o;
+  return mergeOverlay(json, overlay);
+}
+
+return { overlayFor, entryId, RARITY, publishedEffects, LAUNCHED, printedRules, mergeOverlay, shippedRecords, ownRecord };
 })();
-const { PF2E_STACKING, SKILL_ATTRIBUTES, SAVE_ATTRIBUTES, PROPERTY_RUNE_DAMAGE, LEGACY_PROPERTY_RUNE_DAMAGE, ROAD_MAPS, RANKS, LEVEL_DCS, DEFAULT_RANKS } = (() => {
+const { PF2E_STACKING, SKILL_ATTRIBUTES, SAVE_ATTRIBUTES, PROPERTY_RUNE_DAMAGE, CHARACTER_RUNE_DAMAGE, LEGACY_PROPERTY_RUNE_DAMAGE, ROAD_MAPS, COMMON_LANGUAGES, TYPED_TARGETS, SPEEDS, ARMOR_RESISTANCE_RUNES, RESISTANCES, WEAPON_GROUPS, RANKS, LEVEL_DCS, DEFAULT_RANKS } = (() => {
 // PF2e rules as data. The engine core knows none of these words.
 
 // Status, circumstance and item bonuses don't stack with their own type; neither do their penalties.
@@ -3184,6 +6964,38 @@ const PROPERTY_RUNE_DAMAGE = {
   wounding: { formula: '1d6', damage_type: 'bleed', persistent: true },
 };
 
+// A character's property runes (fc82.23): each its extra damage component, by edition, as printed. A rune whose damage
+// is only against some targets carries the switch (against), so it counts only while that switch is on; holy's "or an
+// extra 2d4 against an unholy target" is a count line (more). A grade that changes the damage says so (grades).
+// whole: the damage is all the rune does. Printed creatures keep PROPERTY_RUNE_DAMAGE, shown always.
+const rune = (count, die, type, rest = {}) => ({ count, die, type, ...rest });
+const CHARACTER_RUNE_DAMAGE = {
+  remastered: {
+    corrosive: rune(1, 6, 'acid'), // GM Core p. 237
+    flaming: rune(1, 6, 'fire'), // GM Core p. 237
+    frost: rune(1, 6, 'cold'), // GM Core p. 237
+    shock: rune(1, 6, 'electricity'), // GM Core p. 238
+    thundering: rune(1, 6, 'sonic'), // GM Core p. 239
+    wounding: rune(1, 6, 'bleed', { persistent: true, whole: true }), // GM Core p. 239
+    holy: rune(1, 4, 'spirit', { more: { count: 1, against: 'unholy' } }), // GM Core p. 238
+    unholy: rune(1, 4, 'spirit', { more: { count: 1, against: 'holy' } }), // GM Core p. 239
+    vitalizing: rune(1, 6, 'vitality', { persistent: true, against: 'undead', grades: { greater: { count: 2 } } }), // GM Core p. 239
+  },
+  legacy: {
+    corrosive: rune(1, 6, 'acid'), // Core Rulebook p. 583
+    flaming: rune(1, 6, 'fire'), // Core Rulebook p. 584
+    frost: rune(1, 6, 'cold'), // Core Rulebook p. 584
+    shock: rune(1, 6, 'electricity'), // Core Rulebook p. 585
+    thundering: rune(1, 6, 'sonic'), // Core Rulebook p. 585
+    wounding: rune(1, 6, 'bleed', { persistent: true, whole: true }), // Core Rulebook p. 585
+    holy: rune(1, 6, 'good', { against: 'evil' }), // Core Rulebook p. 584
+    unholy: rune(1, 6, 'evil', { against: 'good' }), // Core Rulebook p. 585
+    anarchic: rune(1, 6, 'chaotic', { against: 'lawful' }), // Core Rulebook p. 583
+    axiomatic: rune(1, 6, 'lawful', { against: 'chaotic' }), // Core Rulebook p. 583
+    disrupting: rune(1, 6, 'positive', { against: 'undead', grades: { greater: { count: 2 } } }), // Core Rulebook p. 584
+  },
+};
+
 // A legacy creature's runes (edition 'legacy'), from the Core Rulebook: alignment damage where the
 // remaster deals spirit, and the two runes the remaster dropped. As printed legacy creatures carry it
 // ("holy warhammer ... plus 1d6 good").
@@ -3209,6 +7021,32 @@ const ROAD_MAPS = {
 };
 
 // Proficiency ranks, in order.
+// Player Core p. 89, Common Languages. No published language record says whether it is common, so the list is here.
+const COMMON_LANGUAGES = ['common', 'draconic', 'dwarven', 'elven', 'fey', 'gnomish', 'goblin', 'halfling', 'jotun', 'orcish', 'sakvroth'];
+
+// A character's Speeds other than walking (fc82.6: a Climbing Animal's climb Speed); 0 is none.
+// A user effect on one of these with no bonus_type gets a hint (checkUserRecord's typed): an untyped Speed or
+// resistance stacks with everything (fc82.19).
+const TYPED_TARGETS = ['speed', 'resistances.'];
+const SPEEDS = ['climb', 'swim', 'fly', 'burrow'];
+// The damage types a character's resistance may name (Player Core p. 409). Two that apply to one instance of damage
+// don't add: "use only the highest applicable resistance value" (p. 408).
+// Armor property runes that grant a resistance to a damage type the crafter chooses (fc82.28, 521-Architect): its value by
+// grade, and the types the book lists. "You gain resistance 5 to acid, cold, electricity, or fire. The crafter chooses the
+// damage type when creating the rune" (GM Core p. 226; Core Rulebook p. 582); greater "resistance 10". Energy-absorbing
+// (Kingmaker Companion Guide p. 104): 5, greater 10, and a reaction. Each kind's runes must give different types.
+const ARMOR_RESISTANCE_RUNES = {
+  'energy-resistant': { value: 5, greater: 10, types: ['acid', 'cold', 'electricity', 'fire'] },
+  'energy-absorbing': { value: 5, greater: 10, types: ['acid', 'cold', 'electricity', 'fire'],
+    text: 'its reaction, which deals damage of its type when it resists damage from a foe (4d6 at greater), isn\'t encoded' },
+};
+const RESISTANCES = ['acid', 'bleed', 'bludgeoning', 'cold', 'electricity', 'energy', 'fire', 'force', 'mental', 'physical', 'piercing',
+  'poison', 'precision', 'slashing', 'sonic', 'spirit', 'vitality', 'void'];
+
+// Every weapon group a published weapon names.
+const WEAPON_GROUPS = ['axe', 'bomb', 'bow', 'brawling', 'club', 'crossbow', 'dart', 'firearm', 'flail', 'hammer', 'knife', 'pick', 'polearm',
+  'shield', 'sling', 'spear', 'sword'];
+
 const RANKS = ['untrained', 'trained', 'expert', 'master', 'legendary'];
 
 // DCs by level, -1 to 25: LEVEL_DCS[level + 1]. GM Core p. 53's table starts at 0; the books print 13 for -1.
@@ -3222,7 +7060,152 @@ const DEFAULT_RANKS = {
   perception: [[-1, 'expert'], [7, 'master'], [13, 'legendary']],
 };
 
-return { PF2E_STACKING, SKILL_ATTRIBUTES, SAVE_ATTRIBUTES, PROPERTY_RUNE_DAMAGE, LEGACY_PROPERTY_RUNE_DAMAGE, ROAD_MAPS, RANKS, LEVEL_DCS, DEFAULT_RANKS };
+return { PF2E_STACKING, SKILL_ATTRIBUTES, SAVE_ATTRIBUTES, PROPERTY_RUNE_DAMAGE, CHARACTER_RUNE_DAMAGE, LEGACY_PROPERTY_RUNE_DAMAGE, ROAD_MAPS, COMMON_LANGUAGES, TYPED_TARGETS, SPEEDS, ARMOR_RESISTANCE_RUNES, RESISTANCES, WEAPON_GROUPS, RANKS, LEVEL_DCS, DEFAULT_RANKS };
+})();
+const { STRIKE_DATA, defaultStrikes, strikeMode, strikeRules, animalAttack } = (() => {
+// A Strike from a weapon's printed mode (fc82.6, ranged fc82.32): its die and damage type, agile's -4 and -8, its
+// attack attribute (Player Core p. 282: Dexterity for a ranged Strike, a thrown one included; finesse's better of
+// Strength and Dexterity in melee), Strength to damage in melee, for thrown, and half for propulsive (p. 283), volley's
+// -2 as a switch, and proficiency in its category or its group, whichever is better. Each application is its own Strike: {app} in every node (doc 14 §1). The character document places it.
+
+
+
+
+const lower = (x) => String(x ?? '').toLowerCase();
+const id = (x) => lower(x).replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+// A trait's id from its name alone: 'Thrown 20 ft.' is thrown, 'Deadly d8' deadly (521-Architect, fc82.19).
+const traitId = (name) => id(String(name ?? '').replace(/\s+(\d|d\d).*$/i, ''));
+
+// The keys of a Strike's data (fc82.19), on its attack, map2 and map3 nodes and its damage components, for where:
+// { target: 'strikes.*.*.attack', where: { group: 'sword' } }; a trait matches when traits includes it. The character
+// document leaves them out of attack_damage.
+const STRIKE_DATA = ['group', 'weapon', 'category', 'traits', 'kind', 'attribute'];
+
+// A printed damage entry as a component's dice: '1d6' is { count: 1, die: 6 }; a flat '1' (Blowgun, Dart Umbrella) is
+// { count: 0, die: 0, flat: 1 }. One with no formula or type ('varies', the Alchemical Bomb) is none.
+const dice = (d) => (typeof d?.damage_type !== 'string' || typeof d?.formula !== 'string' ? undefined
+  : Number.isInteger(d.dice_count) && Number.isInteger(d.die_size) ? { count: d.dice_count, die: d.die_size, flat: 0 }
+    : /^\d+$/.test(d.formula.trim()) ? { count: 0, die: 0, flat: Number(d.formula) } : undefined);
+
+// A published weapon's Strikes when its overlay lists none (fc82.33, 521-Architect): one per printed mode, by its
+// subtype, and a thrown one from a melee mode with Thrown (on the mode or the weapon); a ranged mode with Thrown (a
+// Javelin) already is the thrown Strike. The ids are the ones overlays use (melee, ranged, thrown), so a weapon that
+// later gains an overlay with the same ids keeps its node names. Ammunition is fired, not Struck with: none.
+function defaultStrikes(json) {
+  const sb = json?.stat_block;
+  if (lower(sb?.statistics?.category) === 'ammunition') return {};
+  const out = {};
+  for (const m of sb?.offense?.weapon_modes ?? []) {
+    if (!['melee', 'ranged'].includes(m?.subtype)) continue;
+    out[m.subtype] = { mode: m.subtype };
+    if (m.subtype === 'melee' && [...(sb.traits ?? []), ...(m.traits ?? [])].some((t) => traitId(t?.name) === 'thrown')) out.thrown = { mode: 'melee', kind: 'ranged' };
+  }
+  return out;
+}
+
+// A Strike's mode: by its id when the mode has one (a shield's, fc82.36: the Razor Disc has two ranged modes), else by subtype.
+const strikeMode = (json, s) => (json?.stat_block?.offense?.weapon_modes ?? []).find((m) => (m?.id ?? m?.subtype) === s?.mode);
+
+// strikes: the Strikes built, those whose mode prints usable damage; a host lists only these.
+function strikeRules(json, strikes) {
+  const sb = json?.stat_block;
+  const out = { nodes: {}, damage: {}, effects: [], not_encoded: [], strikes: {} };
+  for (const [name, s] of Object.entries(strikes ?? {})) {
+    const mode = strikeMode(json, s);
+    if (!mode) throw new Error(`${json?.name}: Strike ${name} needs a printed ${s?.mode} mode`);
+    const printedDamage = (mode.damage ?? []).map(dice).filter(Boolean);
+    // A bomb's mode (pf2e/bombs.js) is attack_only: thrown with an attack roll whatever its damage (Glue Bomb has none).
+    if (!printedDamage.length && !mode.attack_only) { out.not_encoded.push(`${json?.name} (${mode.subtype}): no printed damage, so no Strike`); continue; }
+    out.strikes[name] = s;
+    // A shield's mode has only its own traits and its own category (fc82.36).
+    const printed = [...(mode.own_traits ? [] : sb.traits ?? []), ...(mode.traits ?? [])];
+    const traits = printed.map((t) => lower(t?.name));
+    const agile = traits.includes('agile');
+    const category = lower(mode.category ?? sb.statistics?.category);
+    const n = `strikes.{app}.${name}`;
+    // A group's rank covers its simple and martial weapons and unarmed attacks; its advanced weapons have their own
+    // (fighter weapon mastery: "to expert with the advanced weapons in that group", Player Core p. 139).
+    const ranks = [`rank.weapons.${category}`, `rank.${category === 'advanced' ? 'weapon_groups_advanced' : 'weapon_groups'}.${id(mode.weapon_group?.name)}`];
+    // Critical specialization (fc82.17): above 0 while a grant covers it; data carries the group and its printed effect,
+    // which the weapon's mode prints (pfsrd2-data: all 526 modes), for a host to show.
+    const group = mode.weapon_group ?? {};
+    const text = typeof group.text === 'string' && group.text ? group.text : undefined;
+    if (!text) out.not_encoded.push(`Critical specialization (${lower(group.name) || 'no group'}): its effect isn't printed on this weapon`);
+    out.nodes[`${n}.critical_specialization`] = { base: 0, data: { group: id(group.name), ...(text ? { text } : {}) } };
+    // Rarity is about access, not the weapon (a printed Strike never lists it).
+    const data = { group: id(group.name), weapon: id(json.name), category, traits: [...new Set([...traits.filter((t) => !RARITIES.includes(t)).map(traitId), ...(mode.data_traits ?? [])])], kind: strikeKind(mode, s) };
+    // data.attribute (fc82.29): the attack's, Dexterity if ranged (kind before finesse: a thrown finesse dagger is Dex),
+    // else Strength, unless finesse picks the better (conditions.js's own lines then); the main damage component's,
+    // Strength when Strength goes to damage. Never map2 or map3, which read the attack.
+    const ranged = data.kind === 'ranged';
+    const finesse = !ranged && traits.includes('finesse');
+    const attackAttr = ranged ? 'dex' : 'str';
+    const typed = (mode.damage ?? []).filter(dice);
+    // The main damage is the first component unless that's persistent or splash (an Acid Flask's); Strength and weapon
+    // specialization go on it. Splash takes Strength off (the Splash trait, GM Core p. 244), trait or printed splash damage.
+    const main = typed.length > 0 && !typed[0].persistent && !typed[0].splash;
+    if (typed.length && !main) out.not_encoded.push(`Weapon specialization: ${json?.name} prints no main damage, so it isn't on the sheet`);
+    const splash = data.traits.includes('splash') || typed.some((d) => d.splash);
+    const strDamage = !main || splash ? undefined : !ranged || data.traits.includes('thrown') ? 'full' : data.traits.includes('propulsive') ? 'propulsive' : undefined;
+    Object.assign(out.nodes, { [`${n}.attack`]: { base: 0, data: finesse ? data : { ...data, attribute: attackAttr } }, [`${n}.map2`]: { base: agile ? -4 : -5, data }, [`${n}.map3`]: { base: agile ? -8 : -10, data } });
+    // A component keeps persistent and splash (its words), a limited target as its switch ("to nindorus"), and nonlethal
+    // as a note (pfsrd2's attack_damage has no field for it).
+    const components = typed.map((d, i) => ({ ...dice(d), type: d.damage_type, ...(d.persistent ? { persistent: true } : {}), ...(d.splash ? { splash: true } : {}),
+      ...(d.against ? { against: d.against } : {}), ...(d.nonlethal ? { notes: 'nonlethal' } : {}), ...data, ...(i === 0 && strDamage ? { attribute: 'str' } : {}) }));
+    // Volley (Player Core p. 284): -2 to attacks against a target within its distance, a switch read from the trait's value.
+    const volley = printed.find((t) => traitId(t?.name) === 'volley');
+    const feet = volley && /(\d+)\s*(?:ft\.?|feet)/i.exec(`${volley.name} ${volley.value ?? ''}`)?.[1];
+    if (volley && !feet) out.not_encoded.push(`Volley: its distance isn't printed on this weapon, so its -2 isn't on the sheet`);
+    // Runes (fc82.23), from a composed item (the data API's item apply): striking is already the mode's dice_count,
+    // potency an item bonus to attack, and each property rune its own component, declared here with its switch.
+    // The Strike's own mode's potency (a two-mode weapon prints it on each).
+    // A bomb's item bonus is its grade's (pf2e/bombs.js item_bonus): it takes no runes.
+    const potency = itemRunes({ stat_block: { offense: { weapon_modes: [mode] } } }).potency || (Number.isInteger(mode.item_bonus) ? mode.item_bonus : 0);
+    const runeLines = [];
+    for (const name of mode.own_traits ? [] : propertyRunes(json)) {
+      const base = baseRune(name);
+      const grade = name.slice(0, name.length - base.length).trim();
+      const editions = json.edition === 'legacy' ? ['legacy', 'remastered'] : ['remastered', 'legacy'];
+      // ponytail: a rune's edition isn't on the composed item, so the weapon's is tried first, then the other; holy and
+      // unholy, in both, take the weapon's. Read the rune's own edition once the item apply records it.
+      const r = editions.map((e) => CHARACTER_RUNE_DAMAGE[e]).find((t) => Object.hasOwn(t, base))?.[base];
+      if (!r) { out.not_encoded.push(`Property rune ${name}: not encoded, so it adds nothing to the sheet`); continue; }
+      const { count, die, type, more, grades, whole, ...rest } = { ...r, ...(r.grades?.[grade] ?? {}) };
+      const i = components.length;
+      components.push({ count, die, flat: 0, type, ...rest, ...data, rune: base });
+      if (more) runeLines.push({ target: `${n}.damage.${i}.count`, value: more.count, against: more.against });
+      if (!whole) out.not_encoded.push(`Property rune ${name}: only its extra damage is on the sheet`);
+    }
+    out.damage[`${n}.damage`] = { components };
+    out.effects.push(
+      finesse ? { target: `${n}.attack`, compute: FINESSE, bonus_type: 'ability' } : { target: `${n}.attack`, from: `attributes.${attackAttr}`, bonus_type: 'ability' },
+      { target: `${n}.attack`, compute: STRIKE_PROFICIENCY, args: { ranks } },
+      { target: `${n}.map2`, from: `${n}.attack` },
+      { target: `${n}.map3`, from: `${n}.attack` },
+      ...(strDamage === 'full' ? [{ target: `${n}.damage.0.flat`, from: 'attributes.str', bonus_type: 'ability' }] : []),
+      ...(strDamage === 'propulsive' ? [{ target: `${n}.damage.0.flat`, compute: PROPULSIVE, bonus_type: 'ability' }] : []),
+      ...(main ? [{ target: `${n}.damage.0.flat`, compute: WEAPON_SPECIALIZATION, args: { ranks } }] : []),
+      { target: `${n}.critical_specialization`, compute: CRITICAL_SPECIALIZATION, args: { ranks, min: 3, node: 'critical_specialization.master' } },
+      ...(potency > 0 ? [{ target: `${n}.attack`, value: potency, bonus_type: 'item' }] : []),
+      ...(feet ? [{ target: `${n}.attack`, value: -2, situation: `target within ${feet} feet` }] : []),
+      ...runeLines,
+    );
+  }
+  // melee and thrown share a mode, so a rune or critical specialization line comes once (fc82.33).
+  out.not_encoded = [...new Set(out.not_encoded)];
+  return out;
+}
+
+// An Awakened Animal heritage's "one animal attack of your choice (typically …; see the sidebar)" (Howl of the Wild):
+// any unarmed attack, the typical ones first in the Lab. The pick replaces the Fist the root grants (fc82.6): each
+// animal attack record sets unarmed.fist to 0, so the character document leaves that Strike out and explain() names
+// what replaced it; a picked Fist is the same record, so the document shows it once.
+const animalAttack = (typical) => ({
+  id: 'attack', level: 1, from: { type: 'weapon', traits: ['unarmed'] }, typical,
+  text: 'Work with your GM to determine which one you have, using the type of animal you are and suggestions in your heritage for guidance.',
+});
+
+return { STRIKE_DATA, defaultStrikes, strikeMode, strikeRules, animalAttack };
 })();
 const { TABLES, LEVEL_WEIGHTS } = (() => {
 // GM Core creature-building tables (pp. 112-130), levels -1 to 24: rows[level + 1].
@@ -3318,7 +7301,7 @@ function resolveSegments(current, segments, index) {
       return rest.length === 0 ? [{ parent: current, key: i, index: i }] : resolveSegments(elem, rest, i);
     });
   }
-  // [N]: element N (Go resolves it to nothing; brnt).
+  // [N]: element N, as Go does since pfsrd2-data-api #161 (gycc).
   const n = /^\[(\d+)\]$/.exec(seg);
   if (n) {
     const i = Number(n[1]);
@@ -4582,7 +8565,7 @@ function applyRulesNow(creature, template, selections, resolveSpell, working, pa
     applyChange(statBlock, change, pool, template.sections);
     patches?.add(before, change);
   }
-  const offered = selectionList(rules, statBlock);
+  const offered = selectionList(rules, statBlock, selections ?? []);
   const missing = [];
   applySelections(working, rules, selections ?? [], pool, template.sections, resolveSpell, patches, offered, missing);
   if (becameUndead(creature.stat_block, statBlock)) {
@@ -4789,13 +8772,20 @@ function record(groups, operations, change, selectionId) {
   return true;
 }
 
+// An answer with only an id, or empty lists, picks nothing: a client may clear a choice that way.
+const picksSomething = (c) => ['option_indices', 'effects', 'spell_swaps'].some((k) => Array.isArray(c?.[k]) && c[k].length > 0)
+  || Boolean(c?.skill);
+
 // The template's choices, as Go lists them for the client to answer: every select effect with a selection whose
 // conditional holds on the creature as the changes left it (4dqj: Air's sub-8th fly Speed is not offered at 9th).
 // Its default applies only if offered; an answer to one not offered still applies, so a saved answer never becomes a
-// bad selection.
-function selectionList(rules, statBlock) {
+// bad selection, and it is listed with unmet: true (qrc8p), so the GM can see it and clear it.
+function selectionList(rules, statBlock, chosen) {
+  const answered = new Set(chosen.filter(picksSomething).map((c) => c.id));
   return (rules.changes ?? []).flatMap((change, ci) => (change.effects ?? []).flatMap((eff, ei) => {
-    if (eff.operation !== 'select' || !isObject(eff.selection) || !evaluateConditional(statBlock, eff.conditional)) return [];
+    if (eff.operation !== 'select' || !isObject(eff.selection)) return [];
+    const unmet = !evaluateConditional(statBlock, eff.conditional);
+    if (unmet && !answered.has(`c${ci}/e${ei}`)) return [];
     // a2cw: an option whose removals would find nothing carries missing: [names], on a copy, so the picker can warn.
     const options = Array.isArray(eff.selection.options) ? eff.selection.options : [];
     const marked = options.map((opt) => {
@@ -4812,6 +8802,7 @@ function selectionList(rules, statBlock) {
     const selection = marked.some((o, i) => o !== options[i]) ? { ...eff.selection, options: marked } : eff.selection;
     const sel = { id: `c${ci}/e${ei}`, change_category: change.change_category ?? '', target: eff.target ?? '', selection };
     if (typeof eff.conditional === 'string' && eff.conditional !== '') sel.conditional = eff.conditional;
+    if (unmet) sel.unmet = true;
     return [sel];
   }));
 }
@@ -4924,5 +8915,586 @@ const { WEAPONS } = (() => {
 const WEAPONS = new Set(["8-round magazine","adze","air repeater","aklys","alchemical bomb","alchemical crossbow","aldori dueling sword","arbalest","arquebus","arrows","asp coil","atlatl","axe musket","backpack ballista","backpack ballista bolts","backpack catapult","backpack catapult stones","barricade buster","bastard sword","battle axe","battle lute","battle saddle","bayonet","bec de corbin","big boom gun","black powder knuckle dusters","bladed diabolo","bladed gauntlet","bladed hoop","bladed scarf","bladesweeper","blowgun","blowgun darts","blunderbuss","bo staff","boarding axe","boarding pike","bola","bolts","bolts (phalanx piercer)","boomerang","bow staff","breaching pike","broadspear","butchering axe","butterfly sword","buugeng","cane pistol","capturing spetum","chain sword","chakram","chakri","clan dagger","clan pistol","claw blade","clockwork macuahuitl","club","coat pistol","combat fishing pole","combat grapnel","combat lure","composite longbow","composite shortbow","corset knife","crescent cross","crossbow","cruuk","dagger","dagger pistol","daikyu","dancer's spear","dandpatta","dart","dart umbrella","dawnsilver tree","dogslicer","donchak","double-barreled musket","double-barreled pistol","dragon mouth pistol","dragon-mouth pistol","dueling pistol","dueling spear","dwarven dorn-dergar","dwarven scattergun","dwarven war axe","dwarven waraxe","earthbreaker","elven branched spear","elven curve blade","explosive dogslicer","exquisite sword cane","exquisite sword cane sheath","falcata","falchion","fangwire","fauchard","feng huo lun","fighting fan","fighting oar","fighting stick","filcher's fork","fire lance","fire poi","firearm ammunition (10 rounds)","firearm ammunition (5 rounds)","fishing lure","flail","flingflenser","flintlock musket","flintlock pistol","flying talon","flyssa","forked bipod","frying pan","gada","gaff","gakgung","gauntlet","gauntlet bow","gill hook","gladius","glaive","gnome amalgam musket","gnome flickmace","gnome hooked hammer","greataxe","greatclub","greatpick","greatsword","griffon cane","guisarme","gun sword","halberd","halfling sling staff","hammer gun","hand adze","hand cannon","hand crossbow","harmona gun","harpoon","hatchet","heavy crossbow","hongali hornbow","hook sword","horsechopper","injection spear","javelin","jezail","jiu huan dao","juggling club","kalis","kama","karambit","katana","katar","kestros","khakkara","khakkhara","khopesh","knuckle duster","kris","kukri","kusarigama","lance","lancer","leiomano","light hammer","light mace","light pick","lion scythe","liuyedao","long air repeater","long hammer","longbow","longspear","longsword","mace","mace multipistol","machete","macuahuitl","magazine (air repeater)","magazine (long air repeater)","main-gauche","mambele","maul","maul-spade","meteor hammer","mikazuki","monkey's fist","morningstar","naginata","nightstick","nodachi","nunchaku","ogre hook","orc knuckle dagger","orc necksplitter","orc skewermaul","palstave","panabas","pantograph gauntlet","pepperbox","phalanx piercer","pick","piercing wind","piranha kiss","poi","polytool","probing cane","ranseur","rapier","rapier pistol","reinforced frame","reinforced stock","repeating crossbow","repeating crossbow magazine","repeating hand crossbow","repeating hand crossbow magazine","repeating heavy crossbow","repeating heavy crossbow magazine","rhoka sword","rope dart","rotary bow","rungu","sai","sansetsukon","sap","sawtooth saber","scimitar","scizore","scorpion whip","scourge","scythe","shauth blade","shauth lash","shears","shield bash","shield boss","shield bow","shield pistol","shield spikes","shobhad longrifle","shortbow","shortsword","shuan ji","shuriken","sickle","sickle-saber","slide pistol","sling","sling bullets","spear","spiked chain","spiked gauntlet","spiral rapier","spirit thresher","spoon gun","spray pellet","spraysling","staff","starknife","stiletto pen","sukgung","sun shot","sun sling","switchscythe","sword cane","talwar","tamchal chakram","taw launcher","tekko-kagi","temple sword","tengu gale blade","tetsubo","thorn whip","three peaked tree","three-section naginata","throwing knife","thunder sling","thundermace","tonfa","tri-bladed katar","tricky pick","trident","triggerbrand","umbrella injector","urumi","visap","wakizashi","war flail","war gavel","war javelin","war lance","war razor","warhammer","wheel blades","wheel spikes","whip","whip claw","whipstaff","wish blade","wish knife","wooden taws","wrecker","wrist launcher","zhuazhi bang","zulfikar"]);
 
 return { WEAPONS };
+})();
+const { OVERLAYS, NO_RULES } = (() => {
+const character = (() => {
+// pf2e:rules:character (labs.md §5): the root every character is the answers to. Its numbers, ranks and lists, the
+// proficiency each ranked number takes, and the slots every character has (doc 14 §1, §2). Ancestries, heritages,
+// backgrounds and classes fill it in through their overlays.
+
+
+
+
+const ATTRIBUTES = ['str', 'dex', 'con', 'int', 'wis', 'cha'];
+const SKILLS = Object.keys(SKILL_ATTRIBUTES);
+// A rank node folds (doc 14 §3), so every rank the build reads is declared here, at untrained.
+const RANK = { base: 0, data: { fold: 'rank' } };
+const proficient = (target, rank) => ({ target, compute: PROFICIENCY, args: { rank } });
+// A boost or flaw counts on boosts.<attribute>, and the modifier is worked out from it (Player Core p. 19).
+const boosts = (id, level, count) => ({ id, level, count, distinct: true, options: ATTRIBUTES, effects: [{ target: 'boosts.{pick}', value: 1 }] });
+// feat_kind: the slot's kind, for the character document (an archetype feat in a class slot is a class feat).
+// A filter value { node: 'ancestry.trait' } reads the node's data.value (doc 14 §4).
+// An ancestry feat has a trait the ancestry.feat_traits list holds (fc82.6): the ancestry's name, and a versatile
+// heritage's own (Aiuvarin's aiuvarin and elf).
+const ancestryFeat = (level) => ({ id: `ancestry-feat-${level}`, level, feat_kind: 'ancestry', from: { type: 'feat', any_trait: { list: 'ancestry.feat_traits', empty: 'choose an ancestry first' }, level: { max: level } } });
+
+
+// Every character's Fist (Player Core p. 277), granted, shown while unarmed.fist is above 0: an animal attack replaces it.
+const FIST = { name: 'Fist', entry_id: 'c01d2f4d-3983-4fe9-b945-8dd4ebdb6673', game_id: '41420393d7c15ebb1be50bdddce737fc', version: '1.0', book: 'Player Core', page: 277 };
+
+return {
+  id: 'pf2e:rules:character', name: 'Character', type: 'rule',
+  // A granted resistance is bonus_type resistance: two to one type don't add, the highest counts (Player Core p. 408).
+  // A granted Speed is bonus_type speed: a second climb Speed is another way to climb, so the faster counts (521-Architect,
+  // #115). An increase ("+10 feet") is untyped and adds on top.
+  stacking: { status: 'highest', circumstance: 'highest', item: 'highest', resistance: 'highest', speed: 'highest', armor_specialization: 'highest' },
+  nodes: {
+    // What the character holds (fc82.2): published fields and overlays add entries; ancestry.senses is only the
+    // ancestry's, for a heritage's 'or darkvision if your ancestry already has low-light vision'.
+    'unarmed.fist': { base: 1 },
+    // Weapon specialization's tier, not a proficiency: 0 none, 1 weapon specialization, 2 greater. It folds as a rank
+    // does, so the higher feature wins whatever the order.
+    'weapon_specialization': RANK,
+    // A grant of critical specialization for Strikes at master or better (0 or 1): the Fighter's Weapon Mastery. Each
+    // Strike reads it with its own ranks (pf2e/strikes.js, fc82.17).
+    'critical_specialization.master': RANK,
+    // Whether armor specialization applies to medium and heavy armor (0 or 1): a class feature sets it, and each armor
+    // reads its own category's (pf2e/armor.js).
+    'armor_specialization.medium': RANK, 'armor_specialization.heavy': RANK,
+    // Chain's and wood's numbers for when you're critically hit (fc82.18): bonus_type armor_specialization, the highest
+    // counts. character.js shows each as an automatic ability; the consumer applies it.
+    'armor_specialization.critical_reduction': { base: 0 }, 'armor_specialization.critical_retaliation': { base: 0 },
+    // How many suits of armor are worn: each armor adds 1 (pf2e/armor.js), and the unarmored numbers count only at 0. You
+    // wear one suit, so more is marked over_max (fc82.8). Explorer's Clothing counts too, so a "while unarmored" class
+    // feature must read something else.
+    'armor.worn': { base: 0, data: { max: 1 } },
+    'armor.unarmored_bonus': { base: 0 },
+    // Innate spells (fc82.10): plain data, { id: '<tradition>:<spell>', name, tradition, cantrip, aonid, ref }, written by
+    // character.js as '<Tradition> Innate Spells'.
+    'spells.innate': { list: true },
+    // Reactions (fc82.13): plain data, { id, name, aonid, game_obj }, written by character.js under reactive_abilities.
+    'abilities.reactive': { list: true },
+    // Automatic abilities (fc82.14): plain data, { id, name, text?, aonid?, game_obj?, on?, printed? }, written by
+    // character.js under automatic_abilities, or the Hit Points line's when on is 'hitpoints'.
+    'abilities.automatic': { list: true },
+    // What gaining a condition with a value changes it by (fc82.29): Bravery's -1 to frightened. gaining() reads it.
+    ...Object.fromEntries(VALUED_CONDITIONS.map((k) => [`condition_gained.${k}`, { base: 0 }])),
+    // A condition's value while one is on (fc82.29 part 2): only play() loads them. A finesse Strike's condition lines
+    // read these, since its better attribute depends on every status penalty.
+    ...Object.fromEntries(['clumsy', 'frightened', 'sickened'].map((k) => [`condition_value.${k}`, { base: 0 }])),
+    // 1 for the class's key attribute (records.js keyEffects): a condition on that attribute reaches the class DC.
+    ...Object.fromEntries(ATTRIBUTES.map((a) => [`key_attribute.${a}`, { base: 0 }])),
+    languages: { list: true }, traits: { list: true }, senses: { list: true }, 'ancestry.senses': { list: true }, 'ancestry.feat_traits': { list: true },
+    // A save's degree entries { from, to, traits?, text } (fc82.11, pf2e/degrees.js): Bravery, Battle Hardened.
+    'degrees.saves.fortitude': { list: true }, 'degrees.saves.reflex': { list: true }, 'degrees.saves.will': { list: true },
+    ...Object.fromEntries(SPEEDS.map((s) => [`speed.${s}`, { base: 0, data: { min: 5 } }])),
+    // Every effect on one is a bonus_type resistance, so the highest counts.
+    ...Object.fromEntries(RESISTANCES.map((r) => [`resistances.${r}`, { base: 0 }])),
+    level: { base: 1, pointer: '/stat_block/creature_type/level' },
+    ...Object.fromEntries(ATTRIBUTES.map((a) => [`attributes.${a}`, { base: 0, pointer: `/stat_block/statistics/${a}` }])),
+    ...Object.fromEntries(ATTRIBUTES.map((a) => [`boosts.${a}`, { base: 0 }])),
+    ...Object.fromEntries(['perception', 'saves.fortitude', 'saves.reflex', 'saves.will', 'class_dc',
+      ...['unarmored', 'light', 'medium', 'heavy'].map((a) => `armor.${a}`),
+      ...['unarmed', 'simple', 'martial', 'advanced'].map((w) => `weapons.${w}`), ...WEAPON_GROUPS.flatMap((g) => [`weapon_groups.${g}`, `weapon_groups_advanced.${g}`]),
+      ...SKILLS.map((s) => `skills.${s}`)].map((n) => [`rank.${n}`, RANK])),
+    // data.attribute: the attribute a check or DC is built on, for the conditions on it (conditions.js, fc82.29).
+    perception: { base: 0, pointer: '/stat_block/senses/perception/value', data: { attribute: 'wis' } },
+    'saves.fortitude': { base: 0, pointer: '/stat_block/defense/saves/fort/value', data: { attribute: 'con' } },
+    'saves.reflex': { base: 0, pointer: '/stat_block/defense/saves/ref/value', data: { attribute: 'dex' } },
+    'saves.will': { base: 0, pointer: '/stat_block/defense/saves/will/value', data: { attribute: 'wis' } },
+    ac: { base: 10, pointer: '/stat_block/defense/ac/value', data: { attribute: 'dex' } },
+    hp_max: { base: 0, pointer: '/stat_block/defense/hitpoints/0/hp' },
+    // A penalty never takes a Speed below 5 feet, and a Speed of 0 stays 0 (data.min; "Penalties can't reduce your Speeds below 5 feet", Player Core p. 420).
+    speed: { base: 0, data: { min: 5 }, pointer: '/stat_block/offense/speed/movement/0/value' },
+    class_dc: { base: 10, pointer: '/character/class_dc' },
+    // Innate spells (fc82.32, Player Core p. 298): "When you gain an innate spell, you become trained in the spell attack
+    // modifier and spell DC statistics. At 12th level, these proficiencies increase to expert. Unless noted otherwise,
+    // Charisma is your spellcasting attribute modifier for innate spells." The rank is outside rank.*, so it isn't in
+    // proficiencies; character.js writes the numbers only on an innate spells block.
+    // When casters come, a spellcaster's rank and this are the higher of the two, never added (521-Architect): the +1
+    // from 12th is an add today, so it must change then.
+    'spells.innate_rank': { base: 1 },
+    'spells.innate_attack': { base: 0, data: { attribute: 'cha' } },
+    'spells.innate_dc': { base: 10, data: { attribute: 'cha' } },
+    // A skill's modifier; the host gives each one it lists a pointer (labs.md §7: the creature's skills list).
+    ...Object.fromEntries(SKILLS.map((s) => [`skills.${s}`, { base: 0, data: { attribute: SKILL_ATTRIBUTES[s] } }])),
+    // A skill trained before the class (fc82.38, 521-Architect): a background, or Skilled Human's pick, adds 1. Only
+    // records that print no "if you're already trained" rule of their own; a give doesn't. The class's skills choice
+    // gains a pick for each it also trains (Player Core p. 92).
+    ...Object.fromEntries(SKILLS.map((s) => [`skills.before_class.${s}`, { base: 0 }])),
+  },
+  effects: [
+    ...ATTRIBUTES.map((a) => ({ target: `attributes.${a}`, compute: BOOSTED, args: { raw: `boosts.${a}` } })),
+    { target: 'perception', from: 'attributes.wis', bonus_type: 'ability' },
+    proficient('perception', 'rank.perception'),
+    // Unarmored AC (Player Core p. 271): Dex and unarmored defense, while no armor is worn; armor gives its own.
+    proficient('armor.unarmored_bonus', 'rank.armor.unarmored'),
+    { target: 'ac', compute: WHILE_UNARMORED, args: { node: 'attributes.dex' }, bonus_type: 'ability' },
+    { target: 'ac', compute: WHILE_UNARMORED, args: { node: 'armor.unarmored_bonus' } },
+    ...[['fortitude', 'con'], ['reflex', 'dex'], ['will', 'wis']].flatMap(([s, a]) => [
+      { target: `saves.${s}`, from: `attributes.${a}`, bonus_type: 'ability' },
+      proficient(`saves.${s}`, `rank.saves.${s}`),
+    ]),
+    proficient('class_dc', 'rank.class_dc'),
+    { target: 'spells.innate_rank', compute: FROM_LEVEL, args: { level: 12, value: 1 } },
+    ...['spells.innate_attack', 'spells.innate_dc'].flatMap((n) => [{ target: n, from: 'attributes.cha', bonus_type: 'ability' }, proficient(n, 'spells.innate_rank')]),
+    ...SKILLS.flatMap((s) => [
+      { target: `skills.${s}`, from: `attributes.${SKILL_ATTRIBUTES[s]}`, bonus_type: 'ability' },
+      proficient(`skills.${s}`, `rank.skills.${s}`),
+    ]),
+  ],
+  choices: [
+    { id: 'level', level: 1, number: { min: 1, max: 20 }, node: 'level' },
+    { id: 'ancestry', level: 1, from: { type: 'ancestry' } },
+    // The ancestry's heritages and every versatile heritage, which names no ancestry (doc 14 §11).
+    { id: 'heritage', level: 1, from: { type: 'heritage', ancestry: { node: 'ancestry.trait' } } },
+    { id: 'background', level: 1, from: { type: 'background' } },
+    { id: 'class', level: 1, from: { type: 'class' } },
+    // Player Core p. 23 (ancestry feats at 1st and every 4 levels from 5th) and p. 19 (four boosts at 5th and every
+    // 5 levels after).
+    boosts('boosts-1', 1, 4), ...[5, 10, 15, 20].map((l) => boosts(`boosts-${l}`, l, 4)),
+    ...[1, 5, 9, 13, 17].map(ancestryFeat),
+  ],
+  grants: [{ id: 'fist', ref: FIST, shown_while: 'unarmed.fist' }],
+  // How a skill no record declared is built, once, when a pick or an effect with new: 'skill' first names it
+  // (doc 14 §2). {new} is the skill's name. A new skill is a Lore, so it uses Int.
+  expansions: {
+    skill: {
+      nodes: { 'rank.skills.{new}': RANK, 'skills.{new}': { base: 0, data: { attribute: 'int' } } },
+      effects: [
+        { target: 'skills.{new}', from: 'attributes.int', bonus_type: 'ability' },
+        proficient('skills.{new}', 'rank.skills.{new}'),
+      ],
+    },
+  },
+};
+
+})();
+const skilledHuman = (() => {
+// Skilled Human (Player Core p. 63): "You become trained in one skill of your choice. At 5th level, you become an
+// expert in the chosen skill."
+return {
+  entry_id: 'd8eeeb45-5435-4f0d-a2c6-25f836e6448d',
+  choices: [{
+    id: 'skill', level: 1, from: { list: 'skills' },
+    effects: [{ target: 'rank.skills.{pick}', op: 'rank', value: 1 }, { target: 'rank.skills.{pick}', op: 'rank', value: 2, level: 5 },
+      // Trained before the class (fc82.38): a class that trains it too gives another skill (Player Core p. 92).
+      { target: 'skills.before_class.{pick}', value: 1 }],
+  }],
+};
+
+})();
+const versatileHuman = (() => {
+// Versatile Human (Player Core p. 63): a general feat. Prerequisites are shown as printed, never enforced (doc 14 §6).
+return {
+  entry_id: '491237f3-88b1-41dd-a361-0168cec23441',
+  choices: [{
+    id: 'general-feat', level: 1, feat_kind: 'general', from: { type: 'feat', traits: ['general'], level: { max: 1 } },
+    text: 'Select a general feat of your choice for which you meet the prerequisites.',
+  }],
+};
+
+})();
+const ancientElf = (() => {
+// Ancient Elf (Player Core p. 47): a multiclass dedication feat at any level. "Other than your own" and its other
+// prerequisites are shown as printed, never enforced (doc 14 §6).
+return {
+  entry_id: 'e807decf-e047-424c-92b9-6b5ccb07cc8b',
+  choices: [{
+    id: 'dedication', level: 1, from: { type: 'feat', traits: ['multiclass', 'dedication'] },
+    text: "Choose a class other than your own. You gain the multiclass dedication feat for that class, even though you don't meet its level prerequisite. You must still meet its other prerequisites to gain the feat.",
+  }],
+};
+
+})();
+const arcticElf = (() => {
+// Arctic Elf (Player Core p. 47): cold resistance equal to half your level (minimum 1).
+
+
+return {
+  entry_id: 'da76f769-a655-4a4c-8bbd-423d921c2cfc',
+  effects: [{ target: 'resistances.cold', compute: HALF_LEVEL_MIN_1, bonus_type: 'resistance' }],
+  not_encoded: ['You treat environmental cold effects as if they were one step less extreme (incredible cold becomes extreme, extreme cold becomes severe, and so on).'],
+};
+
+})();
+const cavernElf = (() => {
+// Cavern Elf (Player Core p. 47): "You gain darkvision."
+return {
+  entry_id: '99ef10b3-b26c-4e15-a7f6-c614dbf5920d',
+  effects: [{ target: 'senses', op: 'add', entry: { id: 'darkvision', name: 'Darkvision' } }],
+};
+
+})();
+const seerElf = (() => {
+// Seer Elf (Player Core p. 47).
+return {
+  entry_id: '505e29f9-9b79-4fa2-b21b-60c7720c3cac',
+  effects: [
+    // "You can cast the detect magic cantrip as an arcane innate spell at will" (its own text; the spell is Player Core p. 323):
+    // fc82.10.
+    { target: 'spells.innate', op: 'add', entry: { id: 'arcane:detect_magic', name: 'detect magic', tradition: 'arcane', cantrip: true, aonid: 1485,
+      ref: { game_id: 'fffe93b42ee63fd14eb6c0a2741c77b4', entry_id: 'f99ef092-b18b-4ff5-b1d4-81971060e436', version: '1.0' } } },
+    // "a +1 circumstance bonus to checks to Identify Magic and to Decipher Writing of a magical nature. These skill actions
+    // typically use the Arcana, Nature, Occultism, or Religion skill" (its own text): a switch on those four (fc82.12).
+    ...['arcana', 'nature', 'occultism', 'religion'].map((s) => ({ target: `skills.${s}`, value: 1, bonus_type: 'circumstance', situation: 'to Identify Magic or Decipher Writing of a magical nature' })),
+  ],
+};
+
+})();
+const whisperElf = (() => {
+// Whisper Elf (Player Core p. 47): the Seek bonus is a switch (fc82.12); its closing limit covers it and the flat checks.
+return {
+  entry_id: 'e4b25327-329d-4d2e-b62d-19e862bdffa7',
+  effects: [{ target: 'perception', value: 2, bonus_type: 'circumstance', situation: 'to Seek hidden or undetected creatures within 30 feet' }],
+  not_encoded: [
+    'When you target an opponent that is concealed from you or hidden from you, the flat check DC is 3 for a concealed target or 9 for a hidden one.',
+    'Neither the Seek bonus nor the flat checks apply if you can\'t hear or if the creature is incapable of making sound.',
+  ],
+};
+
+})();
+const woodlandElf = (() => {
+// Woodland Elf (Player Core p. 47): situational.
+return {
+  entry_id: '3d12852b-23d9-48fd-b61a-88a90e3ae47e',
+  not_encoded: [
+    'When Climbing trees, vines and other foliage, you move at half your Speed on a success and full Speed on a critical success (full Speed on a success with Quick Climb), unless using a climb Speed.',
+    'You can always Take Cover within forest terrain, even if you\'re not next to an obstacle.',
+  ],
+};
+
+})();
+const aiuvarin = (() => {
+// Aiuvarin (Player Core p. 82), a versatile heritage: "You gain the elf trait, the aiuvarin trait, and low-light
+// vision. In addition, when you gain an ancestry feat, you can choose from aiuvarin and elf feats in addition to those
+// from your ancestry."
+const add = (target, id, name) => ({ target, op: 'add', entry: { id, name } });
+
+return {
+  entry_id: 'f809e629-fa42-4fe3-b0d0-3eec54536c0d',
+  effects: [
+    add('traits', 'elf', 'Elf'), add('traits', 'aiuvarin', 'Aiuvarin'),
+    add('senses', 'low_light_vision', 'Low-Light Vision'),
+    add('ancestry.feat_traits', 'aiuvarin', 'Aiuvarin'), add('ancestry.feat_traits', 'elf', 'Elf'),
+  ],
+};
+
+})();
+const dhampir = (() => {
+// Dhampir (Player Core 2 p. 42), a versatile heritage: the dhampir trait; "low-light vision, or you gain darkvision if
+// your ancestry already has low-light vision" (doc 14 §11's instead); dhampir feats as ancestry feats.
+const add = (target, id, name, extra = {}) => ({ target, op: 'add', entry: { id, name }, ...extra });
+
+return {
+  entry_id: 'ce272ec7-4dfe-484e-a132-c07aad052346',
+  effects: [
+    add('traits', 'dhampir', 'Dhampir'),
+    add('senses', 'low_light_vision', 'Low-Light Vision', { instead: { has: 'low_light_vision', in: 'ancestry.senses', entry: { id: 'darkvision', name: 'Darkvision' } } }),
+    add('ancestry.feat_traits', 'dhampir', 'Dhampir'),
+    // "You have the void healing ability": on the Hit Points line, linked, as Monster Core's undead have it (fc82.14).
+    { target: 'abilities.automatic', op: 'add', entry: { id: 'void_healing', name: 'void healing', aonid: 83, game_obj: 'MonsterAbilities', on: 'hitpoints' } },
+  ],
+};
+
+})();
+const climbingAnimal = (() => {
+// Climbing Animal (Howl of the Wild p. 24): "You have a land Speed of 20 feet, a climb Speed of 20 feet" and "one animal attack of your choice (typically claw, fist, or jaws;
+// see the sidebar)". Any of the 11 may be picked, the typical ones listed first; the pick replaces the root's Fist.
+
+
+return {
+  entry_id: 'f6f2c69a-394f-4846-a2d1-fac38b0a4c36',
+  effects: [
+    { target: 'speed', value: 20, bonus_type: 'speed' },
+    { target: 'speed.climb', value: 20, bonus_type: 'speed' },
+  ],
+  choices: [
+    animalAttack(['claw', 'fist', 'jaws']),
+  ],
+};
+
+})();
+const flyingAnimal = (() => {
+// Flying Animal (Howl of the Wild p. 24): "You have a land Speed of 20 feet" and "one animal attack of your choice (typically beak, claw, jaws, talon, or wing;
+// see the sidebar)". Any of the 11 may be picked, the typical ones listed first; the pick replaces the root's Fist.
+
+
+return {
+  entry_id: 'd93ea507-e165-4afc-b0d3-143d8d5826cd',
+  effects: [
+    { target: 'speed', value: 20, bonus_type: 'speed' },
+    // Print gives the rule no name, so it takes the heritage's (521-Architect, fc82.14).
+    { target: 'abilities.automatic', op: 'add', entry: { id: 'flying_animal', name: 'Flying Animal', text: 'You can still slow your descent, so you take no damage from falling, regardless of the distance you fall.' } },
+  ],
+  choices: [
+    animalAttack(['beak', 'claw', 'jaws', 'talon', 'wing']),
+  ],
+};
+
+})();
+const runningAnimal = (() => {
+// Running Animal (Howl of the Wild p. 24): "You have a land Speed of 30 feet" and "one animal attack of your choice (typically claw, jaws, or tail;
+// see the sidebar)". Any of the 11 may be picked, the typical ones listed first; the pick replaces the root's Fist.
+
+
+return {
+  entry_id: 'd2484cce-1320-41c7-b2aa-4ca8523a12ef',
+  effects: [
+    { target: 'speed', value: 30, bonus_type: 'speed' },
+  ],
+  choices: [
+    animalAttack(['claw', 'jaws', 'tail']),
+  ],
+};
+
+})();
+const swimmingAnimal = (() => {
+// Swimming Animal (Howl of the Wild p. 24): "Choose if you are aquatic or water-dwelling" and "one animal attack of your choice (typically claw, jaws, or tail;
+// see the sidebar)". Any of the 11 may be picked, the typical ones listed first; the pick replaces the root's Fist.
+
+
+return {
+  entry_id: 'c565ca75-fc27-43c5-86e1-07c70463efc5',
+  choices: [
+    animalAttack(['claw', 'jaws', 'tail']),
+    { id: 'form', level: 1, from: { type: 'option', traits: ['swimming_animal'] } },
+  ],
+};
+
+})();
+const awakenedAnimal = (() => {
+// Awakened Animal (Howl of the Wild p. 23): its Hit Points by size, boosts, flaw, languages and size come from print
+// (mergeOverlay). Its abilities change no numbers: on the sheet, their text read from the printed record (fc82.14).
+const printed = (id, name) => ({ target: 'abilities.automatic', op: 'add', entry: { id, name, printed: true } });
+
+return {
+  entry_id: '54557095-0c79-4259-a509-b091c6104178',
+  effects: [printed('awakened_form', 'Awakened Form'), printed('awakened_mind', 'Awakened Mind')],
+};
+
+})();
+const fist = (() => {
+// Fist (Player Core p. 277): its Strike from its printed mode (pf2e/strikes.js). The root grants it to every character.
+// It's repeatable: an Awakened Animal that picks Fist as its animal attack has the root's too, which the pick hides.
+return {
+  entry_id: 'c01d2f4d-3983-4fe9-b945-8dd4ebdb6673',
+  repeatable: true,
+  strikes: { melee: { mode: 'melee' } },
+};
+
+})();
+const fistLegacy = (() => {
+// The Core Rulebook's Fist (p. 280), legacy. It has the Unarmed trait, so an Awakened Animal's attack choice can pick it;
+// picked there, it is the attack "instead of the fist" (Howl of the Wild), so it hides the root's Player Core Fist as an
+// animal attack does (521-Architect, fc82.33). Repeatable, as the Player Core Fist is.
+return {
+  entry_id: 'fb61fdf4-9df7-494c-820c-81b5004f211d',
+  repeatable: true,
+  strikes: { melee: { mode: 'melee' } },
+  effects: [{ target: 'unarmed.fist', value: -1 }],
+};
+
+})();
+const shieldBash = (() => {
+// Shield Bash (Player Core p. 278; Core Rulebook p. 281): every published shield grants it (records.js shieldRules,
+// fc82.35). Repeatable, so a second shield's bash isn't marked repeated; its Strike comes from print (pf2e/strikes.js).
+return [
+  { entry_id: 'f3a4b34e-a8ff-4746-8a9d-f3fce388a8ec', repeatable: true },
+  { entry_id: '17dffdd8-c58c-407d-a12b-805675004697', repeatable: true },
+];
+
+})();
+const animalAttacks = (() => {
+// The Animal Attacks sidebar of Awakened Animal (Howl of the Wild, the entry from p. 23; pfsrd2-data's
+// awakened_animal.json), the attacks it lists besides the published Fist: "a special unarmed
+// attack instead of the fist unarmed attack humanoids typically gain. This attack is in the brawling weapon group."
+// Each is a record of our own, written in the published weapon shape so its Strike comes from print as a weapon's
+// does (pf2e/strikes.js); test/printed-rules.test.js compares them with the published table.
+const TYPES = { B: 'bludgeoning', P: 'piercing', S: 'slashing' };
+const attack = (name, die, type, traits) => ({
+  id: `pf2e:animal-attack:${name.toLowerCase()}`,
+  repeatable: true,
+  strikes: { melee: { mode: 'melee' } },
+  // It replaces the root's Fist.
+  effects: [{ target: 'unarmed.fist', value: -1 }],
+  json: {
+    name, type: 'weapon', sources: [{ name: 'Howl of the Wild', page: 23, type: 'source' }],
+    stat_block: {
+      traits: traits.map((t) => ({ name: t, type: 'trait' })),
+      statistics: { category: 'Unarmed', subtype: 'statistics', type: 'stat_block_section' },
+      offense: { weapon_modes: [{
+        subtype: 'melee', type: 'stat_block_section', weapon_type: 'Melee', weapon_group: { name: 'Brawling', type: 'weapon_group' },
+        damage: [{ damage_type: TYPES[type], dice_count: 1, die_size: die, formula: `1d${die}`, subtype: 'attack_damage', type: 'stat_block_section' }],
+      }] },
+    },
+  },
+});
+
+return [
+  attack('Antler', 6, 'P', ['Finesse', 'Unarmed']),
+  attack('Beak', 6, 'P', ['Finesse', 'Unarmed']),
+  attack('Claw', 4, 'S', ['Agile', 'Finesse', 'Unarmed']),
+  attack('Fangs', 6, 'P', ['Finesse', 'Unarmed']),
+  attack('Horn', 6, 'P', ['Finesse', 'Unarmed']),
+  attack('Jaws', 6, 'P', ['Finesse', 'Unarmed']),
+  attack('Tail', 6, 'B', ['Finesse', 'Trip', 'Unarmed']),
+  attack('Talon', 4, 'P', ['Agile', 'Finesse', 'Unarmed']),
+  attack('Tongue', 6, 'B', ['Finesse', 'Unarmed']),
+  attack('Wing', 4, 'B', ['Agile', 'Finesse', 'Unarmed']),
+];
+
+})();
+const swimmingAnimalForms = (() => {
+// Swimming Animal (Howl of the Wild p. 24): "Choose if you are aquatic or water-dwelling." Each is a record of our own,
+// since print gives each option its own trait, Speeds and choice.
+const add = (target, id, name) => ({ target, op: 'add', entry: { id, name } });
+const source = { book: 'Howl of the Wild', page: 24 };
+
+return [
+  {
+    id: 'pf2e:option:swimming-animal:aquatic', name: 'Aquatic', type: 'option', traits: ['swimming_animal'], source,
+    // The trait is the rule, so it carries its link (Player Core's aquatic trait, fc82.14).
+    effects: [{ target: 'traits', op: 'add', entry: { id: 'aquatic', name: 'Aquatic', aonid: 533, game_id: '978beb291b7b1c2b3bd65e46fa769e12', entry_id: '39079c38-3252-4884-b6fd-ca734419be16' } },
+      { target: 'speed.swim', value: 30, bonus_type: 'speed' }],
+  },
+  {
+    id: 'pf2e:option:swimming-animal:water-dwelling', name: 'Water-dwelling', type: 'option', traits: ['swimming_animal'], source,
+    // "if you can move on land, you have base Speed of 20 feet": the player says whether it can.
+    nodes: { 'option.{app}.land.yes': { base: 20 }, 'option.{app}.land.no': { base: 0 } },
+    effects: [{ target: 'speed.swim', value: 20, bonus_type: 'speed' },
+      { target: 'abilities.automatic', op: 'add', entry: { id: 'water_dwelling', name: 'Water-dwelling', text: 'You can hold your breath underwater for 10 minutes before needing air.' } }],
+    choices: [{ id: 'land', level: 1, options: ['yes', 'no'], text: 'Can you move on land?', effects: [{ target: 'speed', from: 'option.{app}.land.{pick}', bonus_type: 'speed' }] }],
+  },
+];
+
+})();
+const fighter = (() => {
+// Fighter (Player Core p. 136). Its Hit Points, key attribute, initial proficiencies, class skills and feat and
+// skill-increase slots come from print (mergeOverlay); this grants its named features, each naming the feature print
+// lists (a test checks every one up to 20th level is granted).
+const SHIELD_BLOCK = { name: 'Shield Block', entry_id: 'cbf01e14-deb2-4c12-8dd6-ed89c10e6f5c', game_id: '57a196f439c8ddbc5b0f51cca763b3c5', version: '1.0', book: 'Player Core', page: 262 };
+const own = (id, level, feature) => ({ id, level, feature, ref: { id: `pf2e:class-feature:fighter:${id}` } });
+
+return {
+  entry_id: '7ecfd54a-8eda-4731-83a6-9a3917d45316',
+  grants: [
+    own('reactive-strike', 1, 'reactive strike'),
+    { id: 'shield-block', level: 1, feature: 'shield block', ref: SHIELD_BLOCK, feat_kind: 'general' },
+    own('bravery', 3, 'bravery'),
+    own('weapon-mastery', 5, 'fighter weapon mastery'),
+    own('battlefield-surveyor', 7, 'battlefield surveyor'),
+    own('weapon-specialization', 7, 'weapon specialization'),
+    own('battle-hardened', 9, 'battle hardened'),
+    own('combat-flexibility', 9, 'combat flexibility'),
+    own('armor-expertise', 11, 'armor expertise'),
+    own('fighter-expertise', 11, 'fighter expertise'),
+    own('weapon-legend', 13, 'weapon legend'),
+    own('greater-weapon-specialization', 15, 'greater weapon specialization'),
+    own('improved-flexibility', 15, 'improved flexibility'),
+    own('tempered-reflexes', 15, 'tempered reflexes'),
+    own('armor-mastery', 17, 'armor mastery'),
+    own('versatile-legend', 19, 'versatile legend'),
+  ],
+};
+
+})();
+const fighterFeatures = (() => {
+// The Fighter's class features (Player Core pp. 138–140). A class feature has no pfsrd2 record of its own: it names its
+// class's record and the feature there, which holds its text. Rank increases are rules; the rest is not_encoded.
+
+
+const FIGHTER = { name: 'Fighter', entry_id: '7ecfd54a-8eda-4731-83a6-9a3917d45316', game_id: 'c6ee5aaa5b9003079e9408e18e639f2b', version: '1.0', book: 'Player Core', page: 136 };
+const feature = (id, name, rest = {}) => ({ id: `pf2e:class-feature:fighter:${id}`, name, type: 'class_feature', class: FIGHTER, feature: name, ...rest });
+const rank = (n, value) => ({ target: `rank.${n}`, op: 'rank', value });
+const each = (names, value) => names.map((n) => rank(n, value));
+// A save's success that becomes a critical success, with the printed sentence a host shows beside the save (fc82.11).
+const better = (save, id, text, traits) => ({ target: `degrees.saves.${save}`, op: 'add', entry: { id, from: 'success', to: 'critical_success', ...(traits ? { traits } : {}), text } });
+const ARMOR = ['armor.light', 'armor.medium', 'armor.heavy', 'armor.unarmored'];
+const WEAPONS = ['weapons.simple', 'weapons.martial', 'weapons.unarmed'];
+// One weapon group: its simple and martial weapons and unarmed attacks to one rank, its advanced weapons to another.
+const group = (level, value, advanced, rest = {}) => ({ id: 'group', level, options: WEAPON_GROUPS, ...rest,
+  effects: [rank('weapon_groups.{pick}', value), rank('weapon_groups_advanced.{pick}', advanced)] });
+
+return [
+  // "You gain the Reactive Strike reaction": the action, Player Core p. 138 (fc82.13).
+  feature('reactive-strike', 'Reactive Strike', { effects: [{ target: 'abilities.reactive', op: 'add', entry: { id: 'reactive_strike', name: 'Reactive Strike', aonid: 2256, game_obj: 'Actions' } }] }),
+  feature('bravery', 'Bravery', {
+    // "Anytime you gain the frightened condition, reduce its value by 1": gaining() reads it (fc82.29).
+    effects: [rank('saves.will', 2), better('will', 'bravery', 'When you roll a success at a Will save against a fear effect, you get a critical success instead.', ['fear']),
+      { target: 'condition_gained.frightened', value: -1 }],
+  }),
+  feature('weapon-mastery', 'Fighter Weapon Mastery', {
+    choices: [group(5, 3, 2)],
+    effects: [{ target: 'critical_specialization.master', op: 'rank', value: 1 }],
+  }),
+  // "+2 circumstance bonus to Perception checks for initiative": a switch. Every record meaning initiative keeps the label
+  // 'for initiative', since switches are shared by label (521-Architect, fc82.12).
+  feature('battlefield-surveyor', 'Battlefield Surveyor', { effects: [rank('perception', 3), { target: 'perception', value: 2, bonus_type: 'circumstance', situation: 'for initiative' }] }),
+  feature('weapon-specialization', 'Weapon Specialization', { effects: [{ target: 'weapon_specialization', op: 'rank', value: 1 }] }),
+  feature('battle-hardened', 'Battle Hardened', { effects: [rank('saves.fortitude', 3), better('fortitude', 'battle-hardened', 'When you roll a success on a Fortitude save, you get a critical success instead.')] }),
+  // "During daily preparations, gain one fighter feat of 8th level or lower ... until your next daily preparations": a
+  // fighter feat slot whose pick is meant to change daily (daily: true, fc82.13; 521-Architect). Feat prerequisites
+  // aren't checked for any pick yet.
+  feature('combat-flexibility', 'Combat Flexibility', {
+    choices: [{ id: 'feat', level: 9, feat_kind: 'class', daily: true, from: { type: 'feat', traits: ['fighter'], level: { max: 8 } } }],
+    not_encoded: ['The daily fighter feat must be one whose prerequisites you meet and that you don\'t already have.'],
+  }),
+  feature('armor-expertise', 'Armor Expertise', { effects: [...each(ARMOR, 2), ...['medium', 'heavy'].map((c) => ({ target: `armor_specialization.${c}`, op: 'rank', value: 1 }))] }),
+  feature('fighter-expertise', 'Fighter Expertise', { effects: [rank('class_dc', 2)] }),
+  feature('weapon-legend', 'Weapon Legend', { effects: [...each(WEAPONS, 3), rank('weapons.advanced', 2)], choices: [group(13, 4, 3, { optional: true, text: 'You can select one weapon group.' })] }),
+  feature('greater-weapon-specialization', 'Greater Weapon Specialization', { effects: [{ target: 'weapon_specialization', op: 'rank', value: 2 }] }),
+  // "you can gain two fighter feats instead of one. While the first feat must still be 8th level or lower, the second feat
+  // can be up to 14th level": one more daily slot, this feature's.
+  feature('improved-flexibility', 'Improved Flexibility', {
+    choices: [{ id: 'feat', level: 15, feat_kind: 'class', daily: true, from: { type: 'feat', traits: ['fighter'], level: { max: 14 } } }],
+    not_encoded: ['The second daily fighter feat must be one whose prerequisites you meet and that you don\'t already have; the first daily feat can meet its prerequisites.'],
+  }),
+  feature('tempered-reflexes', 'Tempered Reflexes', { effects: [rank('saves.reflex', 3), better('reflex', 'tempered-reflexes', 'When you roll a success on a Reflex save, you get a critical success instead.')] }),
+  feature('armor-mastery', 'Armor Mastery', { effects: each(ARMOR, 3) }),
+  feature('versatile-legend', 'Versatile Legend', { effects: [...each(WEAPONS, 4), rank('weapons.advanced', 3), rank('class_dc', 3)] }),
+];
+
+})();
+const toughness = (() => {
+// Toughness (Player Core p. 263): "Increase your maximum Hit Points by your level. You reduce the DC of recovery
+// checks by 1."
+return {
+  entry_id: 'abb4f413-cb7f-44e6-ad11-5bff25f2354b',
+  effects: [{ target: 'hp_max', from: 'level' }],
+  not_encoded: ['Toughness: "You reduce the DC of recovery checks by 1." No recovery check DC on the sheet'],
+};
+
+})();
+const naturalAmbition = (() => {
+// Natural Ambition (Player Core p. 64): "You gain a 1st-level class feat for your class."
+return {
+  entry_id: '4420f3da-a1ef-4f77-bb4c-025bcae8047d',
+  choices: [{ id: 'class-feat', level: 1, feat_kind: 'class', from: { type: 'feat', traits: [{ node: 'class.trait' }], level: { max: 1 } } }],
+};
+
+})();
+const noRules = (() => {
+// Published feats and heritages reviewed by hand that need nothing on the sheet (fc82.39, doc 14 §6): what they do
+// stays inside an action, or a number the sheet already shows. Any other published feat or heritage with no overlay
+// says its rules aren't read yet. Each entry's printed reason is in the comment.
+return [
+  // "Stride twice … you can make a melee Strike": all inside the action.
+  { entry_id: '60805fce-38a8-4df4-aec6-d1b289a6e18d', name: 'Sudden Charge' },
+  // "You immediately use the Raise a Shield action": the shield-raised AC is already on the sheet.
+  { entry_id: '720d754f-a20d-4e9b-9503-00bf372e6c6a', name: 'Reactive Shield' },
+];
+
+})();
+// Every overlay in pf2e/records (doc 14 §6), one default export per file. A record is added here by hand, since
+// nothing loads code at runtime (test/no-eval.test.js), and goja's bundle reads this list to find the files.
+
+const OVERLAYS = [character, skilledHuman, versatileHuman, ancientElf, arcticElf, cavernElf, seerElf, whisperElf, woodlandElf, aiuvarin, dhampir,
+  climbingAnimal, flyingAnimal, runningAnimal, swimmingAnimal, awakenedAnimal, fist, fistLegacy, ...shieldBash, ...animalAttacks, ...swimmingAnimalForms,
+  fighter, ...fighterFeatures, toughness, naturalAmbition];
+// Published feats and heritages reviewed as needing nothing on the sheet (fc82.39).
+const NO_RULES = noRules;
+
+return { OVERLAYS, NO_RULES };
 })();
 var Engine = { applyTemplate, applyTemplateResult, templateObject, applyOps, diff };
