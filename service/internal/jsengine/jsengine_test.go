@@ -94,8 +94,16 @@ func TestBareStringAbility(t *testing.T) {
 
 func TestEngineErrorIsReturned(t *testing.T) {
 	_, _, err := Apply(t.Context(), []byte(`{}`), []byte(`{}`), []byte(`null`), nil)
-	if err == nil || !strings.Contains(err.Error(), "creature has no stat_block") {
-		t.Errorf("err = %v, want the engine's own message", err)
+	if !errors.Is(err, ErrRefused) || !strings.HasSuffix(err.Error(), ": creature has no stat_block") {
+		t.Errorf("err = %v, want ErrRefused with the engine's own message and no stack", err)
+	}
+}
+
+// An engine that breaks has not refused anything.
+func TestTypeErrorIsNotARefusal(t *testing.T) {
+	_, _, err := Apply(t.Context(), []byte(`{"stat_block":{}}`), []byte(`{"monster_template":{"changes":[null]}}`), []byte(`null`), nil)
+	if err == nil || errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), "TypeError") {
+		t.Errorf("err = %v, want a TypeError that isn't ErrRefused", err)
 	}
 }
 
@@ -140,7 +148,7 @@ func TestSpellResolver(t *testing.T) {
 		t.Error("a swap without a resolver was accepted")
 	}
 	boom := errors.New("s3 is down")
-	if _, err := apply(func(context.Context, string) (map[string]any, error) { return nil, boom }); err == nil || errors.Is(err, template.ErrBadSelection) || !errors.Is(err, boom) {
+	if _, err := apply(func(context.Context, string) (map[string]any, error) { return nil, boom }); err == nil || errors.Is(err, template.ErrBadSelection) || errors.Is(err, ErrRefused) || !errors.Is(err, boom) {
 		t.Errorf("err = %v, want the resolver's", err)
 	}
 }
@@ -166,7 +174,7 @@ func TestTimeout(t *testing.T) {
 		},
 	} {
 		_, _, err := Apply(t.Context(), []byte(swapCreature), []byte(swapTemplate), []byte(swapSelection), find)
-		if err == nil || !strings.Contains(err.Error(), context.DeadlineExceeded.Error()) {
+		if err == nil || errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), context.DeadlineExceeded.Error()) {
 			t.Errorf("%s: err = %v, want deadline exceeded", name, err)
 		}
 	}
@@ -175,7 +183,7 @@ func TestTimeout(t *testing.T) {
 func TestPanicIsAnError(t *testing.T) {
 	_, _, err := Apply(t.Context(), []byte(swapCreature), []byte(swapTemplate), []byte(swapSelection),
 		func(context.Context, string) (map[string]any, error) { panic("boom") })
-	if err == nil || !strings.Contains(err.Error(), "boom") {
+	if err == nil || errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), "boom") {
 		t.Errorf("err = %v, want the panic", err)
 	}
 }

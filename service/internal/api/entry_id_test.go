@@ -172,7 +172,7 @@ func TestSharedGameIDWithoutTypeIsAConflict(t *testing.T) {
 // A spell swap can only mean the spell, so a game_id a feat shares with it still works.
 func TestSpellSwapToSharedGameIDTakesTheSpell(t *testing.T) {
 	entryIDRouter(t)
-	r := NewRouter(Config{JSTemplates: true, S3Client: &mockS3{objects: map[string][]byte{
+	r := NewRouter(Config{JSTemplates: true, CompareTemplates: true, S3Client: &mockS3{objects: map[string][]byte{
 		"json/spells/1.0/b/s.json": []byte(`{"name":"Shared Spell","aonid":8,"spell":{"rank":1,"traits":[{"name":"Air"}]}}`),
 	}}})
 	w := httptest.NewRecorder()
@@ -436,7 +436,7 @@ func TestTemplateApplyTakesEntryIDs(t *testing.T) {
 			{"operation":"select","target":"$.offense.offensive_actions[*].spells.spell_list[*].spells",
 			 "selection":{"type":"select","action":"replace","constraint":"air"}}]}]}}`, name)
 	}
-	router := NewRouter(Config{JSTemplates: true, S3Client: &mockS3{objects: map[string][]byte{
+	router := NewRouter(Config{JSTemplates: true, CompareTemplates: true, S3Client: &mockS3{objects: map[string][]byte{
 		"gust.json": spell("Gust of Wind"), "breeze.json": spell("Breeze"), "air.json": tmpl("Air"), "wind.json": tmpl("Wind"),
 	}}})
 	gust, breeze, air, wind := rowID(t, "gust"), rowID(t, "breeze"), rowID(t, "air"), rowID(t, "wind")

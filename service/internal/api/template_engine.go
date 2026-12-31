@@ -26,54 +26,67 @@ func ParseTemplateEngine(v string) (js bool, err error) {
 }
 
 // errOurs marks a failed apply that isn't the caller's doing, even when the template is the caller's: a spell that
-// can't be read, or a JS engine that fails where Go didn't.
+// can't be read, or a JS engine that breaks instead of refusing.
 var errOurs = errors.New("server-side failure")
 
-// applyTemplate applies a monster template with the configured engine. With
-// JSTemplates or CompareTemplates both engines run and any difference is logged.
-//
-// When JS serves, the creature and the patch document are both its own; Go still
-// decides which requests are bad ones.
-// ponytail: Go runs in every JS request only to be compared; drop it once staging
-// shows the patch documents match.
+// applyTemplate applies a monster template with the configured engine: JSTemplates picks which one answers. With
+// CompareTemplates the other one runs too and any difference is logged; it never changes the answer.
 func (h *handler) applyTemplate(ctx context.Context, creature map[string]any, tmpl template.TemplateJSON, selections []template.SelectionChoice, findSpell jsengine.SpellFinder) (*template.ApplyResult, error) {
-	var resolver template.SpellResolver
-	if findSpell != nil {
-		resolver = func(gameID string) (map[string]any, error) { return findSpell(ctx, gameID) }
+	var goRes *template.ApplyResult
+	var goErr error
+	var goTime time.Duration
+	if !h.cfg.JSTemplates || h.cfg.CompareTemplates {
+		var resolver template.SpellResolver
+		if findSpell != nil {
+			resolver = func(gameID string) (map[string]any, error) { return findSpell(ctx, gameID) }
+		}
+		start := time.Now()
+		goRes, goErr = template.ApplyWithSelectionsResolver(creature, tmpl, selections, resolver)
+		goTime = time.Since(start)
+		if !h.cfg.CompareTemplates {
+			return goRes, goErr
+		}
 	}
+
 	start := time.Now()
-	goRes, goErr := template.ApplyWithSelectionsResolver(creature, tmpl, selections, resolver)
-	if !h.cfg.JSTemplates && !h.cfg.CompareTemplates {
-		return goRes, goErr
-	}
-	goTime := time.Since(start)
-
-	start = time.Now()
-	jsRes, warnings, jsErr := runJSEngine(ctx, creature, tmpl, selections, findSpell)
+	jsRaw, warnings, jsErr := runJSEngine(ctx, creature, tmpl, selections, findSpell)
 	jsTime := time.Since(start)
-
-	var diff jsondiff.Patch
-	if goErr == nil && jsErr == nil {
-		// A JS result that can't be compared is a failed one.
-		diff, jsErr = diffResult(goRes, jsRes)
-	}
 	attrs := []any{
 		"engine_commit", jsengine.Commit,
 		"creature", creature["name"], "creature_id", creature["game-id"],
 		"template", tmpl.Name, "template_id", templateID(tmpl),
-		"go_ms", goTime.Milliseconds(), "js_ms", jsTime.Milliseconds(),
+		"js_ms", jsTime.Milliseconds(),
 		"js_warnings", clip(warnings), "selections", clip(selections),
 	}
-	logComparison(ctx, goErr, jsErr, diff, attrs)
 
-	if goErr != nil || !h.cfg.JSTemplates {
+	if h.cfg.CompareTemplates {
+		var diff jsondiff.Patch
+		cmpErr := jsErr
+		if goErr == nil && jsErr == nil {
+			// A JS result that can't be compared is a failed one.
+			diff, cmpErr = diffResult(goRes, jsRaw)
+		}
+		logComparison(ctx, goErr, cmpErr, diff, append(attrs, "go_ms", goTime.Milliseconds()))
+	} else if len(warnings) > 0 || jsErr != nil {
+		slog.WarnContext(ctx, "template engine failed or warned", append(attrs, "js_err", errText(jsErr))...)
+	}
+
+	if !h.cfg.JSTemplates {
 		return goRes, goErr
 	}
-	if jsErr != nil {
-		return nil, fmt.Errorf("%w: %w", errOurs, jsErr)
+	return jsResult(jsRaw, jsErr)
+}
+
+// jsResult is the JS engine's answer as Go's type. Only a bad selection or a refusal can be the caller's fault.
+func jsResult(raw []byte, err error) (*template.ApplyResult, error) {
+	if errors.Is(err, template.ErrBadSelection) || errors.Is(err, jsengine.ErrRefused) {
+		return nil, err
+	}
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", errOurs, err)
 	}
 	var res template.ApplyResult
-	if err := json.Unmarshal(jsRes, &res); err != nil {
+	if err := json.Unmarshal(raw, &res); err != nil {
 		return nil, fmt.Errorf("%w: js engine result: %w", errOurs, err)
 	}
 	return &res, nil

@@ -40,9 +40,9 @@ type Config struct {
 	// has auth yet (v28e). The ETag watcher covers refresh there.
 	LocalRoutes bool
 	// JSTemplates serves templates from the 521-engine JS engine instead of the
-	// Go one (TEMPLATE_ENGINE=js). Go still runs: see applyTemplate.
+	// Go one (TEMPLATE_ENGINE=js).
 	JSTemplates bool
-	// CompareTemplates runs the JS engine even when Go serves, and logs any
+	// CompareTemplates runs the engine that isn't serving too, and logs any
 	// difference. Staging and local dev set it.
 	CompareTemplates bool
 }
@@ -971,6 +971,10 @@ func (h *handler) applyTemplateInline(w http.ResponseWriter, r *http.Request) {
 
 	if body.Template != nil {
 		tmpl = *body.Template
+		if err := checkTemplateShape(tmpl); err != nil {
+			jsonError(w, err.Error(), http.StatusBadRequest)
+			return
+		}
 	} else if id := pickID(r, body.TemplateEntryID, body.TemplateGameID); id != "" {
 		fetched, err := h.fetchTemplateFromS3(w, r, id, body.TemplateVer, swapEdition(body.Creature, id, body.TemplateEntryID))
 		if err != nil {
@@ -988,6 +992,45 @@ func (h *handler) applyTemplateInline(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeTemplateResult(w, resp)
+}
+
+// checkTemplateShape refuses a caller's template that would break the JS engine instead of being refused by it: a null
+// change or effect, an effect with no target (a select needs none), or a replace with no value.
+func checkTemplateShape(tmpl template.TemplateJSON) error {
+	type rules struct {
+		Changes []*struct {
+			Effects []*struct {
+				Operation string          `json:"operation"`
+				Target    string          `json:"target"`
+				Value     json.RawMessage `json:"value"`
+				ValueFrom string          `json:"value_from"`
+			} `json:"effects"`
+		} `json:"changes"`
+	}
+	var doc struct {
+		Template rules `json:"monster_template"`
+		Family   rules `json:"monster_family"`
+	}
+	if err := json.Unmarshal(tmpl.Raw, &doc); err != nil {
+		return fmt.Errorf("invalid template: %w", err)
+	}
+	for i, c := range append(doc.Template.Changes, doc.Family.Changes...) {
+		if c == nil {
+			return fmt.Errorf("invalid template: change %d is null", i)
+		}
+		for j, e := range c.Effects {
+			if e == nil {
+				return fmt.Errorf("invalid template: change %d, effect %d is null", i, j)
+			}
+			if e.Target == "" && e.Operation != "select" {
+				return fmt.Errorf("invalid template: change %d, effect %d has no target", i, j)
+			}
+			if e.Operation == "replace" && e.Value == nil && e.ValueFrom == "" {
+				return fmt.Errorf("invalid template: change %d, effect %d has no value", i, j)
+			}
+		}
+	}
+	return nil
 }
 
 // applyError answers 400 for a bad selection, and for a template of the caller's own that can't be applied.

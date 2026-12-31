@@ -38,6 +38,10 @@ var timeout = 5 * time.Second
 // no limit, so the recursion would take all the memory there is.
 const maxCallStack = 10_000
 
+// ErrRefused marks a template or creature the engine would not apply: it threw a plain Error, saying why. Any other
+// failure (a TypeError, a timeout, a panic, a failed spell lookup) is a fault on our side.
+var ErrRefused = errors.New("the template can't be applied")
+
 // SpellFinder returns a spell document by game_id; nil, nil means there is none.
 type SpellFinder func(ctx context.Context, gameID string) (map[string]any, error)
 
@@ -61,7 +65,7 @@ const call = `(creature, template, selections, resolve, warn) =>
 // Every call gets a fresh runtime (about 2 ms): templates can come from the
 // request body, so nothing one leaves behind may reach the next request.
 func Apply(ctx context.Context, creature, tmpl, selections []byte, findSpell SpellFinder) (out []byte, warnings []string, err error) {
-	// A bug in the JS path must not take down a request Go has already answered.
+	// A bug in the JS path fails its own request, not the process.
 	defer func() {
 		if r := recover(); r != nil {
 			out, err = nil, fmt.Errorf("js engine panic: %v", r)
@@ -91,29 +95,32 @@ func Apply(ctx context.Context, creature, tmpl, selections []byte, findSpell Spe
 	v, err := apply(goja.Undefined(), vm.ToValue(string(creature)), vm.ToValue(string(tmpl)),
 		vm.ToValue(string(selections)), vm.ToValue(spellJSON(ctx, findSpell)), vm.ToValue(warn))
 	if err != nil {
-		if msg, ok := badSelection(err); ok {
-			return nil, warnings, fmt.Errorf("%w: %s", template.ErrBadSelection, msg)
-		}
-		return nil, warnings, fmt.Errorf("js engine: %w", err)
+		return nil, warnings, engineError(err)
 	}
 	return []byte(v.String()), warnings, nil
 }
 
-// badSelection is the engine's message when it threw an error with code
-// "bad_selection": the caller's mistake, so the caller gets to read it.
-func badSelection(err error) (msg string, ok bool) {
+// engineError sorts what the engine threw. The caller gets to read a bad selection's message and a refusal's, so
+// those carry the message alone, without a stack.
+func engineError(err error) error {
 	var ex *goja.Exception
-	if !errors.As(err, &ex) {
-		return "", false
+	if errors.As(err, &ex) {
+		if thrown, ok := ex.Value().(*goja.Object); ok {
+			prop := func(k string) string {
+				if v := thrown.Get(k); v != nil {
+					return v.String()
+				}
+				return ""
+			}
+			if prop("code") == "bad_selection" {
+				return fmt.Errorf("%w: %s", template.ErrBadSelection, strings.TrimPrefix(prop("message"), "bad selection: "))
+			}
+			if prop("name") == "Error" {
+				return fmt.Errorf("%w: %s", ErrRefused, prop("message"))
+			}
+		}
 	}
-	thrown, ok := ex.Value().(*goja.Object)
-	if !ok {
-		return "", false
-	}
-	if code := thrown.Get("code"); code == nil || code.String() != "bad_selection" {
-		return "", false
-	}
-	return strings.TrimPrefix(thrown.Get("message").String(), "bad selection: "), true
+	return fmt.Errorf("js engine: %w", err)
 }
 
 // spellJSON is findSpell for the JS side: the spell as JSON, or "" for none.
