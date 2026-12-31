@@ -2017,7 +2017,8 @@ components:
                   there only when one was picked, and the ids are those of the
                   entry applied (e.g. Silver Weapon). An id the entry lacks is
                   left out. The item's rarity trait becomes the material's when
-                  that is rarer.
+                  that is rarer. A scroll or wand takes its spell's rarity the
+                  same way.
                 type: object
               applied:
                 description: Label of the applied effect (variant name for runes)

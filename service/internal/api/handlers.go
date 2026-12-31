@@ -615,8 +615,11 @@ func (h *handler) applySpell(w http.ResponseWriter, r *http.Request, itemDoc map
 		}
 	}
 	h.applyMutation(w, itemDoc, "spell", spell.Name, func() error {
-		return itemapply.ApplySpell(itemDoc, holder.Attrs, spell.Name,
-			int64Deref(spell.AonID), rank, castRank, isCantrip)
+		if err := itemapply.ApplySpell(itemDoc, holder.Attrs, spell.Name,
+			int64Deref(spell.AonID), rank, castRank, isCantrip); err != nil {
+			return err
+		}
+		return itemapply.TakeSpellRarity(itemDoc, holder.Attrs, spell.Attrs)
 	})
 }
 
