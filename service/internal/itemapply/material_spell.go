@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -40,6 +41,7 @@ func ApplyMaterial(itemDoc map[string]any, ref Ref, materialAttrs json.RawMessag
 	var m struct {
 		Host         string                           `json:"material_use_host"`
 		GrantsTraits []string                         `json:"material_grants_traits"`
+		Traits       []string                         `json:"traits"` // the page's own
 		GradePrices  []eligibility.MaterialGradePrice `json:"material_use_grades"`
 	}
 	if err := json.Unmarshal(materialAttrs, &m); err != nil {
@@ -69,6 +71,11 @@ func ApplyMaterial(itemDoc map[string]any, ref Ref, materialAttrs json.RawMessag
 		present[strings.ToLower(name)] = true
 		kept = append(kept, t)
 	}
+
+	// A use page ("Silver Weapon") has the material's rarity as its own trait and grants
+	// none; only the material's page lists what it grants (ufatr).
+	rarities := slices.DeleteFunc(m.Traits, func(t string) bool { return !isRarity(t) })
+	m.GrantsTraits = append(m.GrantsTraits, rarities...)
 
 	// Granted non-rarity traits union in; the granted rarity competes for the max.
 	winner, grantedRarity := itemRarity, false

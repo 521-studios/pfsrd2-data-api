@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -143,6 +144,34 @@ func TestApplyMaterial_NoFabricatedCommonRarity(t *testing.T) {
 	}
 	if !traitNames(item2)["Rare"] {
 		t.Error("a granted rarity should be applied even when the item had none")
+	}
+}
+
+// A use page grants nothing: its rarity is its own trait (ufatr).
+func TestApplyMaterial_RarityOfTheUsePage(t *testing.T) {
+	for _, c := range []struct{ item, page, want []string }{
+		{nil, []string{"Uncommon"}, []string{"Uncommon"}},
+		{[]string{"Uncommon", "Versatile"}, []string{"Rare"}, []string{"Versatile", "Rare"}},
+		{[]string{"Unique"}, []string{"Rare"}, []string{"Unique"}},
+		{[]string{"Versatile"}, []string{"Consumable", "Rare"}, []string{"Versatile", "Rare"}}, // only its rarity
+		{[]string{"Versatile"}, nil, []string{"Versatile"}},
+	} {
+		traits := []any{}
+		for _, n := range c.item {
+			traits = append(traits, map[string]any{"name": n})
+		}
+		item := map[string]any{"stat_block": map[string]any{"traits": traits}}
+		attrs, _ := json.Marshal(map[string]any{"material_use_host": "weapon", "traits": c.page})
+		if err := ApplyMaterial(item, Ref{}, attrs, eligibility.ItemFacts{Host: "weapon"}, MaterialPick{}); err != nil {
+			t.Fatal(err)
+		}
+		got := []string{}
+		for _, x := range item["stat_block"].(map[string]any)["traits"].([]any) {
+			got = append(got, x.(map[string]any)["name"].(string))
+		}
+		if !slices.Equal(got, c.want) {
+			t.Errorf("%v made from %v: traits %v, want %v", c.item, c.page, got, c.want)
+		}
 	}
 }
 
