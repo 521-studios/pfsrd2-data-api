@@ -161,7 +161,6 @@ func spellJSON(ctx context.Context, findSpell SpellFinder) func(string) (string,
 	}
 }
 
-// recordsJSON is findRecord for the JS side: a ref as JSON in, a JSON list of documents out.
 func recordsJSON(ctx context.Context, findRecord RecordFinder) func(string) (string, error) {
 	return func(refJSON string) (string, error) {
 		if findRecord == nil {
