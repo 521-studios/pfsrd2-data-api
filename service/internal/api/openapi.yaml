@@ -1850,10 +1850,19 @@ components:
                 type: string
               answer:
                 description: The answer as it was sent
+        missing:
+          description: |
+            The parts this choice takes from a deity that the picked one has nothing for.
+            A part with a question is never listed. Left out when there are none.
+          type: array
+          items:
+            type: string
+            enum: [alignment, sanctification, font, cantrip, domains, weapon]
+          example: [domains, weapon]
         replaced_by:
           description: |
-            Id of the choice whose deity decides this one. An answer to this one isn't
-            applied.
+            Id of the choice whose deity decides this one. Set only when the request
+            answers this one too; that answer isn't applied.
           type: string
           example: c7/e0
 
