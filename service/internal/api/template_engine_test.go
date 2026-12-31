@@ -147,13 +147,20 @@ func TestJSEngineFailure(t *testing.T) {
 func TestBadTemplateStatus(t *testing.T) {
 	setupTestDB(t)
 	insertEntry(t, "gust", "spells", "Gust of Wind", "json/spells/1.3/b/gust.json", "remastered", `{}`)
+	insertEntry(t, "corrupt", "spells", "Corrupt", "json/spells/1.3/b/corrupt.json", "remastered", `{}`)
 	const bad = `{"name":"Bad","monster_template":{"changes":[{"text":"x","effects":[{"operation":"add_strike","target":"$.offense.offensive_actions","item":{"weapon":"maw","copy":"best"}}]}]}}`
 	const creature = `{"creature":{"name":"x","stat_block":{"offense":{"offensive_actions":[]}}},`
-	// The spell's file isn't there, so reading it fails.
-	stored := &mockS3{objects: map[string][]byte{"json/monster_templates/1.0/monster_core/elite.json": []byte(bad)}}
-	swap, err := io.ReadAll(swapRequest(t, "gust").Body)
-	if err != nil {
-		t.Fatal(err)
+	// Gust's file isn't there.
+	stored := &mockS3{objects: map[string][]byte{
+		"json/monster_templates/1.0/monster_core/elite.json": []byte(bad),
+		"json/spells/1.3/b/corrupt.json":                     []byte(`not json`),
+	}}
+	swap := func(spell string) string {
+		b, err := io.ReadAll(swapRequest(t, spell).Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
 	}
 	for _, js := range []bool{false, true} {
 		r := NewRouter(Config{JSTemplates: js, S3Client: stored})
@@ -163,7 +170,8 @@ func TestBadTemplateStatus(t *testing.T) {
 		}{
 			{"the caller's template", creature + `"template":` + bad + `}`, "item.copy is not highest or agile", http.StatusBadRequest},
 			{"our template", creature + `"template_game_id":"MonsterTemplates:22"}`, `"internal error"`, http.StatusInternalServerError},
-			{"the caller's template, but we can't read the spell", string(swap), `"internal error"`, http.StatusInternalServerError},
+			{"the caller's template, but we can't read the spell", swap("gust"), `"internal error"`, http.StatusInternalServerError},
+			{"the caller's template, but the spell's file is corrupt", swap("corrupt"), `"internal error"`, http.StatusInternalServerError},
 		} {
 			logs := captureLogs(t)
 			w := httptest.NewRecorder()
