@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"sync"
 	"time"
@@ -29,6 +30,14 @@ var Commit = func() string {
 var program = sync.OnceValues(func() (*goja.Program, error) {
 	return goja.Compile("engine.js", source, false)
 })
+
+// Prepare compiles engine.js, which the first Apply otherwise waits for: half a second
+// or more at Lambda's CPU share (pxwrf). An Apply that comes sooner waits for this one.
+func Prepare() {
+	start := time.Now()
+	_, err := program()
+	slog.Info("js engine compiled", "ms", time.Since(start).Milliseconds(), "err", err)
+}
 
 // timeout stops a template that never finishes; a normal one takes milliseconds.
 // Tests shorten it.
