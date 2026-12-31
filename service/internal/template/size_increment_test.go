@@ -18,7 +18,7 @@ func applySize(t *testing.T, size string, steps any) map[string]any {
 		Target:    "$.creature_type.size",
 		Value:     steps,
 	}
-	if err := applyEffectGroup(sb, []Effect{eff}); err != nil {
+	if err := applyGroupAlone(sb, []Effect{eff}); err != nil {
 		t.Fatalf("applyEffectGroup: %v", err)
 	}
 	return sb["creature_type"].(map[string]any)
@@ -61,7 +61,7 @@ func TestSizeIncrementUnknownSize(t *testing.T) {
 		"creature_type": map[string]any{"size": "Colossal", "traits": []any{}},
 	}
 	eff := Effect{Operation: "size_increment", Target: "$.creature_type.size", Value: 1}
-	if err := applyEffectGroup(sb, []Effect{eff}); err == nil {
+	if err := applyGroupAlone(sb, []Effect{eff}); err == nil {
 		t.Fatal("expected error for unknown size")
 	}
 }
@@ -71,7 +71,7 @@ func TestSizeIncrementFractionalSteps(t *testing.T) {
 		"creature_type": map[string]any{"size": "Small", "traits": []any{}},
 	}
 	eff := Effect{Operation: "size_increment", Target: "$.creature_type.size", Value: 0.5}
-	if err := applyEffectGroup(sb, []Effect{eff}); err == nil {
+	if err := applyGroupAlone(sb, []Effect{eff}); err == nil {
 		t.Fatal("expected error for fractional steps")
 	}
 }

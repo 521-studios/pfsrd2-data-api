@@ -101,7 +101,7 @@ func TestSetReach_ReducesReachTraitOnMeleeAttack(t *testing.T) {
 		Target:    "$.offense.offensive_actions[*].attack",
 		Value:     float64(5),
 	}
-	if err := applyEffectGroup(sb, []Effect{eff}); err != nil {
+	if err := applyGroupAlone(sb, []Effect{eff}); err != nil {
 		t.Fatalf("applyEffectGroup: %v", err)
 	}
 	oa := sb["offense"].(map[string]any)["offensive_actions"].([]any)
@@ -154,7 +154,7 @@ func TestSetReach_TextUntouched(t *testing.T) {
 		Target:    "$.offense.offensive_actions[*].attack",
 		Value:     float64(5),
 	}
-	if err := applyEffectGroup(sb, []Effect{eff}); err != nil {
+	if err := applyGroupAlone(sb, []Effect{eff}); err != nil {
 		t.Fatalf("applyEffectGroup: %v", err)
 	}
 	tr := sb["offense"].(map[string]any)["offensive_actions"].([]any)[0].(map[string]any)["attack"].(map[string]any)["traits"].([]any)[0].(map[string]any)
@@ -227,7 +227,7 @@ func TestSetReach_BaselineFormSynthesizesAndLowers(t *testing.T) {
 		Value:     map[string]any{"baseline": float64(0), "notable": float64(5)},
 		Item:      reachTraitItem(),
 	}
-	if err := applyEffectGroup(sb, []Effect{eff}); err != nil {
+	if err := applyGroupAlone(sb, []Effect{eff}); err != nil {
 		t.Fatalf("applyEffectGroup: %v", err)
 	}
 	oa := sb["offense"].(map[string]any)["offensive_actions"].([]any)
@@ -272,7 +272,7 @@ func TestSetReach_BaselineFormSynthesizedCopiesAreIndependent(t *testing.T) {
 		Value:     map[string]any{"baseline": float64(0), "notable": float64(5)},
 		Item:      reachTraitItem(),
 	}
-	if err := applyEffectGroup(sb, []Effect{eff}); err != nil {
+	if err := applyGroupAlone(sb, []Effect{eff}); err != nil {
 		t.Fatalf("applyEffectGroup: %v", err)
 	}
 	first := oa[0].(map[string]any)["attack"].(map[string]any)["traits"].([]any)[0].(map[string]any)
@@ -308,7 +308,7 @@ func TestSetReach_BaselineFormOnlyLowers(t *testing.T) {
 		Value:     map[string]any{"baseline": float64(0), "notable": float64(5)},
 		Item:      reachTraitItem(),
 	}
-	if err := applyEffectGroup(sb, []Effect{eff}); err != nil {
+	if err := applyGroupAlone(sb, []Effect{eff}); err != nil {
 		t.Fatalf("applyEffectGroup: %v", err)
 	}
 	traits := sb["offense"].(map[string]any)["offensive_actions"].([]any)[0].(map[string]any)["attack"].(map[string]any)["traits"].([]any)
@@ -538,7 +538,7 @@ func TestApplyEffect_ShapeSentinelWarnSkips(t *testing.T) {
 		Item:      map[string]any{"movement_type": "burrow", "name": "burrow", "subtype": "speed", "type": "stat_block_section"},
 		ValueFrom: "$.offense.offensive_actions[*].attack.damage | min",
 	}
-	if err := applyEffectGroup(sb, []Effect{eff}); err != nil {
+	if err := applyGroupAlone(sb, []Effect{eff}); err != nil {
 		t.Fatalf("shape mismatch must warn-skip, got %v", err)
 	}
 	mv := sb["offense"].(map[string]any)["speed"].(map[string]any)["movement"].([]any)
@@ -558,7 +558,7 @@ func TestSetReach_NeverRaisesReach(t *testing.T) {
 		}},
 	}
 	eff := Effect{Operation: "set_reach", Target: "$.offense.offensive_actions[*].attack", Value: float64(5)}
-	if err := applyEffectGroup(sb, []Effect{eff}); err != nil {
+	if err := applyGroupAlone(sb, []Effect{eff}); err != nil {
 		t.Fatalf("applyEffectGroup: %v", err)
 	}
 	tr := sb["offense"].(map[string]any)["offensive_actions"].([]any)[0].(map[string]any)["attack"].(map[string]any)["traits"].([]any)[0].(map[string]any)

@@ -368,6 +368,7 @@ func applyChange(statBlock map[string]any, change Change, pool []any, sections [
 		return err
 	}
 	oldLevel, _ := resolveScalar(statBlock, "$.creature_type.level")
+	var texts textBatch
 	for _, effects := range groupEffects(change.Effects) {
 		// add_items is special — it draws items from the template's ability
 		// pool. Grouping is keyed by target+operation, so an add_items group
@@ -380,11 +381,13 @@ func applyChange(statBlock map[string]any, change Change, pool []any, sections [
 		}
 		// Before the next group, so that an item it adds isn't moved as well.
 		level, hadLevel := creatureLevel(statBlock)
-		if err := applyEffectGroup(statBlock, effects); err != nil {
+		if err := applyEffectGroup(statBlock, effects, &texts); err != nil {
 			return err
 		}
+		texts.flushOthers()
 		moveLevelValues(statBlock, level, hadLevel)
 	}
+	texts.flush()
 	shiftKnowledgeDCs(statBlock, oldLevel)
 	return nil
 }
@@ -399,7 +402,7 @@ func isAccumulatingOp(op string) bool {
 // For accumulating ops (add_item, remove_item, add_modifier), all matching
 // effects apply. For others (adjustment, replace), conditionals form a
 // first-match chain.
-func applyEffectGroup(statBlock map[string]any, effects []Effect) error {
+func applyEffectGroup(statBlock map[string]any, effects []Effect, texts *textBatch) error {
 	if len(effects) == 0 {
 		return nil
 	}
@@ -408,14 +411,14 @@ func applyEffectGroup(statBlock map[string]any, effects []Effect) error {
 	hasWildcard := containsWildcard(target)
 
 	if hasWildcard {
-		return applyWildcardEffects(statBlock, effects)
+		return applyWildcardEffects(statBlock, effects, texts)
 	}
 
 	// Check if these effects accumulate or are first-match
 	if isAccumulatingOp(effects[0].Operation) {
 		for _, eff := range effects {
 			if evaluateConditional(statBlock, eff.Conditional, -1) {
-				if err := applySingleEffect(statBlock, eff, -1); err != nil {
+				if err := applySingleEffect(statBlock, eff, texts); err != nil {
 					return err
 				}
 			}
@@ -426,7 +429,7 @@ func applyEffectGroup(statBlock map[string]any, effects []Effect) error {
 	// Non-accumulating: evaluate conditional chain, first match wins
 	for _, eff := range effects {
 		if evaluateConditional(statBlock, eff.Conditional, -1) {
-			return applySingleEffect(statBlock, eff, -1)
+			return applySingleEffect(statBlock, eff, texts)
 		}
 	}
 	return nil
@@ -434,7 +437,7 @@ func applyEffectGroup(statBlock map[string]any, effects []Effect) error {
 
 // applyWildcardEffects handles effects with [*] targets. For damage effects,
 // the conditional is evaluated per-element (correlated wildcards).
-func applyWildcardEffects(statBlock map[string]any, effects []Effect) error {
+func applyWildcardEffects(statBlock map[string]any, effects []Effect, texts *textBatch) error {
 	target := effects[0].Target
 
 	// Resolve the target to get all matching locations
@@ -468,13 +471,11 @@ func applyWildcardEffects(statBlock map[string]any, effects []Effect) error {
 
 	accumulating := isAccumulatingOp(effects[0].Operation)
 
-	var texts textBatch
 	for _, rv := range resolved {
-		if err := applyToElement(statBlock, rv, effects, accumulating, &texts); err != nil {
+		if err := applyToElement(statBlock, rv, effects, accumulating, texts); err != nil {
 			return err
 		}
 	}
-	texts.flush()
 
 	// Clean up empty arrays that were created but never populated
 	for _, rv := range resolved {
@@ -583,7 +584,7 @@ func withComputedValue(statBlock map[string]any, eff Effect) (Effect, bool, erro
 }
 
 // applySingleEffect resolves the target and applies the operation.
-func applySingleEffect(statBlock map[string]any, eff Effect, arrayIdx int) error {
+func applySingleEffect(statBlock map[string]any, eff Effect, texts *textBatch) error {
 	eff, skip, err := withComputedValue(statBlock, eff)
 	if err != nil || skip {
 		return err
@@ -594,13 +595,11 @@ func applySingleEffect(statBlock map[string]any, eff Effect, arrayIdx int) error
 		return fmt.Errorf("resolve %q: %w", eff.Target, err)
 	}
 
-	var texts textBatch
 	for _, rv := range resolved {
-		if err := applyOperation(statBlock, rv, eff, &texts); err != nil {
+		if err := applyOperation(statBlock, rv, eff, texts); err != nil {
 			return err
 		}
 	}
-	texts.flush()
 	return nil
 }
 
@@ -914,10 +913,21 @@ type textEdit struct {
 	dcs, others map[string]string
 }
 
-// textBatch holds the text rewrites of one effect group. They are applied
-// together, in one pass per field, so that a number one of them writes isn't
-// rewritten by the next: Elite on saves of DC 27 and 29 must not give 31 twice.
-type textBatch []*textEdit
+// textBatch holds the text rewrites of one change. They are applied together,
+// in one pass per field, so that a number one of them writes isn't rewritten by
+// the next: Elite on saves of DC 27 and 29 must not give 31 twice. DCs wait for
+// the end of the change, since an ability's saves and its checks are separate
+// effects; other numbers are written after each effect group (1n2za).
+type textBatch struct {
+	edits []*textEdit
+	moved []movedDC
+}
+
+// movedDC is a DC this change has moved, by the entry it stands in.
+type movedDC struct {
+	entry    map[string]any
+	was, now float64
+}
 
 // add queues the rewrite of oldVal in the text of the changed number's parent
 // and of every map above it on the target path. Only display text is touched
@@ -927,6 +937,9 @@ func (b *textBatch) add(statBlock map[string]any, target string, rv ResolvedValu
 		return
 	}
 	isDC := rv.Key == "dc"
+	if isDC {
+		oldVal = b.printed(rv.Parent, oldVal, newVal)
+	}
 	for _, m := range collectAncestorMaps(statBlock, target, rv.Parent) {
 		for key := range m {
 			if displayTextKeys[key] || isDC && dcTextKeys[key] {
@@ -934,6 +947,29 @@ func (b *textBatch) add(statBlock map[string]any, target string, rv ResolvedValu
 			}
 		}
 	}
+}
+
+// printed records that entry's DC goes from old to now, and returns the DC its text
+// still has: when an earlier effect of this change moved it, the one before that,
+// whose rewrites are dropped for the caller to queue again.
+func (b *textBatch) printed(entry any, old, now float64) float64 {
+	for i := range b.moved {
+		mv := &b.moved[i]
+		if !sameMap(entry, mv.entry) {
+			continue
+		}
+		for _, e := range b.edits {
+			if e.dcs[formatNum(mv.was)] == formatNum(mv.now) {
+				delete(e.dcs, formatNum(mv.was))
+			}
+		}
+		mv.now = now
+		return mv.was
+	}
+	if m, ok := entry.(map[string]any); ok {
+		b.moved = append(b.moved, movedDC{m, old, now})
+	}
+	return old
 }
 
 // queue adds old → new to the rewrites of m[key]. The first new value for an
@@ -950,22 +986,36 @@ func (b *textBatch) queue(m map[string]any, key string, isDC bool, old, new stri
 }
 
 func (b *textBatch) edit(m map[string]any, key string) *textEdit {
-	for _, e := range *b {
+	for _, e := range b.edits {
 		if e.key == key && sameMap(e.m, m) {
 			return e
 		}
 	}
 	e := &textEdit{m, key, map[string]string{}, map[string]string{}}
-	*b = append(*b, e)
+	b.edits = append(b.edits, e)
 	return e
 }
 
-func (b textBatch) flush() {
-	for _, e := range b {
-		if s, ok := e.m[e.key].(string); ok {
-			e.m[e.key] = replaceNumbers(s, e.dcs, e.others)
-		}
+// flush writes every rewrite.
+func (b *textBatch) flush() {
+	for _, e := range b.edits {
+		e.write(e.dcs)
 	}
+	*b = textBatch{}
+}
+
+// flushOthers writes the rewrites of all numbers but DCs.
+func (b *textBatch) flushOthers() {
+	for _, e := range b.edits {
+		e.write(nil)
+	}
+}
+
+func (e *textEdit) write(dcs map[string]string) {
+	if s, ok := e.m[e.key].(string); ok && len(dcs)+len(e.others) > 0 {
+		e.m[e.key] = replaceNumbers(s, dcs, e.others)
+	}
+	clear(e.others)
 }
 
 // replaceNumbers swaps each whole number in s for its new one: from dcs where it is a DC, else from others.

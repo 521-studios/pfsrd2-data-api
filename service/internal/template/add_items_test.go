@@ -366,7 +366,7 @@ func TestValueFromSpeedItemGetsNamed(t *testing.T) {
 		ValueFrom: "$.offense.speed.movement[?(@.movement_type=='walk')].value / 2",
 		Minimum:   floatPtr(15),
 	}
-	if err := applyEffectGroup(sb, []Effect{eff}); err != nil {
+	if err := applyGroupAlone(sb, []Effect{eff}); err != nil {
 		t.Fatalf("applyEffectGroup: %v", err)
 	}
 	mv := sb["offense"].(map[string]any)["speed"].(map[string]any)["movement"].([]any)
@@ -398,7 +398,7 @@ func TestValueFromWalkSpeedNameIsBare(t *testing.T) {
 		ValueFrom: "$.offense.speed.movement[?(@.movement_type=='swim')].value / 2",
 		Minimum:   floatPtr(15),
 	}
-	if err := applyEffectGroup(sb, []Effect{eff}); err != nil {
+	if err := applyGroupAlone(sb, []Effect{eff}); err != nil {
 		t.Fatalf("applyEffectGroup: %v", err)
 	}
 	mv := sb["offense"].(map[string]any)["speed"].(map[string]any)["movement"].([]any)
@@ -518,7 +518,7 @@ func TestAddItem_CreatesMissingTargetArray(t *testing.T) {
 		Item: map[string]any{"movement_type": "swim", "name": "swim 15 feet",
 			"subtype": "speed", "type": "stat_block_section", "value": float64(15)},
 	}
-	if err := applyEffectGroup(sb, []Effect{eff}); err != nil {
+	if err := applyGroupAlone(sb, []Effect{eff}); err != nil {
 		t.Fatalf("applyEffectGroup: %v", err)
 	}
 	mv := sb["offense"].(map[string]any)["speed"].(map[string]any)["movement"].([]any)

@@ -37,7 +37,7 @@ func TestAdjustmentMaximumClampsAndSyncsText(t *testing.T) {
 				Value:     float64(3),
 				Maximum:   tc.maximum,
 			}
-			if err := applyEffectGroup(sb, []Effect{eff}); err != nil {
+			if err := applyGroupAlone(sb, []Effect{eff}); err != nil {
 				t.Fatalf("applyEffectGroup: %v", err)
 			}
 			h := sb["defense"].(map[string]any)["hitpoints"].(map[string]any)["hardness"].(map[string]any)
@@ -60,7 +60,7 @@ func TestAdjustmentMaximumClampsArrayElements(t *testing.T) {
 	}
 	eff := Effect{Operation: "adjustment", Target: "$.offense.attacks.bonuses",
 		Value: float64(3), Maximum: &max8}
-	if err := applyEffectGroup(sb, []Effect{eff}); err != nil {
+	if err := applyGroupAlone(sb, []Effect{eff}); err != nil {
 		t.Fatalf("applyEffectGroup: %v", err)
 	}
 	got := sb["offense"].(map[string]any)["attacks"].(map[string]any)["bonuses"].([]any)

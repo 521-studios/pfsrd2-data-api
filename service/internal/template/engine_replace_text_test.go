@@ -21,7 +21,7 @@ func TestReplaceSyncsSiblingText(t *testing.T) {
 		Value:       float64(20),
 		Conditional: "$.offense.speed.movement[?(@.movement_type=='walk')].value > 20",
 	}
-	if err := applyEffectGroup(sb, []Effect{eff}); err != nil {
+	if err := applyGroupAlone(sb, []Effect{eff}); err != nil {
 		t.Fatalf("applyEffectGroup: %v", err)
 	}
 	m := sb["offense"].(map[string]any)["speed"].(map[string]any)["movement"].([]any)[0].(map[string]any)
@@ -47,7 +47,7 @@ func TestReplaceNonNumericUntouched(t *testing.T) {
 		Target:    "$.offense.speed.movement[?(@.movement_type=='walk')].name",
 		Value:     "hover 25 feet",
 	}
-	if err := applyEffectGroup(sb, []Effect{eff}); err != nil {
+	if err := applyGroupAlone(sb, []Effect{eff}); err != nil {
 		t.Fatalf("applyEffectGroup: %v", err)
 	}
 	m := sb["offense"].(map[string]any)["speed"].(map[string]any)["movement"].([]any)[0].(map[string]any)
@@ -73,7 +73,7 @@ func TestReplaceTextSyncScopedToMatchedElement(t *testing.T) {
 		Target:    "$.offense.speed.movement[?(@.movement_type=='walk')].value",
 		Value:     float64(20),
 	}
-	if err := applyEffectGroup(sb, []Effect{eff}); err != nil {
+	if err := applyGroupAlone(sb, []Effect{eff}); err != nil {
 		t.Fatalf("applyEffectGroup: %v", err)
 	}
 	mv := sb["offense"].(map[string]any)["speed"].(map[string]any)["movement"].([]any)
@@ -104,7 +104,7 @@ func TestAdjustmentThroughFilterSyncsText(t *testing.T) {
 		Target:    "$.offense.speed.movement[?(@.movement_type=='walk')].value",
 		Value:     float64(-10),
 	}
-	if err := applyEffectGroup(sb, []Effect{eff}); err != nil {
+	if err := applyGroupAlone(sb, []Effect{eff}); err != nil {
 		t.Fatalf("applyEffectGroup: %v", err)
 	}
 	m := sb["offense"].(map[string]any)["speed"].(map[string]any)["movement"].([]any)[0].(map[string]any)
