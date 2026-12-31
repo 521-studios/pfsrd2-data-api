@@ -116,6 +116,48 @@ func TestLevelValue(t *testing.T) {
 	}
 }
 
+// The cases of 521-engine's test of the same name in test/templates.test.js (jkjej).
+func TestOnlyTheMarkedNumberMovesInItsText(t *testing.T) {
+	cases := map[string]string{
+		"fire 6": "fire 7", "fast healing 6 (within 6 feet of ash)": "fast healing 7 (within 6 feet of ash)",
+		"regains 6 HP for 6 rounds, 6 HP at most": "regains 7 HP for 6 rounds, 7 HP at most",
+		"6": "7", "6, not 16": "7, not 16", "6.": "7.", "+6": "+7", "6/12": "7/12", "6 (DC 6)": "7 (DC 6)",
+		"6 damage each round": "7 damage each round", "6 damage, DC 16, then 6": "7 damage, DC 16, then 7", "1d6+6": "1d6+7",
+		"6 footmen": "7 footmen", "6stone": "7stone", // no unit, no ordinal
+	}
+	for _, stays := range []string{
+		"within 6 feet", "a 6-foot aura", "a 6-foot-wide line", "6 ft.", "6 miles", "for 6 rounds", "6 minutes", "6 hours",
+		"6-hour rest", "6 days", "6 squares", "6 or 12 feet", "6 to 9 rounds", "6d6 fire", "1d6 fire", "2d6+6d8",
+		"the 6th round", "level 6", "levels 6 and up", "6th-level", "DC 6", "DC 15/6", "the DC to Escape is 6",
+		"a DC 6 flat check", "AC 6", "6.5", "1.6", "6,000", "1,6000", "16", "60", "6%",
+		"6 turns", "6 seconds", "6 weeks", "6 months", "6 years", "6-turn", "6-second", "6-week", "6-month", "6-year",
+		"6-12 feet", "6–12 feet", "6/12 feet", "6 or 9 or 12 feet", "a d6", "Level 6", "6 Feet",
+	} {
+		cases[stays] = stays
+	}
+	run := func(level, by, text string) string {
+		t.Helper()
+		hp := `{"resistances":[{"name":"` + text + `","value":` + level + `,"text":"` + text + `","formula":"` + text + `","level_value":{"times":1}}]}`
+		sb, err := applyLevelValue(t, `{"level":`+level+`}`, hp, lvUp(by))
+		if err != nil {
+			t.Fatal(err)
+		}
+		entry := sb["defense"].(map[string]any)["hitpoints"].([]any)[0].(map[string]any)["resistances"].([]any)[0].(map[string]any)
+		if entry["name"] != entry["text"] || entry["formula"] != entry["text"] {
+			t.Errorf("%q: name %q, text %q, formula %q", text, entry["name"], entry["text"], entry["formula"])
+		}
+		return entry["text"].(string)
+	}
+	for text, want := range cases {
+		if got := run("6", "1", text); got != want {
+			t.Errorf("%q became %q, want %q", text, got, want)
+		}
+	}
+	if got := run("7", "-1", "fire 7, 7 feet"); got != "fire 6, 7 feet" {
+		t.Errorf("down a level: %q", got)
+	}
+}
+
 // An embedded family's options aren't on the creature, so a level change leaves them alone.
 func TestLevelValueSkipsTheEmbeddedFamily(t *testing.T) {
 	const family = `{"options":[{"name":"all","value":7,"level_value":{"times":1}}]}`

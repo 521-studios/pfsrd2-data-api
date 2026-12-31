@@ -970,13 +970,25 @@ func (b textBatch) flush() {
 
 // replaceNumbers swaps each whole number in s for its new one: from dcs where it is a DC, else from others.
 func replaceNumbers(s string, dcs, others map[string]string) string {
-	var olds []string
-	for _, news := range []map[string]string{dcs, others} {
-		for old := range news {
-			olds = append(olds, regexp.QuoteMeta(old))
+	olds := slices.AppendSeq(slices.Collect(maps.Keys(dcs)), maps.Keys(others))
+	return rewriteNumbers(s, olds, func(old, before, after string) (string, bool) {
+		news := others
+		if isDCAt(before, after) {
+			news = dcs
 		}
+		now, ok := news[old]
+		return now, ok
+	})
+}
+
+// rewriteNumbers offers rewrite each of olds that stands in s as a whole number, with what is before and after it, and
+// writes what it returns; on false the number stays.
+func rewriteNumbers(s string, olds []string, rewrite func(old, before, after string) (string, bool)) string {
+	quoted := make([]string, len(olds))
+	for i, old := range olds {
+		quoted[i] = regexp.QuoteMeta(old)
 	}
-	pattern := regexp.MustCompile(`[^\d](` + strings.Join(olds, "|") + `)(?:$|[^\d])`)
+	pattern := regexp.MustCompile(`[^\d](` + strings.Join(quoted, "|") + `)(?:$|[^\d])`)
 	s = " " + s // so a number at the start has something before it
 	var out strings.Builder
 	done := 0 // s up to here is in out
@@ -986,12 +998,8 @@ func replaceNumbers(s string, dcs, others map[string]string) string {
 			return (out.String() + s[done:])[1:]
 		}
 		start, end := at+m[2], at+m[3]
-		news := others
-		if isDCAt(s[:start], s[end:]) {
-			news = dcs
-		}
-		if n, ok := news[s[start:end]]; ok {
-			out.WriteString(s[done:start] + n)
+		if now, ok := rewrite(s[start:end], s[:start], s[end:]); ok {
+			out.WriteString(s[done:start] + now)
 			done = end
 		}
 		at = end // not past the character after it, so "27/29" finds both

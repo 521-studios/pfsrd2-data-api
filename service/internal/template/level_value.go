@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"maps"
 	"math"
+	"regexp"
 	"slices"
 )
 
@@ -130,19 +131,16 @@ func moveLevelValues(statBlock map[string]any, from float64, hadLevel bool) {
 	if !ok || !hadLevel || from == to {
 		return
 	}
-	var texts textBatch
-	move := func(m map[string]any) { moveLevelValue(m, from, to, &texts) }
 	onCreature := maps.Clone(statBlock)
 	if ct, ok := statBlock["creature_type"].(map[string]any); ok {
 		ct = maps.Clone(ct)
 		delete(ct, "family")
 		onCreature["creature_type"] = ct
 	}
-	eachMarked(onCreature, move)
-	texts.flush()
+	eachMarked(onCreature, func(m map[string]any) { moveLevelValue(m, from, to) })
 }
 
-func moveLevelValue(m map[string]any, from, to float64, texts *textBatch) {
+func moveLevelValue(m map[string]any, from, to float64) {
 	lv, err := readLevelValue(m)
 	old, isNumber := numericItemValue(m)
 	if err != nil || !isNumber {
@@ -154,12 +152,27 @@ func moveLevelValue(m map[string]any, from, to float64, texts *textBatch) {
 		return
 	}
 	m["value"] = moved
-	for key := range m {
-		if displayTextKeys[key] {
-			texts.queue(m, key, false, formatNum(old), formatNum(moved))
+	for key := range displayTextKeys {
+		if s, ok := m[key].(string); ok {
+			m[key] = moveMarkedNumber(s, formatNum(old), formatNum(moved))
 		}
 	}
 }
+
+// moveMarkedNumber writes now for old in a marked item's own text, except where an equal number is something else's
+// (jkjej): a distance, a duration, dice, an ordinal, a level, a percentage, a DC (a flat check's too), an AC, or part of
+// a longer number ("6.5", "6,000"). 521-engine's pf2e/level.js has the same patterns.
+func moveMarkedNumber(s, old, now string) string {
+	return rewriteNumbers(s, []string{old}, func(_, before, after string) (string, bool) {
+		other := otherBefore.MatchString(before) || otherAfter.MatchString(after) || dcLead.MatchString(before)
+		return now, !other
+	})
+}
+
+var (
+	otherBefore = regexp.MustCompile(`(?i)(?:\d[.,]|\dd|\bd|\b(?:levels?|AC) )$`)
+	otherAfter  = regexp.MustCompile(`(?i)^(?:[.,]\d|d\d|%|(?:st|nd|rd|th)\b|(?:(?: (?:to|or) |[-–/])\d+)*[ -](?:f(?:oo|ee)?t|miles?|squares?|rounds?|turns?|seconds?|minutes?|hours?|days?|weeks?|months?|years?)\b)`)
+)
 
 // mergeMarked merges item into el, an entry it matches, when either has a mark; it reports whether it did. el
 // takes the higher value and the mark, whose minimum rises to the unmarked one's value: a printed 7 that meets a
