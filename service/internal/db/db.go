@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -136,6 +137,15 @@ type Entry struct {
 	ImageS3Key           *string         `json:"image_s3_key,omitempty"`
 	Attrs                json.RawMessage `json:"attrs"`
 	IndexedAt            string          `json:"indexed_at"`
+	Alternates           []Alternate     `json:"alternates,omitempty"` // only Search fills it
+}
+
+// Alternate is an entry's counterpart in the other edition.
+type Alternate struct {
+	EntryID string  `json:"entry_id,omitempty"`
+	GameID  string  `json:"game_id"`
+	Name    string  `json:"name"`
+	Edition *string `json:"edition,omitempty"`
 }
 
 // key is the value the index's other tables know the entry by.
@@ -436,7 +446,36 @@ func Search(ctx context.Context, db *sql.DB, p SearchParams) (*SearchResult, err
 	if err != nil {
 		return nil, err
 	}
-	return &SearchResult{Results: entries, Total: total}, nil
+	return &SearchResult{Results: entries, Total: total}, addAlternates(ctx, db, entries)
+}
+
+func addAlternates(ctx context.Context, db *sql.DB, entries []Entry) error {
+	byKey := make(map[string]*Entry, len(entries))
+	for i := range entries {
+		byKey[entries[i].key()] = &entries[i]
+	}
+	keys, err := json.Marshal(slices.Collect(maps.Keys(byKey)))
+	if err != nil {
+		return err
+	}
+	rows, err := queryKeyed(ctx, db, `
+		SELECT a.{key}, {a2.entry_id}, a2.game_id, a2.name, a2.edition
+		FROM alternates a JOIN entries a2 ON a2.{key} = a.alternate_{key}
+		WHERE a.{key} IN (SELECT value FROM json_each(?))
+		ORDER BY a2.id`, string(keys))
+	if err != nil {
+		return fmt.Errorf("alternates: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var key string
+		var alt Alternate
+		if err := rows.Scan(&key, &alt.EntryID, &alt.GameID, &alt.Name, &alt.Edition); err != nil {
+			return fmt.Errorf("alternates: %w", err)
+		}
+		byKey[key].Alternates = append(byKey[key].Alternates, alt)
+	}
+	return rows.Err()
 }
 
 // ---------------------------------------------------------------------------
