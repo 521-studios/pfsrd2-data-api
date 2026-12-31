@@ -1,4 +1,4 @@
-// 521-engine commit b07d27dbbe1049d0bd7ad7363e8e611c3d611a6b
+// 521-engine commit ba49b56d28043cf991580baa3959e7f1ae4679f8
 // 521-engine for goja: go run . bundle <root> in 521-engine/goja wrote this; don't edit it by hand.
 'use strict';
 const { refsOf, build } = (() => {
@@ -3685,7 +3685,7 @@ function armorRules(published) {
     return out;
   }
   for (const s of ['fortitude', 'reflex', 'will']) if (resilient > 0) out.effects.push({ target: `saves.${s}`, value: resilient, bonus_type: 'item' });
-  out.effects.push({ target: 'armor.worn', value: 1 });
+  out.effects.push({ target: 'armor.worn', value: 1 }, { target: 'armor.rank', from: `rank.armor.${category}`, bonus_type: 'armor_rank' });
   const item = (Number.isFinite(d.ac_bonus?.bonus_value) ? d.ac_bonus.bonus_value : 0) + potency;
   if (item !== 0) out.effects.push({ target: 'ac', value: item, bonus_type: 'item' });
   const cap = d.dex_cap?.bonus_cap;
@@ -4071,7 +4071,7 @@ function write(result, { name, license } = {}, graph, drawn) {
   const casters = applications.filter((a) => a.record.type === 'class' && typeof a.record.name === 'string' && !crossedOut.has(a.path));
   const spellcasting = casters.filter((a, i) => casters.findIndex((b) => entryId(b.record.name) === entryId(a.record.name)) === i).flatMap((a) => {
     const node = `spellcasting.${entryId(a.record.name)}`;
-    if (!has.has(`rank.${node}`)) return [];
+    if (!has.has(`rank.${node}`) || graph.resolve(`rank.${node}`) === 0) return []; // a Ranger with no warden spells casts none
     const { tradition: printed, type } = graph.explain(`rank.${node}`).data ?? {};
     // A Witch's is its patron's (fc82.58), on a list; two patrons of two traditions name none.
     const given = result.held?.[`${node}.tradition`] ?? [];
@@ -4193,13 +4193,15 @@ function write(result, { name, license } = {}, graph, drawn) {
         })];
       });
       const where = `/stat_block/offense/offensive_actions/${sb.offense.offensive_actions.length}`;
-      const attack = situations(`${n}.attack`);
+      // A lower multiple attack penalty (Flurry) is a note of its own: "+2 to your second attack vs. your hunted prey".
+      const attack = [...situations(`${n}.attack`).map((x) => note(x)), ...[['map2', ' to your second attack'], ['map3', ' to your third and later attacks']]
+        .flatMap(([m, to]) => situations(`${n}.${m}`).map((x) => note({ ...x, ...(x.type === 'multiple_attack' ? { type: undefined } : {}) }, to)))];
       sb.offense.offensive_actions.push(section('offensive_action', {
         name: label, offensive_action_type: 'attack',
         attack: section('attack', {
           name: label, attack_type: at, weapon: String(mode.name ?? item.name).toLowerCase(),
           // modifiers: our one addition to pfsrd2's attack_bonus (doc 14), shaped as a save's.
-          bonus: section('attack_bonus', { bonuses: ['attack', 'map2', 'map3'].map((k) => value(`${n}.${k}`)), ...(attack.length ? { modifiers: attack.map((x) => note(x)) } : {}) }),
+          bonus: section('attack_bonus', { bonuses: ['attack', 'map2', 'map3'].map((k) => value(`${n}.${k}`)), ...(attack.length ? { modifiers: attack } : {}) }),
           // A component keeps its other fields (persistent, notes), as applyTo keeps an appended one's.
           // The Strike's data (group, traits…) is for where, not print (fc82.19).
           damage: damage.map(([c, i], j) => {
@@ -5178,10 +5180,12 @@ function deityPick(spec, choice, level, resolveRecord) {
   const given = (key) => (Array.isArray(answers[key]) ? answers[key] : [answers[key]]).filter((a) => a !== undefined && a !== null && a !== '');
   const questions = [];
   const kept = new Map();
+  const has = new Set(); // the parts the deity has something for
   // A ref is the option with its entry id, or its game id where it has none; a word is the option's id.
   const matches = (o, a) => (isObject(a) ? (a.entry_id ? o.entry_id === a.entry_id : Boolean(a.game_id) && o.game_id === a.game_id) : o.id !== undefined && o.id === a);
   const ask = (key, description, count, options, { optional = false } = {}) => {
     const settled = !optional && options.length <= count;
+    if (options.length) has.add(key);
     const known = [];
     const good = [];
     for (const a of given(key)) {
@@ -5201,9 +5205,15 @@ function deityPick(spec, choice, level, resolveRecord) {
     return { doc: d.domain, ref: { entry_id: d['entry-id'], game_id: d['game-id'], version: version(d.schema_version), name: d.name } };
   };
   const ctx = { deity: doc.deity, benefits: doc.deity.devotee_benefits ?? {}, level, ask, domain };
-  const effects = Object.entries(PARTS).flatMap(([key, read]) => (isObject(spec.parts[key]) ? read(spec.parts[key], ctx) : []));
+  const missing = [];
+  const effects = Object.entries(PARTS).flatMap(([key, read]) => {
+    if (!isObject(spec.parts[key])) return [];
+    const own = read(spec.parts[key], ctx);
+    if (!own.length && !has.has(key)) missing.push(key); // w6dve.7: the host says what the deity gives none of
+    return own;
+  });
   const dropped = Object.keys(answers).flatMap((key) => given(key).filter((a) => !(kept.get(key) ?? []).includes(a)).map((answer) => ({ id: key, answer })));
-  return { effects, questions, dropped };
+  return { effects, questions, dropped, missing };
 }
 // The files hold 1.0 as a number, which JSON.parse makes 1.
 const version = (v) => (Number.isInteger(v) ? v.toFixed(1) : String(v));
@@ -7096,7 +7106,7 @@ function moveLevelValues(statBlock, from, to, warn = () => {}) {
 
 return { averageDamage, impliedLevel, rate, levelInputs, calculatedLevel, defaultRank, proficiency, moveKnowledgeDcs, isMarked, badMark, levelValueAt, markedItems, DC_LEAD, moveLevelValues };
 })();
-const { MODULES, HP_CON_SHARE, DRAINED_HP, PROFICIENCY, BOOSTED, HALF_LEVEL_MIN_1, STRIKE_RANK, STRIKE_PROFICIENCY, FINESSE, CLASS_HP, WHILE_UNARMORED, WEAPON_SPECIALIZATION, DEX_CAP, ARMOR_SPEED, WHEN_NODE, CRITICAL_SPECIALIZATION, ARMOR_CHECK, FINESSE_CLUMSY, FINESSE_ENFEEBLED, DRAINED_HP_CHARACTER, PROPULSIVE, FROM_LEVEL, SKILL_SLOTS, BY_RANK, UNTRAINED_IMPROVISATION, ALREADY_TRAINED, SNEAK_ATTACK, SMALL_DIE, FINESSE_DAMAGE, FINESSE_DAMAGE_CLUMSY, FINESSE_DAMAGE_ENFEEBLED, FOCUS_POINTS } = (() => {
+const { MODULES, HP_CON_SHARE, DRAINED_HP, PROFICIENCY, BOOSTED, HALF_LEVEL_MIN_1, STRIKE_RANK, STRIKE_PROFICIENCY, FINESSE, CLASS_HP, WHILE_UNARMORED, WEAPON_SPECIALIZATION, DEX_CAP, ARMOR_SPEED, WHEN_NODE, WHEN_RANKED, ARMOR_CHECK, FINESSE_CLUMSY, FINESSE_ENFEEBLED, DRAINED_HP_CHARACTER, PROPULSIVE, FROM_LEVEL, SKILL_SLOTS, BY_RANK, UNTRAINED_IMPROVISATION, ALREADY_TRAINED, SNEAK_ATTACK, SMALL_DIE, FINESSE_DAMAGE, FINESSE_DAMAGE_CLUMSY, FINESSE_DAMAGE_ENFEEBLED, FOCUS_POINTS } = (() => {
 // Vetted compute modules, keyed by cmp:<first 12 hex of the sha256 of the function's source>
 // (test/pf2e-modules.test.js checks the ids).
 
@@ -7162,8 +7172,9 @@ const whenNode = ({ graph, args }) => (graph.resolve(args.node) > 0 ? args.value
 // Stealth). With no printed Strength value it is never met.
 const armorCheck = ({ graph, args }) => (!args.always && args.strength !== undefined && graph.resolve('attributes.str') >= args.strength ? 0 : args.penalty);
 
-// Critical specialization (fc82.17): 1 while a grant's node is set and the Strike's rank is at least min. The Fighter's Weapon Mastery is critical_specialization.master, min 3.
-const criticalSpecialization = ({ graph, args }) => (graph.resolve(args.node) > 0 && graph.resolve(args.rank) >= args.min ? 1 : 0);
+// A grant that counts with a rank (fc82.17): value (1) while its node is set and the rank is at least min. Critical specialization
+// for the Fighter's Weapon Mastery (critical_specialization.master, min 3), and Flurry's 17th-level penalties (fc82.64).
+const whenRanked = ({ graph, args }) => (graph.resolve(args.node) > 0 && graph.resolve(args.rank) >= args.min ? args.value ?? 1 : 0);
 
 // A finesse Strike under conditions (fc82.29 part 2, 521-Architect): the attack uses Strength or Dexterity, whichever is
 // better after every penalty, and status penalties don't stack, so which is better depends on frightened and sickened too.
@@ -7234,7 +7245,7 @@ const MODULES = { 'cmp:082031233884': conTimesLevel, 'cmp:fa8096a61188': drained
   'cmp:63eecabb9533': classHp, 'cmp:71c41d23f5fe': whileUnarmored,
   'cmp:86ceefc8fb85': weaponSpecialization,
   'cmp:74d8361084bb': dexCap, 'cmp:171ff5eba391': armorSpeed,
-  'cmp:447aa816e94c': whenNode, 'cmp:9836dec097ab': criticalSpecialization, 'cmp:98740d49e2f6': armorCheck,
+  'cmp:447aa816e94c': whenNode, 'cmp:e59d9f47ca56': whenRanked, 'cmp:98740d49e2f6': armorCheck,
   'cmp:d52e2cb5e2b4': finesseClumsy, 'cmp:2cc420320f42': finesseEnfeebled, 'cmp:4f4994b40d66': drainedHpCharacter, 'cmp:9b916efabf3c': propulsive,
   'cmp:9a9f6d7a2dbd': fromLevel, 'cmp:a83b6db429f6': skillSlots,
   'cmp:00bbace46ba6': byRank, 'cmp:5fcac980cc19': untrainedImprovisation, 'cmp:cd62f6605366': alreadyTrained,
@@ -7254,7 +7265,7 @@ const WEAPON_SPECIALIZATION = 'cmp:86ceefc8fb85';
 const DEX_CAP = 'cmp:74d8361084bb';
 const ARMOR_SPEED = 'cmp:171ff5eba391';
 const WHEN_NODE = 'cmp:447aa816e94c';
-const CRITICAL_SPECIALIZATION = 'cmp:9836dec097ab';
+const WHEN_RANKED = 'cmp:e59d9f47ca56';
 const ARMOR_CHECK = 'cmp:98740d49e2f6';
 const FINESSE_CLUMSY = 'cmp:d52e2cb5e2b4';
 const FINESSE_ENFEEBLED = 'cmp:2cc420320f42';
@@ -7272,7 +7283,7 @@ const FINESSE_DAMAGE_CLUMSY = 'cmp:379d7661e25f';
 const FINESSE_DAMAGE_ENFEEBLED = 'cmp:a5111249930e';
 const FOCUS_POINTS = 'cmp:3aaf6e0c0773';
 
-return { MODULES, HP_CON_SHARE, DRAINED_HP, PROFICIENCY, BOOSTED, HALF_LEVEL_MIN_1, STRIKE_RANK, STRIKE_PROFICIENCY, FINESSE, CLASS_HP, WHILE_UNARMORED, WEAPON_SPECIALIZATION, DEX_CAP, ARMOR_SPEED, WHEN_NODE, CRITICAL_SPECIALIZATION, ARMOR_CHECK, FINESSE_CLUMSY, FINESSE_ENFEEBLED, DRAINED_HP_CHARACTER, PROPULSIVE, FROM_LEVEL, SKILL_SLOTS, BY_RANK, UNTRAINED_IMPROVISATION, ALREADY_TRAINED, SNEAK_ATTACK, SMALL_DIE, FINESSE_DAMAGE, FINESSE_DAMAGE_CLUMSY, FINESSE_DAMAGE_ENFEEBLED, FOCUS_POINTS };
+return { MODULES, HP_CON_SHARE, DRAINED_HP, PROFICIENCY, BOOSTED, HALF_LEVEL_MIN_1, STRIKE_RANK, STRIKE_PROFICIENCY, FINESSE, CLASS_HP, WHILE_UNARMORED, WEAPON_SPECIALIZATION, DEX_CAP, ARMOR_SPEED, WHEN_NODE, WHEN_RANKED, ARMOR_CHECK, FINESSE_CLUMSY, FINESSE_ENFEEBLED, DRAINED_HP_CHARACTER, PROPULSIVE, FROM_LEVEL, SKILL_SLOTS, BY_RANK, UNTRAINED_IMPROVISATION, ALREADY_TRAINED, SNEAK_ATTACK, SMALL_DIE, FINESSE_DAMAGE, FINESSE_DAMAGE_CLUMSY, FINESSE_DAMAGE_ENFEEBLED, FOCUS_POINTS };
 })();
 const { readPrerequisite, withPrerequisites } = (() => {
 // Whether each feat a person picked has its printed prerequisites (fc82.57, 521-Architect; doc 14 §4). build() stays free of
@@ -8120,7 +8131,7 @@ function spellRules(c, cls) {
     const said = /spell attack (?:rolls?|modifiers?) and (?:your )?spell DCs? use your (\w+) modifier/i.exec(text) ?? /spellcasting (?:ability|attribute) is (\w+)/i.exec(text);
     const by = attribute(said?.[1]);
     if (by) {
-      nodes[`${n}.attack`] = { base: 0, data: { attribute: by } };
+      nodes[`${n}.attack`] = { base: 0, data: { attribute: by, ...(tradition.length === 1 ? { tradition: tradition[0] } : {}) } }; // tradition: for Vindication's where
       nodes[`${n}.dc`] = { base: 10, data: { attribute: by } };
       for (const x of ['attack', 'dc']) effects.push({ target: `${n}.${x}`, from: `attributes.${by}`, bonus_type: 'ability' }, { target: `${n}.${x}`, compute: PROFICIENCY, args: { rank: `rank.${n}` } });
     } else {
@@ -8374,7 +8385,7 @@ function ownRecord(ref) {
 
 return { overlayFor, entryId, spellId, RARITY, publishedEffects, LAUNCHED, ORDER_FEATS, orderId, printedRules, mergeOverlay, shippedRecords, ownRecord };
 })();
-const { PF2E_STACKING, SKILL_ATTRIBUTES, SAVE_ATTRIBUTES, PROPERTY_RUNE_DAMAGE, CHARACTER_RUNE_DAMAGE, LEGACY_PROPERTY_RUNE_DAMAGE, ROAD_MAPS, COMMON_LANGUAGES, UNCOMMON_LANGUAGES, TYPED_TARGETS, SPEEDS, ARMOR_RESISTANCE_RUNES, RESISTANCES, WEAPON_GROUPS, RANKS, LEVEL_DCS, DEFAULT_RANKS, TRADITIONS, FOCUS_BLOCKS, FAMILIAR, FAMILIAR_ABILITIES } = (() => {
+const { PF2E_STACKING, SKILL_ATTRIBUTES, SAVE_ATTRIBUTES, PROPERTY_RUNE_DAMAGE, CHARACTER_RUNE_DAMAGE, LEGACY_PROPERTY_RUNE_DAMAGE, ROAD_MAPS, COMMON_LANGUAGES, UNCOMMON_LANGUAGES, TYPED_TARGETS, SPEEDS, ARMOR_RESISTANCE_RUNES, RESISTANCES, WEAPON_GROUPS, RANKS, LEVEL_DCS, DEFAULT_RANKS, TRADITIONS, FOCUS_BLOCKS, FAMILIAR, FAMILIAR_ABILITIES, RECALL_KNOWLEDGE, RECALL_PREY, WARDEN, wardenSpell } = (() => {
 // PF2e rules as data. The engine core knows none of these words.
 
 // Status, circumstance and item bonuses don't stack with their own type; neither do their penalties.
@@ -8517,9 +8528,20 @@ const FOCUS_BLOCKS = ['Bard Composition Spells', 'Champion Devotion Spells', 'Cl
 const FAMILIAR = { id: 'pf2e:familiar' };
 const FAMILIAR_ABILITIES = { 'familiar.abilities': { base: 2 } };
 
-return { PF2E_STACKING, SKILL_ATTRIBUTES, SAVE_ATTRIBUTES, PROPERTY_RUNE_DAMAGE, CHARACTER_RUNE_DAMAGE, LEGACY_PROPERTY_RUNE_DAMAGE, ROAD_MAPS, COMMON_LANGUAGES, UNCOMMON_LANGUAGES, TYPED_TARGETS, SPEEDS, ARMOR_RESISTANCE_RUNES, RESISTANCES, WEAPON_GROUPS, RANKS, LEVEL_DCS, DEFAULT_RANKS, TRADITIONS, FOCUS_BLOCKS, FAMILIAR, FAMILIAR_ABILITIES };
+// The skills Recall Knowledge uses, as effects' targets (Player Core p. 231): every Intelligence skill, so every Lore, and three more.
+const RECALL_KNOWLEDGE = [{ target: 'skills.*', where: { attribute: 'int' } }, ...['medicine', 'nature', 'religion'].map((s) => ({ target: `skills.${s}` }))];
+// The Ranger's Outwit's switch for it (fc82.64).
+const RECALL_PREY = 'to Recall Knowledge about your hunted prey';
+
+// What a Ranger's warden spell gives beside its entry on spells.focus (Player Core p. 153): "When you first gain a warden spell,
+// you become trained in spell attacks and spell DCs", expert with Ranger Expertise and master with Masterful Hunter, each only
+// "If you have warden spells", so whatever gives one has all three.
+const WARDEN = [[1, 1], [2, 9], [3, 17]].map(([value, level]) => ({ target: 'rank.spellcasting.ranger', op: 'rank', value, level }));
+const wardenSpell = (name, aonid) => ({ target: 'spells.focus', op: 'add', entry: { id: `ranger:${name.replaceAll("'", '').replaceAll(' ', '_')}`, name, aonid, class: 'ranger', block: 'Ranger Warden Spells' } });
+
+return { PF2E_STACKING, SKILL_ATTRIBUTES, SAVE_ATTRIBUTES, PROPERTY_RUNE_DAMAGE, CHARACTER_RUNE_DAMAGE, LEGACY_PROPERTY_RUNE_DAMAGE, ROAD_MAPS, COMMON_LANGUAGES, UNCOMMON_LANGUAGES, TYPED_TARGETS, SPEEDS, ARMOR_RESISTANCE_RUNES, RESISTANCES, WEAPON_GROUPS, RANKS, LEVEL_DCS, DEFAULT_RANKS, TRADITIONS, FOCUS_BLOCKS, FAMILIAR, FAMILIAR_ABILITIES, RECALL_KNOWLEDGE, RECALL_PREY, WARDEN, wardenSpell };
 })();
-const { OFF_GUARD, weaponId, STRIKE_DATA, defaultStrikes, strikeMode, strikeRules, animalAttack } = (() => {
+const { OFF_GUARD, HUNTED_PREY, weaponId, STRIKE_DATA, defaultStrikes, strikeMode, strikeRules, animalAttack } = (() => {
 // A Strike from a weapon's printed mode (fc82.6, ranged fc82.32): its die and damage type, agile's -4 and -8, its
 // attack attribute (Player Core p. 282: Dexterity for a ranged Strike, a thrown one included; finesse's better of
 // Strength and Dexterity in melee), Strength to damage in melee, for thrown, and half for propulsive (p. 283), volley's
@@ -8532,6 +8554,8 @@ const lower = (x) => String(x ?? '').toLowerCase();
 const id = (x) => lower(x).replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
 // The switch sneak attack and the critical specializations that need it share.
 const OFF_GUARD = 'off-guard creatures';
+// The switch for everything the Ranger's Hunt Prey turns on (fc82.64).
+const HUNTED_PREY = 'your hunted prey';
 // A weapon's id: a Strike's data.weapon, and an id in the host's uncommon_weapons list (fc82.39).
 const weaponId = (name) => id(name);
 // A trait's id from its name alone: 'Thrown 20 ft.' is thrown, 'Deadly d8' deadly (521-Architect, fc82.19).
@@ -8658,10 +8682,12 @@ function strikeRules(json, strikes) {
       { target: rank, compute: STRIKE_RANK, bonus_type: 'strike_rank', args: { ranks: ranksAs(category), ...(simpler ? { familiar: { node: `${n}.familiar`, ranks: ranksAs(simpler) } } : {}) } },
       { target: `${n}.map2`, from: `${n}.attack` },
       { target: `${n}.map3`, from: `${n}.attack` },
+      // Flurry at 17th (fc82.64): -2 and -4 (agile -1 and -2) with a weapon you're a master in.
+      ...[['map2', 3], ['map3', 6]].map(([m, value]) => ({ target: `${n}.${m}`, compute: WHEN_RANKED, args: { rank, min: 3, node: 'flurry.master', value }, bonus_type: 'multiple_attack', against: HUNTED_PREY })),
       ...(strDamage === 'full' ? [{ target: `${n}.damage.0.flat`, ...(finesse ? { compute: FINESSE_DAMAGE } : { from: 'attributes.str' }), bonus_type: 'ability' }] : []),
       ...(strDamage === 'propulsive' ? [{ target: `${n}.damage.0.flat`, compute: PROPULSIVE, bonus_type: 'ability' }] : []),
       ...(main ? [{ target: `${n}.damage.0.flat`, compute: WEAPON_SPECIALIZATION, args: { rank } }] : []),
-      { target: `${n}.critical_specialization`, compute: CRITICAL_SPECIALIZATION, args: { rank, min: 3, node: 'critical_specialization.master' } },
+      { target: `${n}.critical_specialization`, compute: WHEN_RANKED, args: { rank, min: 3, node: 'critical_specialization.master' } },
       ...(max && typed.length ? [{ target: `${n}.critical_specialization`, compute: SMALL_DIE, args: { node: 'critical_specialization.small_die', die: `${n}.damage.0.die`, max }, bonus_type: 'critical_specialization', against: OFF_GUARD }] : []),
       ...(potency > 0 ? [{ target: `${n}.attack`, value: potency, bonus_type: 'item' }] : []),
       ...(feet ? [{ target: `${n}.attack`, value: -2, situation: `target within ${feet} feet` }] : []),
@@ -8682,7 +8708,7 @@ const animalAttack = (typical) => ({
   text: 'Work with your GM to determine which one you have, using the type of animal you are and suggestions in your heritage for guidance.',
 });
 
-return { OFF_GUARD, weaponId, STRIKE_DATA, defaultStrikes, strikeMode, strikeRules, animalAttack };
+return { OFF_GUARD, HUNTED_PREY, weaponId, STRIKE_DATA, defaultStrikes, strikeMode, strikeRules, animalAttack };
 })();
 const { TABLES, LEVEL_WEIGHTS } = (() => {
 // GM Core creature-building tables (pp. 112-130), levels -1 to 24: rows[level + 1].
@@ -10081,9 +10107,9 @@ function applySelections(working, rules, chosen, pool, sections, resolvers, patc
           if (e?.code !== 'bad_selection') throw e;
           throw Object.assign(new Error(`selection "${choice.id}": ${e.message}`), { code: 'bad_selection' });
         }
-        const { effects: own, questions, dropped } = pick;
+        const { effects: own, questions, dropped, missing: none } = pick;
         fromOption(idx, own);
-        if (listing) Object.assign(listing, questions.length ? { questions } : {}, dropped.length ? { dropped_answers: dropped } : {});
+        if (listing) Object.assign(listing, questions.length ? { questions } : {}, dropped.length ? { dropped_answers: dropped } : {}, none.length ? { missing: none } : {});
       }
     }
     if (effects.length === 0) continue;
@@ -10581,9 +10607,10 @@ const FIST = { name: 'Fist', entry_id: 'c01d2f4d-3983-4fe9-b945-8dd4ebdb6673', g
 return {
   id: 'pf2e:rules:character', name: 'Character', type: 'rule',
   // A granted resistance is bonus_type resistance: two to one type don't add, the highest counts (Player Core p. 408).
+  // multiple_attack is a lower multiple attack penalty (Flurry, fc82.64): two of them don't add, the lowest penalty counts.
   // A granted Speed is bonus_type speed: a second climb Speed is another way to climb, so the faster counts (521-Architect,
   // #115). An increase ("+10 feet") is untyped and adds on top.
-  stacking: { status: 'highest', circumstance: 'highest', item: 'highest', resistance: 'highest', speed: 'highest', familiar_abilities: 'highest', armor_specialization: 'highest', critical_specialization: 'highest', spell_rank: 'highest', strike_rank: 'highest', die_step: 'highest' },
+  stacking: { status: 'highest', circumstance: 'highest', item: 'highest', resistance: 'highest', speed: 'highest', familiar_abilities: 'highest', armor_specialization: 'highest', critical_specialization: 'highest', spell_rank: 'highest', strike_rank: 'highest', armor_rank: 'highest', multiple_attack: 'highest', die_step: 'highest' },
   nodes: {
     // What the character holds (fc82.2): published fields and overlays add entries; ancestry.senses is only the
     // ancestry's, for a heritage's 'or darkvision if your ancestry already has low-light vision'.
@@ -10624,6 +10651,10 @@ return {
     // feature must read something else.
     'armor.worn': { base: 0, data: { max: 1 } },
     'armor.unarmored_bonus': { base: 0 },
+    // Your rank in what you wear, or in unarmored defense (Outwit, fc82.64).
+    'armor.rank': { base: 0 },
+    // Above 0 from 17th level: Flurry's lower penalties with a weapon you're a master in, and Outwit's +4 with a Lore you are.
+    'flurry.master': { base: 0 }, 'outwit.master': { base: 0 },
     // Innate spells (fc82.10): plain data, { id: '<tradition>:<spell>', name, tradition, cantrip, aonid, ref }, written by
     // character.js as '<Tradition> Innate Spells'.
     'spells.innate': { list: true },
@@ -10691,6 +10722,7 @@ return {
     proficient('perception', 'rank.perception'),
     // Unarmored AC (Player Core p. 271): Dex and unarmored defense, while no armor is worn; armor gives its own.
     proficient('armor.unarmored_bonus', 'rank.armor.unarmored'),
+    { target: 'armor.rank', compute: WHILE_UNARMORED, args: { node: 'rank.armor.unarmored' }, bonus_type: 'armor_rank' },
     { target: 'ac', compute: WHILE_UNARMORED, args: { node: 'attributes.dex' }, bonus_type: 'ability' },
     { target: 'ac', compute: WHILE_UNARMORED, args: { node: 'armor.unarmored_bonus' } },
     ...[['fortitude', 'con'], ['reflex', 'dex'], ['will', 'wis']].flatMap(([s, a]) => [
@@ -10730,6 +10762,7 @@ return {
       effects: [
         { target: 'skills.{new}', from: 'attributes.int', bonus_type: 'ability' },
         proficient('skills.{new}', 'rank.skills.{new}'),
+        { target: 'skills.{new}', compute: WHEN_RANKED, args: { rank: 'rank.skills.{new}', min: 3, node: 'outwit.master', value: 4 }, bonus_type: 'circumstance', situation: RECALL_PREY },
       ],
     },
   },
@@ -12165,6 +12198,172 @@ return [
 ];
 
 })();
+const ranger = (() => {
+// Ranger (Player Core p. 152). Its printed fields give its numbers and feat slots; this grants its named features. It has no
+// spell slots: a warden spell (WARDEN, pf2e/rules.js) gives the rank in the spell attack and DC declared here.
+
+
+const own = (id, level, feature) => ({ id, level, feature, ref: { id: `pf2e:class-feature:ranger:${id}` } });
+
+return {
+  entry_id: '6adeef88-33ae-44f3-aa02-f7228fccd372',
+  // "Your warden spells are primal spells ... Your spellcasting attribute is Wisdom" (p. 153). The tradition is a list, as the
+  // Witch's, since a Vindicator's are divine.
+  nodes: {
+    'rank.spellcasting.ranger': { base: 0, data: { fold: 'rank' } },
+    'spellcasting.ranger.attack': { base: 0, data: { attribute: 'wis' } },
+    'spellcasting.ranger.dc': { base: 10, data: { attribute: 'wis' } },
+    'spellcasting.ranger.tradition': { list: true },
+  },
+  effects: [
+    ...['attack', 'dc'].flatMap((x) => [{ target: `spellcasting.ranger.${x}`, from: 'attributes.wis', bonus_type: 'ability' },
+      { target: `spellcasting.ranger.${x}`, compute: PROFICIENCY, args: { rank: 'rank.spellcasting.ranger' } }]),
+    { target: 'spells.innate_rank', from: 'rank.spellcasting.ranger', bonus_type: 'spell_rank' },
+    { target: 'spellcasting.ranger.tradition', op: 'add', entry: { id: 'primal', name: 'Primal' } },
+  ],
+  grants: [
+    own('hunt-prey', 1, 'hunt prey'),
+    own('hunters-edge', 1, 'hunter’s edge'),
+    own('will-expertise', 3, 'will expertise'),
+    own('ranger-weapon-expertise', 5, 'ranger weapon expertise'),
+    own('trackless-journey', 5, 'trackless journey'),
+    own('natural-reflexes', 7, 'natural reflexes'),
+    own('perception-mastery', 7, 'perception mastery'),
+    own('weapon-specialization', 7, 'weapon specialization'),
+    own('natures-edge', 9, 'nature’s edge'),
+    own('ranger-expertise', 9, 'ranger expertise'),
+    own('wardens-endurance', 11, 'warden’s endurance'),
+    own('medium-armor-expertise', 11, 'medium armor expertise'),
+    own('unimpeded-journey', 11, 'unimpeded journey'),
+    own('martial-weapon-mastery', 13, 'martial weapon mastery'),
+    own('greater-natural-reflexes', 15, 'greater natural reflexes'),
+    own('greater-weapon-specialization', 15, 'greater weapon specialization'),
+    own('perception-legend', 15, 'perception legend'),
+    own('masterful-hunter', 17, 'masterful hunter'),
+    own('medium-armor-mastery', 19, 'medium armor mastery'),
+    own('swift-prey', 19, 'swift prey'),
+  ],
+};
+
+})();
+const rangerFeatures = (() => {
+// The Ranger's class features (Player Core pp. 154-156), as the Rogue's (class_feature/rogue.js). What depends on Hunt Prey is
+// under one switch, HUNTED_PREY; a bonus to one action has a situation of its own.
+
+
+
+const RANGER = { name: 'Ranger', entry_id: '6adeef88-33ae-44f3-aa02-f7228fccd372', game_id: '638739d6ceb8195e61454a34ee0f0bbb', version: '1.0', book: 'Player Core', page: 152 };
+const feature = (id, name, rest = {}) => ({ id: `pf2e:class-feature:ranger:${id}`, name, type: 'class_feature', class: RANGER, feature: name, ...rest });
+const rank = (n, value) => ({ target: `rank.${n}`, op: 'rank', value });
+const each = (names, value) => names.map((n) => rank(n, value));
+const degree = (save, id, from, to, text) => ({ target: `degrees.saves.${save}`, op: 'add', entry: { id, from, to, text } });
+const text = (id, name, words) => ({ target: 'abilities.automatic', op: 'add', entry: { id, name, ...(words ? { text: words } : { printed: true }) } });
+const ARMOR = ['armor.light', 'armor.medium', 'armor.unarmored'];
+const WEAPONS = ['simple', 'martial', 'unarmed'];
+const PREY_CHECKS = [['perception', 'to Seek your hunted prey'], ['skills.survival', 'to Track your hunted prey']];
+
+return [
+  feature('hunt-prey', 'Hunt Prey', {
+    effects: [...PREY_CHECKS.map(([target, situation]) => ({ target, value: 2, bonus_type: 'circumstance', situation })),
+      text('hunt_prey', 'Hunt Prey', "You ignore the penalty for making ranged attacks within your second range increment against the prey you're hunting.")],
+  }),
+  // The Vindication edge is for Vindicators: until the Dedication feat puts it on the list, the GM's call (521-Architect).
+  feature('hunters-edge', "Hunter's Edge", {
+    nodes: { 'ranger.vindicator': { list: true } },
+    choices: [{ id: 'edge', level: 1, from: { type: 'subclass', class: 'ranger', kind: 'hunters_edge', any: [{ not_traits: ['vindicator'] }, { on_list: { list: 'ranger.vindicator', off: 'for Vindicators' } }] } }],
+  }),
+  feature('will-expertise', 'Will Expertise', { effects: [rank('saves.will', 2)] }),
+  // "all such weapons and unarmed attacks when attacking your hunted prey": not advanced weapons.
+  feature('ranger-weapon-expertise', 'Ranger Weapon Expertise', {
+    effects: [...each(WEAPONS.map((w) => `weapons.${w}`), 2), ...WEAPONS.map((category) => ({ target: 'strikes.*.*.critical_specialization', value: 1, bonus_type: 'critical_specialization', where: { category }, against: HUNTED_PREY }))],
+  }),
+  feature('trackless-journey', 'Trackless Journey', { effects: [text('trackless_journey', 'Trackless Journey')] }),
+  feature('natural-reflexes', 'Natural Reflexes', { effects: [rank('saves.reflex', 3), degree('reflex', 'natural-reflexes', 'success', 'critical_success', 'When you roll a success on a Reflex save, you get a critical success instead.')] }),
+  feature('perception-mastery', 'Perception Mastery', { effects: [rank('perception', 3)] }),
+  feature('weapon-specialization', 'Weapon Specialization', { effects: [{ target: 'weapon_specialization', op: 'rank', value: 1 }] }),
+  feature('natures-edge', "Nature's Edge", { effects: [text('natures_edge', "Nature's Edge")] }),
+  feature('ranger-expertise', 'Ranger Expertise', { effects: [rank('class_dc', 2)] }), // and WARDEN's (pf2e/rules.js)
+  feature('wardens-endurance', "Warden's Endurance", { effects: [rank('saves.fortitude', 3), degree('fortitude', 'wardens-endurance', 'success', 'critical_success', 'When you roll a success on a Fortitude save, you get a critical success instead.')] }),
+  feature('medium-armor-expertise', 'Medium Armor Expertise', { effects: each(ARMOR, 2) }),
+  feature('unimpeded-journey', 'Unimpeded Journey', { effects: [text('unimpeded_journey', 'Unimpeded Journey')] }),
+  feature('martial-weapon-mastery', 'Martial Weapon Mastery', { effects: each(WEAPONS.map((w) => `weapons.${w}`), 3) }),
+  feature('greater-natural-reflexes', 'Greater Natural Reflexes', {
+    effects: [rank('saves.reflex', 4), degree('reflex', 'greater-natural-reflexes', 'critical_failure', 'failure', 'When you roll a critical failure on a Reflex save, you get a failure instead.'),
+      text('greater_natural_reflexes', 'Greater Natural Reflexes', 'When you fail a Reflex save against an effect that deals damage, you halve the damage you take.')],
+  }),
+  feature('greater-weapon-specialization', 'Greater Weapon Specialization', { effects: [{ target: 'weapon_specialization', op: 'rank', value: 2 }] }),
+  feature('perception-legend', 'Perception Legend', { effects: [rank('perception', 4)] }),
+  // "If you have master proficiency in Perception, you gain a +4 circumstance bonus ... when you Seek your prey", and so Survival.
+  // Its warden spells are WARDEN's, and each edge has its own 17th-level part (subclass/ranger.js).
+  feature('masterful-hunter', 'Masterful Hunter', {
+    effects: [rank('class_dc', 3), ...PREY_CHECKS.map(([target, situation]) => ({ target, compute: BY_RANK, args: { rank: `rank.${target}`, by: [0, 0, 0, 4, 4] }, bonus_type: 'circumstance', situation })),
+      text('masterful_hunter', 'Masterful Hunter', "When using a ranged weapon that you have master proficiency in, you can ignore the penalty if attacking your hunted prey within the weapon's second and third range increments.")],
+  }),
+  feature('medium-armor-mastery', 'Medium Armor Mastery', { effects: each(ARMOR, 3) }),
+  feature('swift-prey', 'Swift Prey', { effects: [text('swift_prey', 'Swift Prey')] }),
+];
+
+})();
+const edges = (() => {
+// The Ranger's hunter's edges (Player Core p. 154, Core Rulebook p. 168, War of Immortals p. 64). Both editions of an edge say
+// the same. Each has a part at 17th level, Masterful Hunter's.
+
+
+
+
+const both = (ids, rules) => ids.map((entry_id) => ({ entry_id, ...rules(entry_id) }));
+const prey = (target, value, more) => ({ target, value, bonus_type: 'circumstance', against: HUNTED_PREY, ...more });
+const ranked = (target, rank, by, more) => ({ target, compute: BY_RANK, args: { rank, by }, bonus_type: 'circumstance', level: 17, ...more });
+const FOILS = ['deception', 'intimidation', 'stealth'];
+const RECALLS = ['arcana', 'crafting', 'occultism', 'society', 'medicine', 'nature', 'religion'];
+const spellAttack = (target, value, more) => ({ target, value, bonus_type: 'status', against: HUNTED_PREY, ...more });
+
+return [
+  // Flurry: -3 (-2 agile) and -6 (-4 agile) in place of -5 (-4) and -10 (-8). The change is multiple_attack, whose highest counts,
+  // so it never adds to another feat's lower penalty (Agile Grace). At 17th, with a weapon you're a master in, each Strike reads
+  // flurry.master with its own rank (pf2e/strikes.js).
+  ...both(['2945a00b-9310-42fa-abae-d9a7636c724f', '939bb623-b314-423d-931a-9089414dd14c'], () => ({
+    effects: [['map2', 2], ['map3', 4]].map(([n, value]) => ({ target: `strikes.*.*.${n}`, value, bonus_type: 'multiple_attack', against: HUNTED_PREY }))
+      .concat([{ target: 'flurry.master', value: 1, level: 17 }]),
+  })),
+  // Precision: on the first hit in a round only, so a switch of its own; the second (17th) and third (19th) are others.
+  ...both(['9bbc3e30-b6f9-47de-950f-52447f757557', 'b7c61f4d-51bd-48bb-acff-c0e8426a8065'], (entry_id) => {
+    const hit = (id, level, ...more) => [
+      { target: 'strikes.*.*.damage', op: 'append', id, level, value: { count: 1, die: 8, type: 'precision' }, against: `${HUNTED_PREY}, ${id} hit in a round` },
+      ...more.map((at) => ({ target: `strikes.*.*.damage.${entry_id}@{app}#${id}.count`, value: 1, level: at }))];
+    return { effects: [...hit('first', 1, 11, 19), ...hit('second', 17, 19), ...hit('third', 19)] };
+  }),
+  // Outwit. At 17th, +4 with a skill you're a master in, and +2 AC if you're a master in what you wear. A Lore's +4 is on the
+  // root's own expansion, which knows its rank (rules/character.js).
+  ...both(['7a387c5e-486b-46fa-a6c0-959b881a1410', 'd4b0934e-6bf5-4906-9962-a95f71446bc3'], () => ({
+    effects: [prey('ac', 1), ranked('ac', 'armor.rank', [0, 0, 0, 2, 2], { against: HUNTED_PREY }),
+      ...FOILS.flatMap((s) => [prey(`skills.${s}`, 2), ranked(`skills.${s}`, `rank.skills.${s}`, [0, 0, 0, 4, 4], { against: HUNTED_PREY })]),
+      ...RECALL_KNOWLEDGE.map((x) => ({ ...x, value: 2, bonus_type: 'circumstance', situation: RECALL_PREY })),
+      ...RECALLS.map((s) => ranked(`skills.${s}`, `rank.skills.${s}`, [0, 0, 0, 4, 4], { situation: RECALL_PREY })),
+      { target: 'outwit.master', value: 1, level: 17 }],
+  })),
+  // Vindication, for Vindicators, who "learn warden spells as divine spells instead of primal spells". The trait is ours, for the
+  // choice's filter. At 17th only "divine spell attack rolls" go to +2.
+  { entry_id: '6fe8a375-5e72-4104-bd38-8cfc5b855416', traits: ['vindicator'], entry: { id: 'vindication', name: 'Vindication' },
+    effects: [...WARDEN, wardenSpell("vindicator's mark", 2148),
+      { target: 'spellcasting.ranger.tradition', op: 'remove', entry: { id: 'primal' } }, { target: 'spellcasting.ranger.tradition', op: 'add', entry: { id: 'divine', name: 'Divine' } },
+      spellAttack('spellcasting.*.attack', 1), spellAttack('spells.innate_attack', 1),
+      spellAttack('spellcasting.ranger.attack', 2, { level: 17 }), spellAttack('spellcasting.*.attack', 2, { level: 17, where: { tradition: 'divine' } }),
+      { target: 'abilities.automatic', op: 'add', entry: { id: 'vindication', name: 'Vindication', text: 'Your hunted prey takes a –1 status penalty to its saving throws against divine spells you cast, or –2 from 17th level.' } }],
+    not_encoded: ["Vindication: the Vindicator archetype's own adjustments (a deity and its sanctification, Religion instead of Nature, your deity's favored weapon) aren't on the sheet",
+      'Vindication: at 17th level its bonus to "divine spell attack rolls" is +2, but divine innate spells, and those of a class whose tradition is a choice, show +1'] },
+];
+
+})();
+const rangerFeats = (() => {
+// Ranger feats (fc82.64). Vindicator Dedication, War of Immortals p. 64: with it, the Vindication edge needs no GM's say.
+return [
+  { entry_id: '6ad801c4-a1d4-4e48-883b-6725b4708f3f', nodes: { 'ranger.vindicator': { list: true } },
+    effects: [{ target: 'ranger.vindicator', op: 'add', entry: { id: 'vindication', name: 'Vindication' } }],
+    not_encoded: ['Vindicator Dedication: "You can use Religion to Coerce, Gather Information, Make an Impression, or make a Request as long as you are in a town or city with a church dedicated to your deity." Not on the sheet, nor its +2 circumstance bonus'] },
+];
+
+})();
 const familiar = (() => {
 // A familiar (Player Core p. 212): "You gain the Pet general feat, except that your pet has special abilities." What gives one
 // grants this record; pf2e/familiar.js writes character.familiar from it. Its base is Pet's (p. 259), for Pet to use later.
@@ -12519,6 +12718,7 @@ const fighterHumanElf = (() => {
 // full; those that need nothing on the sheet are in review/no_rules.js.
 
 
+
 const INNATE_WAIT = 'waits for class spellcasting, so the spell you choose isn\'t on the sheet';
 const SAVES = ['fortitude', 'reflex', 'will'];
 const circumstance = (target, value, situation, more = {}) => ({ target, value, bonus_type: 'circumstance', situation, ...more });
@@ -12542,10 +12742,9 @@ return [
   // Clever Improviser, p. 64. Its other sentence lets you attempt trained actions: no number.
   { entry_id: '7330a4e7-6020-4b26-8711-e3f05034c7bb',
     grants: [{ id: 'untrained-improvisation', level: 1, feat_kind: 'bonus', ref: { name: 'Untrained Improvisation', entry_id: '396a828d-5038-41d9-80d6-a74f68aa9428', game_id: '6376b2fc701390c7047759cf3ffcea75', version: '1.0', book: 'Player Core', page: 264 } }] },
-  // Combat Assessment, p. 140. The skills Recall Knowledge uses; every Lore is an Intelligence skill.
+  // Combat Assessment, p. 140.
   { entry_id: '69809d94-69db-4a39-91ba-f1f0d16a81e7',
-    effects: [{ where: { attribute: 'int' }, target: 'skills.*' }, ...['medicine', 'nature', 'religion'].map((s) => ({ target: `skills.${s}` }))]
-      .map(({ target, ...more }) => circumstance(target, 2, 'to Recall Knowledge after Combat Assessment critically hits', more)) },
+    effects: RECALL_KNOWLEDGE.map(({ target, ...more }) => circumstance(target, 2, 'to Recall Knowledge after Combat Assessment critically hits', more)) },
   // Cooperative Nature, p. 64. An Aid check is a skill or Perception check, or an attack roll.
   { entry_id: '29c23219-8d47-473b-96dc-c499a03f097f',
     effects: ['perception', 'skills.*', 'strikes.*.*.attack'].map((n) => circumstance(n, 4, 'to Aid')) },
@@ -12912,7 +13111,7 @@ return [
 
 const OVERLAYS = [character, skilledHuman, versatileHuman, ancientElf, arcticElf, cavernElf, seerElf, whisperElf, woodlandElf, aiuvarin, dhampir, ...playerCoreHeritages, ...playerCoreAncestries, ...heritageAttacks, ...witchsArmaments,
   climbingAnimal, flyingAnimal, runningAnimal, swimmingAnimal, awakenedAnimal, fist, fistLegacy, ...shieldBash, ...animalAttacks, ...swimmingAnimalForms,
-  fighter, ...fighterFeatures, rogue, ...rogueFeatures, ...rackets, wizard, ...wizardFeatures, ...wizardSubclasses, bard, ...bardFeatures, ...muses, cleric, ...clericFeatures, ...doctrines, ...clericFeats, witch, ...witchFeatures, ...witchFeats, druid, ...druidFeatures, ...druidFeats, familiar, ...familiarAbilities, toughness, naturalAmbition, ...generalAndSkill, ...fighterHumanElf, ...rogueFeats, ...bardFeats, ...wizardFeats];
+  fighter, ...fighterFeatures, rogue, ...rogueFeatures, ...rackets, wizard, ...wizardFeatures, ...wizardSubclasses, bard, ...bardFeatures, ...muses, cleric, ...clericFeatures, ...doctrines, ...clericFeats, witch, ...witchFeatures, ...witchFeats, druid, ...druidFeatures, ...druidFeats, ranger, ...rangerFeatures, ...edges, ...rangerFeats, familiar, ...familiarAbilities, toughness, naturalAmbition, ...generalAndSkill, ...fighterHumanElf, ...rogueFeats, ...bardFeats, ...wizardFeats];
 // Published feats, heritages and subclasses reviewed as needing nothing on the sheet (fc82.39).
 const NO_RULES = noRules;
 

@@ -134,6 +134,7 @@ func TestChooseDeityRecords(t *testing.T) {
 	}{
 		{`{"game_id":"` + gameID + `"}`, 200, "", ""},
 		{`{"entry_id":"` + eid(999) + `","game_id":"` + gameID + `"}`, 200, "", ""},
+		{`{"entry_id":"f84d6ff2-449a-4847-96bb-6413e8f09163"}`, 200, "", `"missing":["alignment"]`}, // The Godclaw
 		{`{"entry_id":"` + calistriaID + `","version":"0.7"}`, 200, "record_version=1.0", ""},
 		{`{"entry_id":"` + eid(999) + `","name":"Nobody"}`, 400, "", `\"Nobody\" not found`},
 		{`{"entry_id":"` + retiredID + `"}`, 400, "", "not found"},
