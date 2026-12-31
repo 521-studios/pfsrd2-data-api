@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -137,8 +138,43 @@ func TestJSEngineFailure(t *testing.T) {
 		t.Errorf("the failure was not logged: %s", logs)
 	}
 	h.cfg.JSTemplates = true
-	if _, err := h.applyTemplate(t.Context(), minimalCreature(), tmpl, nil, nil); err == nil {
-		t.Error("a JS failure must be an error when JS serves")
+	if _, err := h.applyTemplate(t.Context(), minimalCreature(), tmpl, nil, nil); !errors.Is(err, errOurs) {
+		t.Errorf("err = %v, want errOurs: only the serving JS engine failed", err)
+	}
+}
+
+// A template that can't be applied is the caller's mistake only when the caller sent it.
+func TestBadTemplateStatus(t *testing.T) {
+	setupTestDB(t)
+	insertEntry(t, "gust", "spells", "Gust of Wind", "json/spells/1.3/b/gust.json", "remastered", `{}`)
+	const bad = `{"name":"Bad","monster_template":{"changes":[{"text":"x","effects":[{"operation":"add_strike","target":"$.offense.offensive_actions","item":{"weapon":"maw","copy":"best"}}]}]}}`
+	const creature = `{"creature":{"name":"x","stat_block":{"offense":{"offensive_actions":[]}}},`
+	// The spell's file isn't there, so reading it fails.
+	stored := &mockS3{objects: map[string][]byte{"json/monster_templates/1.0/monster_core/elite.json": []byte(bad)}}
+	swap, err := io.ReadAll(swapRequest(t, "gust").Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, js := range []bool{false, true} {
+		r := NewRouter(Config{JSTemplates: js, S3Client: stored})
+		for _, tc := range []struct {
+			name, body, text string
+			code             int
+		}{
+			{"the caller's template", creature + `"template":` + bad + `}`, "item.copy is not highest or agile", http.StatusBadRequest},
+			{"our template", creature + `"template_game_id":"MonsterTemplates:22"}`, `"internal error"`, http.StatusInternalServerError},
+			{"the caller's template, but we can't read the spell", string(swap), `"internal error"`, http.StatusInternalServerError},
+		} {
+			logs := captureLogs(t)
+			w := httptest.NewRecorder()
+			r.ServeHTTP(w, httptest.NewRequest("POST", "/api/pfsrd2/templates/apply", strings.NewReader(tc.body)))
+			if w.Code != tc.code || !strings.Contains(w.Body.String(), tc.text) {
+				t.Errorf("%s, js %v: %d %s, want %d with %s", tc.name, js, w.Code, w.Body, tc.code, tc.text)
+			}
+			if got := strings.Contains(logs.String(), "template apply refused"); got != (tc.code == http.StatusBadRequest) {
+				t.Errorf("%s, js %v: logged as refused: %v", tc.name, js, got)
+			}
+		}
 	}
 }
 
