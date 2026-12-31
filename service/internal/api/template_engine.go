@@ -25,6 +25,10 @@ func ParseTemplateEngine(v string) (js bool, err error) {
 	return false, fmt.Errorf("TEMPLATE_ENGINE must be go or js, got %q", v)
 }
 
+// errOurs marks a failed apply that isn't the caller's doing, even when the template is the caller's: a spell that
+// can't be read, or a JS engine that fails where Go didn't.
+var errOurs = errors.New("server-side failure")
+
 // applyTemplate applies a monster template with the configured engine. With
 // JSTemplates or CompareTemplates both engines run and any difference is logged.
 //
@@ -66,11 +70,11 @@ func (h *handler) applyTemplate(ctx context.Context, creature map[string]any, tm
 		return goRes, goErr
 	}
 	if jsErr != nil {
-		return nil, jsErr
+		return nil, fmt.Errorf("%w: %w", errOurs, jsErr)
 	}
 	var res template.ApplyResult
 	if err := json.Unmarshal(jsRes, &res); err != nil {
-		return nil, fmt.Errorf("js engine result: %w", err)
+		return nil, fmt.Errorf("%w: js engine result: %w", errOurs, err)
 	}
 	return &res, nil
 }

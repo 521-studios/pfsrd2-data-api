@@ -825,8 +825,9 @@ paths:
           $ref: "#/components/responses/TemplateApplyResult"
         "400":
           description: |
-            Invalid request: an unreadable body, no creature or template, or a bad
-            selection (an unknown or repeated id, or an answer the choice doesn't allow)
+            Invalid request: an unreadable body, no creature or template, an inline
+            template that can't be applied, or a bad selection (an unknown or repeated
+            id, or an answer the choice doesn't allow)
           content:
             application/json:
               schema:
