@@ -256,3 +256,54 @@ func ApplySpell(holderDoc map[string]any, holderAttrs json.RawMessage, spellName
 	ss["spell"] = spell
 	return nil
 }
+
+// TakeSpellRarity gives a scroll or wand its spell's rarity, as the books say, or keeps
+// the holder's own when that is rarer (ppy8m). The holder's comes from the index, not
+// holderDoc, which may still have the rarity of a spell this one replaces.
+func TakeSpellRarity(holderDoc map[string]any, holderAttrs, spellAttrs json.RawMessage) error {
+	rarity := ""
+	for _, attrs := range []json.RawMessage{holderAttrs, spellAttrs} {
+		var a struct {
+			Traits []string `json:"traits"`
+		}
+		if err := json.Unmarshal(attrs, &a); err != nil {
+			return fmt.Errorf("traits: %w", err)
+		}
+		rarity = rarest(append(a.Traits, rarity))
+	}
+	sb, ok := holderDoc["stat_block"].(map[string]any)
+	if !ok {
+		return fmt.Errorf("holder has no stat_block")
+	}
+	traits, _ := sb["traits"].([]any)
+	names := make([]string, len(traits))
+	for i, t := range traits {
+		names[i] = traitName(t)
+	}
+	if rarest(names) == rarity {
+		return nil // leaves the trait as the holder's page has it
+	}
+	kept := slices.DeleteFunc(traits, func(t any) bool { return isRarity(traitName(t)) })
+	if rarity != "" {
+		kept = append(kept, map[string]any{"name": capitalize(rarity)})
+	}
+	sb["traits"] = kept
+	return nil
+}
+
+// rarest is the rarest rarity in names, in lower case, or "" for common.
+func rarest(names []string) string {
+	best := ""
+	for _, n := range names {
+		if n = strings.ToLower(n); rarityRank[n] > rarityRank[best] {
+			best = n
+		}
+	}
+	return best
+}
+
+func traitName(t any) string {
+	m, _ := t.(map[string]any)
+	name, _ := m["name"].(string)
+	return name
+}

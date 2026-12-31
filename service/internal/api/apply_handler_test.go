@@ -272,6 +272,7 @@ func TestApplyMaterialAndSpell(t *testing.T) {
 	lvl5 := `5`
 	insertSpell(t, "fireball", "Fireball", lvl5, `{"traits":["Fire"]}`)
 	insertSpell(t, "wish", "Wish", `10`, `{"traits":["Concentrate"]}`)
+	insertSpell(t, "horde", "Horde of Underlings", `3`, `{"traits":["Rare","Concentrate"]}`)
 
 	w = httptest.NewRecorder()
 	r.ServeHTTP(w, httptest.NewRequest("GET", "/api/pfsrd2/entries/wand/apply/fireball", nil))
@@ -282,6 +283,13 @@ func TestApplyMaterialAndSpell(t *testing.T) {
 	r.ServeHTTP(w, httptest.NewRequest("GET", "/api/pfsrd2/entries/wand/apply/wish", nil))
 	if w.Code != http.StatusConflict {
 		t.Fatalf("over-rank spell %d, want 409", w.Code)
+	}
+
+	// The wand takes its spell's rarity (ppy8m).
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest("GET", "/api/pfsrd2/entries/wand/apply/horde", nil))
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"traits":[{"name":"Rare"}]`) {
+		t.Errorf("rare spell %d, want 200 and a rare wand: %s", w.Code, w.Body)
 	}
 
 	// rank holds the spell above its own rank (rfvm).

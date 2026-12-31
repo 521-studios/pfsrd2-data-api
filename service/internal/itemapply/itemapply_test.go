@@ -594,3 +594,34 @@ func TestRecordsNameTheAppliedEntry(t *testing.T) {
 		t.Errorf("runes = %v, want %v", got, want)
 	}
 }
+
+func TestTakeSpellRarity(t *testing.T) {
+	for _, c := range []struct {
+		name                     string
+		doc, holder, spell, want []string
+	}{
+		{"the spell's", []string{"Wand"}, []string{"Wand"}, []string{"Fire", "Rare"}, []string{"Wand", "Rare"}},
+		{"common spell", []string{"Wand"}, []string{"Wand"}, []string{"Fire"}, []string{"Wand"}},
+		{"an uncommon wand, rarer spell", []string{"Uncommon", "Wand"}, []string{"Uncommon", "Wand"}, []string{"Rare"}, []string{"Wand", "Rare"}},
+		{"an uncommon wand keeps its own", []string{"Uncommon", "Wand"}, []string{"Uncommon", "Wand"}, nil, []string{"Uncommon", "Wand"}},
+		{"the last spell's goes", []string{"Wand", "Rare"}, []string{"Wand"}, nil, []string{"Wand"}},
+		{"the last spell's is replaced", []string{"Wand", "Rare"}, []string{"Wand"}, []string{"Uncommon"}, []string{"Wand", "Uncommon"}},
+	} {
+		traits := []any{}
+		for _, n := range c.doc {
+			traits = append(traits, map[string]any{"name": n})
+		}
+		doc := map[string]any{"stat_block": map[string]any{"traits": traits}}
+		attrs := func(names []string) json.RawMessage { b, _ := json.Marshal(map[string]any{"traits": names}); return b }
+		if err := TakeSpellRarity(doc, attrs(c.holder), attrs(c.spell)); err != nil {
+			t.Fatal(err)
+		}
+		got := []string{}
+		for _, x := range doc["stat_block"].(map[string]any)["traits"].([]any) {
+			got = append(got, traitName(x))
+		}
+		if !slices.Equal(got, c.want) {
+			t.Errorf("%s: %v, want %v", c.name, got, c.want)
+		}
+	}
+}
