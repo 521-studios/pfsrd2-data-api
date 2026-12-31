@@ -59,6 +59,7 @@ paths:
         - $ref: "#/components/parameters/Category"
         - $ref: "#/components/parameters/Subcategory"
         - $ref: "#/components/parameters/Complexity"
+        - $ref: "#/components/parameters/Tradition"
         - $ref: "#/components/parameters/Affliction"
         - $ref: "#/components/parameters/ApplicableTo"
         - $ref: "#/components/parameters/AppliesAsTemplate"
@@ -98,7 +99,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/SearchResult"
         "400":
-          description: Invalid price_min, price_max or sort value
+          description: Invalid price_min, price_max, sort or tradition value
           content:
             application/json:
               schema:
@@ -106,6 +107,8 @@ paths:
                 properties:
                   error:
                     type: string
+        "503":
+          $ref: "#/components/responses/Error"
 
   /search/suggest:
     get:
@@ -143,6 +146,7 @@ paths:
         - $ref: "#/components/parameters/Category"
         - $ref: "#/components/parameters/Subcategory"
         - $ref: "#/components/parameters/Complexity"
+        - $ref: "#/components/parameters/Tradition"
         - $ref: "#/components/parameters/LevelMin"
         - $ref: "#/components/parameters/LevelMax"
         - name: limit
@@ -161,6 +165,10 @@ paths:
                 type: array
                 items:
                   $ref: "#/components/schemas/Suggestion"
+        "400":
+          $ref: "#/components/responses/Error"
+        "503":
+          $ref: "#/components/responses/Error"
 
   /search/suggest/unified:
     get:
@@ -205,6 +213,7 @@ paths:
         - $ref: "#/components/parameters/Category"
         - $ref: "#/components/parameters/Subcategory"
         - $ref: "#/components/parameters/Complexity"
+        - $ref: "#/components/parameters/Tradition"
         - $ref: "#/components/parameters/Affliction"
         - $ref: "#/components/parameters/LevelMin"
         - $ref: "#/components/parameters/LevelMax"
@@ -223,6 +232,10 @@ paths:
                 type: array
                 items:
                   $ref: "#/components/schemas/UnifiedSuggestion"
+        "400":
+          $ref: "#/components/responses/Error"
+        "503":
+          $ref: "#/components/responses/Error"
 
   /search/facets:
     get:
@@ -1352,6 +1365,12 @@ components:
           type: string
           enum: [spell, focus, cantrip]
           description: Spells only. Not every focus spell has the Focus trait, so use this to tell them apart
+        traditions:
+          type: array
+          items:
+            type: string
+            enum: [arcane, divine, occult, primal]
+          description: Spells only. Omitted when the spell has none (focus spells, class cantrips) or the index has no traditions yet
         bulk:
           type: string
           description: Bulk ("L", "1", "—"); omitted when the entry has none
@@ -1953,6 +1972,16 @@ components:
       schema:
         type: string
         enum: [Simple, Complex]
+    Tradition:
+      name: tradition
+      in: query
+      description: >-
+        Only spells of this magic tradition; case doesn't matter. Focus spells and
+        class cantrips have none. Any other non-empty value is a 400. A 503 means
+        the loaded index has no traditions yet, so the filter can't work.
+      schema:
+        type: string
+        enum: [arcane, divine, occult, primal]
     LevelMin:
       name: level_min
       in: query

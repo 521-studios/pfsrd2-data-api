@@ -1052,6 +1052,70 @@ func TestSearchHandler_MultiType(t *testing.T) {
 	}
 }
 
+func TestTraditionFilter(t *testing.T) {
+	setupTestDB(t)
+	r := newTestRouter()
+	get := func(path string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest("GET", "/api/pfsrd2/search"+path, nil))
+		return w
+	}
+	insertSpell(t, "ember", "Ember Test", "1", `{"spell_type":"focus","traditions":[]}`)
+	routes := []string{"?q=ember&", "/suggest?q=ember&", "/suggest/unified?"}
+	for _, route := range routes {
+		if w := get(route + "tradition=arcane"); w.Code != http.StatusServiceUnavailable {
+			t.Errorf("%s on an index without traditions: %d, want 503", route, w.Code)
+		}
+		if w := get(route + "tradition=arcane,occult"); w.Code != http.StatusBadRequest {
+			t.Errorf("%s with a bad tradition: %d, want 400", route, w.Code)
+		}
+	}
+
+	insertSpell(t, "both", "Ember Bolt", "1", `{"traditions":["arcane","occult"]}`)
+	insertSpell(t, "holy", "Ember Halo", "1", `{"traditions":["divine"]}`)
+	for _, table := range []string{"entries_fts", "entries_trigram"} {
+		if _, err := db.Global().Exec("INSERT INTO " + table + "(" + table + ") VALUES('rebuild')"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, route := range routes {
+		for tradition, want := range map[string]string{"Arcane": "both", "occult": "both", "divine": "holy", "primal": ""} {
+			body := get(route + "tradition=" + tradition).Body.String()
+			for _, id := range []string{"ember", "both", "holy"} {
+				if got := strings.Contains(body, `"game_id":"`+id+`"`); got != (id == want) {
+					t.Errorf("%s tradition=%s lists %s: %v", route, tradition, id, got)
+				}
+			}
+		}
+	}
+	insertSpell(t, "short", "Zu", "1", `{"traditions":["primal"]}`)
+	if _, err := db.Global().Exec(`INSERT INTO alternates(game_id, alternate_game_id, alternate_type)
+		VALUES('short', 'both', 'legacy')`); err != nil {
+		t.Fatal(err)
+	}
+	// Words under three letters take their own path.
+	for tradition, want := range map[string]bool{"primal": true, "arcane": false} {
+		if got := strings.Contains(get("/suggest?q=zu&tradition="+tradition).Body.String(), `"short"`); got != want {
+			t.Errorf("suggest zu tradition=%s: listed %v, want %v", tradition, got, want)
+		}
+	}
+	var rows []db.UnifiedSuggestion
+	if err := json.Unmarshal(get("/suggest/unified?q=zu").Body.Bytes(), &rows); err != nil || len(rows) != 1 ||
+		rows[0].Alternate == nil || string(rows[0].Alternate.Traditions) != `["arcane","occult"]` {
+		t.Errorf("alternate's traditions: %+v, %v", rows, err)
+	}
+	rows = nil
+	if err := json.Unmarshal(get("/suggest/unified?q=ember").Body.Bytes(), &rows); err != nil || len(rows) != 3 {
+		t.Fatalf("unified: %d rows, %v", len(rows), err)
+	}
+	for _, row := range rows {
+		want := map[string]string{"both": `["arcane","occult"]`, "holy": `["divine"]`}[row.GameID]
+		if string(row.Traditions) != want {
+			t.Errorf("%s traditions = %q, want %q", row.GameID, row.Traditions, want)
+		}
+	}
+}
+
 func TestAfflictionParam_RejectsBadValues(t *testing.T) {
 	setupTestDB(t)
 	r := newTestRouter()
