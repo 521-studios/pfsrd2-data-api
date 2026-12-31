@@ -338,6 +338,22 @@ func TestLogsNeverQuoteTheCreature(t *testing.T) {
 	}
 }
 
+// The same for a failure that is ours, and for engines that fail in different ways.
+func TestFailureLogsNeverQuoteTheError(t *testing.T) {
+	logs := captureLogs(t)
+	w := httptest.NewRecorder()
+	applyError(w, httptest.NewRequest("POST", "/", nil), fmt.Errorf("%w: zyx", errOurs), true)
+	logComparison(t.Context(), nil, fmt.Errorf("%w: zyx", template.ErrBadSelection), nil, errors.New("zyx"), nil)
+	if w.Code != http.StatusInternalServerError || strings.Contains(w.Body.String()+logs.String(), "zyx") {
+		t.Errorf("answered %d %s, logged %s", w.Code, w.Body, logs)
+	}
+	for _, want := range []string{`"template apply failed","reason":"failed"`, `"go_err":"bad selection","js_err":"failed"`} {
+		if !strings.Contains(logs.String(), want) {
+			t.Errorf("log lacks %s: %s", want, logs)
+		}
+	}
+}
+
 // Ids and places in the code stay, so a line still leads to its cause.
 func TestDescribeSelections(t *testing.T) {
 	got, _ := json.Marshal(describeSelections([]template.SelectionChoice{

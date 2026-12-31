@@ -108,8 +108,7 @@ func logComparison(ctx context.Context, goRes *template.ApplyResult, goErr error
 		"diff_count", len(diff), "diff", describeDiff(diff))...)
 }
 
-// jsRun is what a JS run leaves for the log. A caller's creature, template or answers can hold text a person typed, and
-// no log may quote it (wyng6): only published ids, numbers and places in the code go in.
+// jsRun is what a JS run leaves for the log.
 type jsRun struct {
 	log    []any
 	warned bool

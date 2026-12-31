@@ -1,9 +1,11 @@
 package jsengine
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -184,14 +186,24 @@ func TestTimeout(t *testing.T) {
 		if err == nil || errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), context.DeadlineExceeded.Error()) {
 			t.Errorf("%s: err = %v, want deadline exceeded", name, err)
 		}
+		if got := Reason(err); !strings.HasPrefix(got, "timeout: ") || !strings.Contains(got, " engine.js:") {
+			t.Errorf("%s: reason = %q, want the timeout and its place", name, got)
+		}
 	}
 }
 
 func TestPanicIsAnError(t *testing.T) {
+	var logs bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
 	_, _, err := Apply(t.Context(), []byte(swapCreature), []byte(swapTemplate), []byte(swapSelection),
 		Finders{Spell: func(context.Context, string) (map[string]any, error) { panic("boom") }})
 	if err == nil || errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), "boom") {
 		t.Errorf("err = %v, want the panic", err)
+	}
+	if !strings.Contains(logs.String(), "jsengine_test.go:") || strings.Contains(logs.String(), "boom") {
+		t.Errorf("want the panic's place in the log and not its value: %s", &logs)
 	}
 }
 

@@ -9,6 +9,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"time"
@@ -85,6 +87,8 @@ func Apply(ctx context.Context, creature, tmpl, selections []byte, find Finders)
 	// A bug in the JS path fails its own request, not the process.
 	defer func() {
 		if r := recover(); r != nil {
+			// The stack has no text of the creature's; the panic's own value can.
+			slog.ErrorContext(ctx, "js engine panic", "type", fmt.Sprintf("%T", r), "stack", string(debug.Stack()))
 			out, err = nil, fmt.Errorf("js engine panic: %v", r)
 		}
 	}()
@@ -120,6 +124,10 @@ func Apply(ctx context.Context, creature, tmpl, selections []byte, find Finders)
 // engineError sorts what the engine threw. The caller gets to read a bad selection's message and a refusal's, so
 // those carry the message alone, without a stack.
 func engineError(err error) error {
+	var stopped *goja.InterruptedError
+	if errors.As(err, &stopped) {
+		return &thrownError{fmt.Errorf("js engine: %w", err), "stopped at " + site(stopped.Stack())}
+	}
 	var ex *goja.Exception
 	if !errors.As(err, &ex) {
 		return fmt.Errorf("js engine: %w", err)
@@ -138,7 +146,7 @@ func sortThrown(thrown *goja.Object, err error) error {
 	return fmt.Errorf("js engine: %w", err)
 }
 
-// thrownError is what engine.js threw, and where.
+// thrownError is what stopped engine.js, and where.
 type thrownError struct {
 	error
 	where string // such as "TypeError at applyEffect engine.js:9483 < applyChange engine.js:9700"
