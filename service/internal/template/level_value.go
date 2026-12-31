@@ -144,7 +144,7 @@ func moveLevelValue(m map[string]any, from, to float64) {
 	lv, err := readLevelValue(m)
 	old, isNumber := numericItemValue(m)
 	if err != nil || !isNumber {
-		slog.Warn("bad level_value on the creature, left alone", "item", abilityName(m), "err", err)
+		slog.Warn("bad level_value on the creature, left alone")
 		return
 	}
 	moved := old + lv.at(to) - lv.at(from)

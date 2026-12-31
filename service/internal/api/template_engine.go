@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"regexp"
 	"slices"
 	"time"
 
@@ -42,7 +43,7 @@ func (h *handler) applyTemplate(ctx context.Context, creature map[string]any, tm
 	if !h.cfg.CompareTemplates || named {
 		raw, run, err := runJSEngine(ctx, creature, tmpl, selections, find)
 		if run.warned || err != nil {
-			slog.WarnContext(ctx, "template engine failed or warned", append(run.log, "js_err", errText(err))...)
+			slog.WarnContext(ctx, "template engine failed or warned", append(run.log, "js_err", jsengine.Reason(err))...)
 		}
 		return jsResult(raw, err)
 	}
@@ -103,11 +104,12 @@ func logComparison(ctx context.Context, goRes *template.ApplyResult, goErr error
 		return
 	}
 	slog.WarnContext(ctx, "template engines differ", append(attrs,
-		"go_err", errText(goErr), "js_err", errText(jsErr),
+		"go_err", jsengine.Reason(goErr), "js_err", jsengine.Reason(jsErr),
 		"diff_count", len(diff), "diff", describeDiff(diff))...)
 }
 
-// jsRun is what a JS run leaves for the log.
+// jsRun is what a JS run leaves for the log. A caller's creature, template or answers can hold text a person typed, and
+// no log may quote it (wyng6): only published ids, numbers and places in the code go in.
 type jsRun struct {
 	log    []any
 	warned bool
@@ -118,10 +120,9 @@ func runJSEngine(ctx context.Context, creature map[string]any, tmpl template.Tem
 	raw, warnings, err := callJSEngine(ctx, creature, tmpl, selections, find)
 	return raw, jsRun{warned: len(warnings) > 0, log: []any{
 		"engine_commit", jsengine.Commit,
-		"creature", creature["name"], "creature_id", creature["game-id"],
-		"template", tmpl.Name, "template_id", templateID(tmpl),
+		"creature_id", publishedID(creature["game-id"]), "template_id", publishedID(templateID(tmpl)),
 		"js_ms", time.Since(start).Milliseconds(),
-		"js_warnings", clip(warnings), "selections", clip(selections),
+		"js_warnings", firstOf(warnings), "selections", firstOf(describeSelections(selections)),
 	}}, err
 }
 
@@ -137,45 +138,59 @@ func callJSEngine(ctx context.Context, creature map[string]any, tmpl template.Te
 	return jsengine.Apply(ctx, creatureJSON, tmpl.Raw, selectionsJSON, find)
 }
 
-// engineDiff is one logged difference: the values at Path from each engine.
+var idShape = regexp.MustCompile(`^([0-9a-f]{32}|[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12})$`)
+
+// publishedID is v if it has the shape of a game_id or an entry_id, else "": a caller can put any text in the field.
+func publishedID(v any) string {
+	if id, _ := v.(string); idShape.MatchString(id) {
+		return id
+	}
+	return ""
+}
+
+var selectionID = regexp.MustCompile(`^c\d+(/e\d+)*$`)
+
+// answer is a selection without what a person can type: the skill, and the spells' and the deity's names.
+type answer struct {
+	ID         string `json:"id"` // "" when it isn't one of ours
+	Options    []int  `json:"options,omitempty"`
+	SpellSwaps int    `json:"spell_swaps,omitempty"`
+	Skill      bool   `json:"skill,omitempty"`
+	Record     bool   `json:"record,omitempty"`
+}
+
+func describeSelections(selections []template.SelectionChoice) []answer {
+	out := make([]answer, len(selections))
+	for i, c := range selections {
+		out[i] = answer{selectionID.FindString(c.ID), firstOf(c.OptionIndices), len(c.SpellSwaps), c.Skill != "", c.Record != nil}
+	}
+	return out
+}
+
+// engineDiff is one logged difference, without the values: they are the creature's.
 type engineDiff struct {
 	Op   string `json:"op"` // what takes Go's creature to the JS one
 	Path string `json:"path"`
-	Go   string `json:"go"`
-	JS   string `json:"js"`
 }
 
 // describeDiff keeps the log line well under CloudWatch's 256 KB event limit;
 // diff_count has the full number.
 func describeDiff(diff jsondiff.Patch) []engineDiff {
 	out := []engineDiff{}
-	for _, op := range diff[:min(len(diff), 25)] {
-		out = append(out, engineDiff{op.Type, cut(op.Path), clip(op.OldValue), clip(op.Value)})
+	for _, op := range firstOf(diff) {
+		out = append(out, engineDiff{op.Type, cut(op.Path)})
 	}
 	return out
 }
 
-// clip is v as JSON, cut to 500 characters.
-func clip(v any) string {
-	b, err := json.Marshal(v)
-	if err != nil {
-		return err.Error()
-	}
-	return cut(string(b))
-}
+// firstOf keeps a logged list short.
+func firstOf[S ~[]E, E any](s S) S { return s[:min(len(s), 25)] }
 
 func cut(s string) string {
 	if r := []rune(s); len(r) > 500 {
 		return string(r[:500]) + "…"
 	}
 	return s
-}
-
-func errText(err error) string {
-	if err == nil {
-		return ""
-	}
-	return err.Error()
 }
 
 func templateID(tmpl template.TemplateJSON) string {

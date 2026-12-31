@@ -3,6 +3,7 @@
 package jsengine
 
 import (
+	"cmp"
 	"context"
 	_ "embed"
 	"encoding/json"
@@ -75,8 +76,8 @@ const call = `(creature, template, selections, resolve, findRecord, warn) =>
 	}))`
 
 // Apply returns {"creature": the creature with the template applied, "patch_doc":
-// what changed}, and what the engine warned about. The arguments are JSON
-// documents. The finders' context ends with the timeout.
+// what changed}, and where in engine.js the engine warned: a warning's text can
+// quote the creature, so it is dropped. The arguments are JSON documents. The finders' context ends with the timeout.
 //
 // Every call gets a fresh runtime (about 2 ms): templates can come from the
 // request body, so nothing one leaves behind may reach the next request.
@@ -106,7 +107,7 @@ func Apply(ctx context.Context, creature, tmpl, selections []byte, find Finders)
 	}
 	apply, _ := goja.AssertFunction(fn)
 
-	warn := func(m string) { warnings = append(warnings, m) }
+	warn := func(string) { warnings = append(warnings, site(vm.CaptureCallStack(0, nil))) }
 
 	v, err := apply(goja.Undefined(), vm.ToValue(string(creature)), vm.ToValue(string(tmpl)),
 		vm.ToValue(string(selections)), vm.ToValue(spellJSON(ctx, find.Spell)), vm.ToValue(recordsJSON(ctx, find.Record)), vm.ToValue(warn))
@@ -124,6 +125,10 @@ func engineError(err error) error {
 		return fmt.Errorf("js engine: %w", err)
 	}
 	thrown, _ := ex.Value().(*goja.Object)
+	return &thrownError{sortThrown(thrown, err), cmp.Or(prop(thrown, "name"), "exception") + " at " + site(ex.Stack())}
+}
+
+func sortThrown(thrown *goja.Object, err error) error {
 	switch {
 	case prop(thrown, "code") == "bad_selection":
 		return fmt.Errorf("%w: %s", template.ErrBadSelection, strings.TrimPrefix(prop(thrown, "message"), "bad selection: "))
@@ -131,6 +136,47 @@ func engineError(err error) error {
 		return fmt.Errorf("%w: %s", ErrRefused, prop(thrown, "message"))
 	}
 	return fmt.Errorf("js engine: %w", err)
+}
+
+// thrownError is what engine.js threw, and where.
+type thrownError struct {
+	error
+	where string // such as "TypeError at applyEffect engine.js:9483 < applyChange engine.js:9700"
+}
+
+func (e *thrownError) Unwrap() error { return e.error }
+
+// Reason says why Apply failed without the error's own text, which can quote the creature: the kind of failure and
+// the place in engine.js, which with Commit leads to the message. "" for no error.
+func Reason(err error) string {
+	if err == nil {
+		return ""
+	}
+	kind := "failed"
+	switch {
+	case errors.Is(err, template.ErrBadSelection):
+		kind = "bad selection"
+	case errors.Is(err, ErrRefused):
+		kind = "refused"
+	case errors.Is(err, context.DeadlineExceeded):
+		kind = "timeout"
+	}
+	var t *thrownError
+	if errors.As(err, &t) {
+		kind += ": " + t.where
+	}
+	return kind
+}
+
+// site is the two innermost places in engine.js on a call stack: the first alone can be a shared helper.
+func site(stack []goja.StackFrame) string {
+	var at []string
+	for _, f := range stack {
+		if f.SrcName() == "engine.js" && len(at) < 2 {
+			at = append(at, fmt.Sprintf("%s engine.js:%d", f.FuncName(), f.Position().Line))
+		}
+	}
+	return cmp.Or(strings.Join(at, " < "), "no line of engine.js")
 }
 
 // prop is a thrown object's property as text, "" when it isn't there.
