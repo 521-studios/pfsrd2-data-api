@@ -15,6 +15,7 @@ import (
 
 	"github.com/wI2L/jsondiff"
 
+	"github.com/521studios/pfsrd2-data-api/internal/jsengine"
 	"github.com/521studios/pfsrd2-data-api/internal/template"
 )
 
@@ -65,7 +66,8 @@ func TestTemplateEngineConfig(t *testing.T) {
 	}{
 		"go only":    {Config{}, false},
 		"go, shadow": {Config{CompareTemplates: true}, true},
-		"js":         {Config{JSTemplates: true}, true},
+		"js only":    {Config{JSTemplates: true}, false},
+		"js, shadow": {Config{JSTemplates: true, CompareTemplates: true}, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			logs := captureLogs(t)
@@ -75,10 +77,109 @@ func TestTemplateEngineConfig(t *testing.T) {
 			if levelOf(creature) != float64(6) || len(patches.AppliedPatches) == 0 {
 				t.Errorf("level %v, %d patch groups", levelOf(creature), len(patches.AppliedPatches))
 			}
-			if got := strings.Contains(logs.String(), "template engines match"); got != tc.wantLog {
+			if got := strings.Contains(logs.String(), "template engine"); got != tc.wantLog {
 				t.Errorf("compared = %v, want %v: %s", got, tc.wantLog, logs)
 			}
 		})
+	}
+}
+
+// Each engine looks the swapped spell up once, so the count shows which ones ran.
+func TestEnginesRun(t *testing.T) {
+	var body struct {
+		Creature   map[string]any             `json:"creature"`
+		Template   template.TemplateJSON      `json:"template"`
+		Selections []template.SelectionChoice `json:"selections"`
+	}
+	if err := json.NewDecoder(swapRequest(t, "gust").Body).Decode(&body); err != nil {
+		t.Fatal(err)
+	}
+	for name, tc := range map[string]struct {
+		cfg  Config
+		want int
+	}{
+		"go only":       {Config{}, 1},
+		"js only":       {Config{JSTemplates: true}, 1},
+		"js, comparing": {Config{JSTemplates: true, CompareTemplates: true}, 2},
+	} {
+		lookups := 0
+		gust := func(context.Context, string) (map[string]any, error) {
+			lookups++
+			return map[string]any{"name": "Gust of Wind", "spell": map[string]any{"rank": 1, "traits": []any{map[string]any{"name": "Air"}}}}, nil
+		}
+		h := &handler{cfg: tc.cfg}
+		if _, err := h.applyTemplate(t.Context(), body.Creature, body.Template, body.Selections, gust); err != nil || lookups != tc.want {
+			t.Errorf("%s: %d lookups, want %d (%v)", name, lookups, tc.want, err)
+		}
+	}
+}
+
+// With nothing to compare, a warning or a failure is logged with the creature and template it came from.
+func TestJSTroubleIsLogged(t *testing.T) {
+	logs := captureLogs(t)
+	tmpl := decodeTemplate(t, map[string]any{"name": "W", "monster_template": map[string]any{"changes": []any{
+		map[string]any{"text": "x", "effects": []any{map[string]any{"operation": "adjustment", "target": "nowhere[[", "value": 1}}}}}})
+	h := &handler{cfg: Config{JSTemplates: true}}
+	if _, err := h.applyTemplate(t.Context(), minimalCreature(), tmpl, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(logs.String(), "template engine failed or warned") {
+		t.Errorf("the warning was not logged: %s", logs)
+	}
+	logs.Reset()
+	tmpl.Raw = json.RawMessage(`{"game-id":"tid","monster_template":{"changes":[null]}}`)
+	if _, err := h.applyTemplate(t.Context(), minimalCreature(), tmpl, nil, nil); !errors.Is(err, errOurs) {
+		t.Errorf("err = %v, want errOurs", err)
+	}
+	if !strings.Contains(logs.String(), `"template_id":"tid"`) || !strings.Contains(logs.String(), "TypeError") {
+		t.Errorf("the failure was not logged with its template: %s", logs)
+	}
+}
+
+// A caller's template with a hole in it is a 400 from both engines, never a 500.
+func TestMalformedCallerTemplate(t *testing.T) {
+	setupTestDB(t)
+	for _, key := range []string{"monster_template", "monster_family"} {
+		for changes, want := range map[string]string{
+			`[null]`:               "change 0 is null",
+			`[{"effects":[null]}]`: "effect 0 is null",
+			`[{"effects":[{"operation":"add_item","item":{"name":"x"}}]}]`:                       "effect 0 has no target",
+			`[{"effects":[{"operation":"replace","target":"$.defense.ac.value"}]}]`:              "effect 0 has no value",
+			`[{"effects":[{"operation":"zap","target":"$.defense.ac.value"}]}]`:                  "zap",
+			`[{"effects":[{"operation":"replace","target":"$.defense.ac.value","value":null}]}]`: "",
+			`[{"effects":[{"operation":"select","selection":{"options":[]}}]}]`:                  "",
+		} {
+			for _, js := range []bool{false, true} {
+				body, _ := json.Marshal(map[string]any{"creature": minimalCreature(), "template": map[string]any{key: map[string]any{"changes": json.RawMessage(changes)}}})
+				w := httptest.NewRecorder()
+				NewRouter(Config{JSTemplates: js}).ServeHTTP(w, httptest.NewRequest("POST", "/api/pfsrd2/templates/apply", bytes.NewReader(body)))
+				code := http.StatusBadRequest
+				if want == "" {
+					code = http.StatusOK
+				}
+				if w.Code != code || !strings.Contains(w.Body.String(), want) {
+					t.Errorf("%s %s, js %v: %d %s, want %d with %q", key, changes, js, w.Code, w.Body, code, want)
+				}
+			}
+		}
+	}
+}
+
+// Only a refusal can be the caller's fault: an engine that breaks is ours.
+func TestJSResult(t *testing.T) {
+	for name, tc := range map[string]struct {
+		raw  string
+		err  error
+		ours bool
+	}{
+		"refused":       {err: fmt.Errorf("%w: x", jsengine.ErrRefused)},
+		"bad selection": {err: fmt.Errorf("%w: x", template.ErrBadSelection)},
+		"timeout":       {err: fmt.Errorf("js engine: %w", context.DeadlineExceeded), ours: true},
+		"not JSON":      {raw: "undefined", ours: true},
+	} {
+		if _, err := jsResult([]byte(tc.raw), tc.err); err == nil || errors.Is(err, errOurs) != tc.ours {
+			t.Errorf("%s: err = %v, ours should be %v", name, err, tc.ours)
+		}
 	}
 }
 
@@ -226,11 +327,11 @@ func swapRequest(t *testing.T, replacement string) *http.Request {
 	return httptest.NewRequest("POST", "/api/pfsrd2/templates/apply", strings.NewReader(body))
 }
 
-// Selections and the spell lookup reach the JS engine, and Go's 400s survive when JS serves.
+// Selections and the spell lookup reach the JS engine, and a bad selection is a 400 from it.
 func TestJSServesSelections(t *testing.T) {
 	setupTestDB(t)
 	insertEntry(t, "gust", "spells", "Gust of Wind", "json/spells/1.3/b/gust.json", "remastered", `{}`)
-	r := NewRouter(Config{JSTemplates: true, S3Client: &mockS3{objects: map[string][]byte{
+	r := NewRouter(Config{JSTemplates: true, CompareTemplates: true, S3Client: &mockS3{objects: map[string][]byte{
 		"json/spells/1.3/b/gust.json": []byte(`{"name":"Gust of Wind","aonid":152,"spell":{"rank":1,"traits":[{"name":"Air"}]}}`),
 	}}})
 	logs := captureLogs(t)
@@ -248,16 +349,15 @@ func TestJSServesSelections(t *testing.T) {
 	}
 }
 
-// The engines differ when only one of them blames the caller, and a request that
-// only the serving JS engine refuses is still a 400.
+// The engines differ when only one of them blames the caller, and the one that serves decides.
 func TestBadSelectionFromOneEngine(t *testing.T) {
 	bad := []template.SelectionChoice{{ID: "c9/e9"}}
 	logs := captureLogs(t)
 	tmpl := decodeTemplate(t, minimalEliteTemplate())
 	tmpl.Raw = json.RawMessage(`not json`)
-	h := &handler{cfg: Config{JSTemplates: true}}
-	if _, err := h.applyTemplate(t.Context(), minimalCreature(), tmpl, bad, nil); !errors.Is(err, template.ErrBadSelection) {
-		t.Errorf("err = %v, want Go's ErrBadSelection", err)
+	h := &handler{cfg: Config{JSTemplates: true, CompareTemplates: true}}
+	if _, err := h.applyTemplate(t.Context(), minimalCreature(), tmpl, bad, nil); !errors.Is(err, errOurs) || errors.Is(err, template.ErrBadSelection) {
+		t.Errorf("err = %v, want the JS engine's failure", err)
 	}
 	if !strings.Contains(logs.String(), "template engines differ") {
 		t.Errorf("a bad selection matched an engine failure: %s", logs)
