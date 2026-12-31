@@ -213,7 +213,7 @@ func growReach(trait map[string]any, feet int) {
 	}
 	m := reachFeet.FindStringSubmatch(value)
 	if m == nil {
-		slog.Warn("increase_reach: a Reach value has no number of feet, left alone", "value", value)
+		slog.Warn("increase_reach: a Reach value has no number of feet, left alone")
 		return
 	}
 	n, _ := strconv.Atoi(m[1])

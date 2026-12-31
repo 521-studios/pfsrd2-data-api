@@ -16,6 +16,7 @@ docker compose up
 - **Local dev** (`service/cmd/local/main.go`): same code, plain net/http, Air hot-reload
 - **DB watcher**: a goroutine checks the S3 ETag at most once per `WATCHER_INTERVAL` (default 5m) and refreshes if it changed. There is no ticker: each request nudges the watcher, and the request that starts a check waits for it, since Lambda freezes the instance once the request returns (xapg, kvkx). /db/status `last_error` shows a failed check or refresh
 - **Template engine**: monster templates run in Go (`internal/template`) or in 521-engine's JS (`internal/jsengine`, goja), by `TEMPLATE_ENGINE=go|js` (terraform `template_engine`, default go; `deploy.yml` sets js for staging and production). Staging and local dev run both, production only one (`CompareTemplates`), to log `template engines match` or `template engines differ`. A selection that names a deity (`record`) runs only in JS: Go doesn't know `choose_deity`. `internal/jsengine/engine.js` is vendored: update it only with `service/scripts/vendor-engine.sh` (its first line names the 521-engine commit). Rune/material/spell applies stay in Go
+- **No log quotes a caller's creature, template, answers or query string** (wyng6; the privacy policy promises it). Log an error from an apply as `jsengine.Reason(err)`, never as its text, and log only published ids. The `engine.js:N` in the reason, at the logged `engine_commit`, is the line that threw it
 - **Indexer**: Python in `pfsrd2-parser/pfsrd2/indexer/` — builds the DB and uploads to S3
 
 ## Terraform Ownership

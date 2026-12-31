@@ -127,11 +127,11 @@ func TestJSTroubleIsLogged(t *testing.T) {
 		t.Errorf("the warning was not logged: %s", logs)
 	}
 	logs.Reset()
-	tmpl.Raw = json.RawMessage(`{"game-id":"tid","monster_template":{"changes":[null]}}`)
+	tmpl.Raw = json.RawMessage(`{"game-id":"0123456789abcdef0123456789abcdef","monster_template":{"changes":[null]}}`)
 	if _, err := h.applyTemplate(t.Context(), minimalCreature(), tmpl, nil, jsengine.Finders{}); !errors.Is(err, errOurs) {
 		t.Errorf("err = %v, want errOurs", err)
 	}
-	if !strings.Contains(logs.String(), `"template_id":"tid"`) || !strings.Contains(logs.String(), "TypeError") {
+	if !strings.Contains(logs.String(), `"template_id":"0123456789abcdef0123456789abcdef"`) || !strings.Contains(logs.String(), `"js_err":"failed: TypeError at `) {
 		t.Errorf("the failure was not logged with its template: %s", logs)
 	}
 }
@@ -187,15 +187,15 @@ func TestJSResult(t *testing.T) {
 func TestTemplateEnginesDiffer(t *testing.T) {
 	logs := captureLogs(t)
 	tmpl := decodeTemplate(t, minimalEliteTemplate())
-	tmpl.Raw = json.RawMessage(`{"game-id":"tid","monster_template":{"changes":[]}}`)
+	tmpl.Raw = json.RawMessage(`{"game-id":"0123456789abcdef0123456789abcdef","monster_template":{"changes":[]}}`)
 
 	h := &handler{cfg: Config{CompareTemplates: true}}
 	res, err := h.applyTemplate(t.Context(), minimalCreature(), tmpl, nil, jsengine.Finders{})
 	if err != nil || levelOf(res.Creature) != float64(6) {
 		t.Fatalf("Go's result must be served: %v, %v", res, err)
 	}
-	for _, want := range []string{"template engines differ", `"template_id":"tid"`,
-		`{"op":"replace","path":"/creature/stat_block/creature_type/level","go":"6","js":"5"}`} {
+	for _, want := range []string{"template engines differ", `"template_id":"0123456789abcdef0123456789abcdef"`,
+		`{"op":"replace","path":"/creature/stat_block/creature_type/level"}`} {
 		if !strings.Contains(logs.String(), want) {
 			t.Errorf("log lacks %s: %s", want, logs)
 		}
@@ -235,7 +235,7 @@ func TestJSEngineFailure(t *testing.T) {
 	if res, err := h.applyTemplate(t.Context(), minimalCreature(), tmpl, nil, jsengine.Finders{}); err != nil || levelOf(res.Creature) != float64(6) {
 		t.Errorf("a failing shadow must not change the answer: %v, %v", res, err)
 	}
-	if !strings.Contains(logs.String(), "template engines differ") || !strings.Contains(logs.String(), `"js_err":"js engine: `) {
+	if !strings.Contains(logs.String(), "template engines differ") || !strings.Contains(logs.String(), `"js_err":"failed: SyntaxError at `) {
 		t.Errorf("the failure was not logged: %s", logs)
 	}
 	h.cfg.JSTemplates = true
@@ -287,9 +287,95 @@ func TestBadTemplateStatus(t *testing.T) {
 	}
 }
 
-func TestClip(t *testing.T) {
-	if got := clip(strings.Repeat("é", 600)); len([]rune(got)) != 501 {
-		t.Errorf("clip kept %d runes", len([]rune(got)))
+func TestCut(t *testing.T) {
+	if got := cut(strings.Repeat("é", 600)); len([]rune(got)) != 501 {
+		t.Errorf("cut kept %d runes", len([]rune(got)))
+	}
+}
+
+// No log quotes what a person typed (wyng6), whatever goes wrong and whichever engines run. "zyx" stands for typed text.
+func TestLogsNeverQuoteTheCreature(t *testing.T) {
+	setupTestDB(t)
+	const creature = `{"name":"zyx","game-id":"zyx","stat_block":{"zyx":1,"creature_type":{"level":"zyx"},"offense":{"offensive_actions":[
+		{"name":"zyx","attack":{"name":"zyx","weapon":"zyx","traits":[{"name":"Reach","value":"zyx"}]}},
+		{"spells":{"spell_list":[{"level":1,"spells":[{"name":"zyx fear"}]}]}}]}}}`
+	effect := func(e string) string {
+		return `{"name":"zyx","game-id":"zyx","monster_template":{"changes":[{"change_category":"zyx","text":"zyx","effects":[` + e + `]}],
+			"abilities":[{"name":"zyx","ability_category":"zyx"}]}}`
+	}
+	const swap = `{"operation":"select","target":"$.offense.offensive_actions[*].spells.spell_list[*].spells","selection":{"type":"select","action":"replace","constraint":"air"}}`
+	const strikes = `"target":"$.offense.offensive_actions[*].attack"`
+	for name, tc := range map[string]struct {
+		effect, selections string
+		code               int
+		reason             string // in the log
+		quoted             bool   // the caller still reads what was wrong
+	}{
+		"a refused change":       {`{"operation":"zyx","target":"$.offense"}`, `[]`, 400, "template apply refused", true},
+		"a bad value":            {`{"operation":"adjustment","target":"$.offense","value":"zyx"}`, `[]`, 400, "template apply refused", true},
+		"an unknown selection":   {swap, `[{"id":"zyx"}]`, 400, `"reason":"bad selection`, true},
+		"a spell nobody has":     {swap, `[{"id":"c0/e0","spell_swaps":[{"from":"zyx","replacement_game_id":"zyx"}]}]`, 400, `"reason":"bad selection`, true},
+		"a warning":              {`{"operation":"adjustment","target":"$.zyx.zyx","value":1}`, `[]`, 200, "", false},
+		"a reach with no feet":   {`{"operation":"increase_reach",` + strikes + `,"value":5,"item":{"name":"Reach","value":"zyx"}}`, `[]`, 200, "", false},
+		"a strike already there": {`{"operation":"add_strike","target":"$.offense.offensive_actions","item":{"weapon":"zyx claw"}}`, `[]`, 200, "", false},
+	} {
+		for _, cfg := range []Config{{}, {JSTemplates: true}, {CompareTemplates: true}, {JSTemplates: true, CompareTemplates: true}} {
+			logs := captureLogs(t)
+			w := httptest.NewRecorder()
+			NewRouter(cfg).ServeHTTP(w, httptest.NewRequest("POST", "/api/pfsrd2/templates/apply",
+				strings.NewReader(`{"creature":`+creature+`,"template":`+effect(tc.effect)+`,"selections":`+tc.selections+`}`)))
+			at := fmt.Sprintf("%s, js %v, compare %v", name, cfg.JSTemplates, cfg.CompareTemplates)
+			if w.Code != tc.code || tc.quoted && !strings.Contains(w.Body.String(), "zyx") {
+				t.Errorf("%s: answered %d %s", at, w.Code, w.Body)
+			}
+			if strings.Contains(logs.String(), "zyx") || !strings.Contains(logs.String(), tc.reason) {
+				t.Errorf("%s: log quotes the creature or lacks %q: %s", at, tc.reason, logs)
+			}
+			if testing.Verbose() {
+				t.Logf("%s: %s", at, logs)
+			}
+		}
+	}
+}
+
+// Nor does the request log quote the query: what a person searched for, or the choices made for a rune.
+func TestRequestLogHasNoQuery(t *testing.T) {
+	setupTestDB(t)
+	logs := captureLogs(t)
+	do(newTestRouter(), "GET", "/api/pfsrd2/search?q=zyx&choices=zyx", "")
+	if s := logs.String(); strings.Contains(s, "zyx") || !strings.Contains(s, `"path":"/api/pfsrd2/search"`) {
+		t.Errorf("want the path without its query: %s", s)
+	}
+}
+
+// The same for a failure that is ours, and for engines that fail in different ways.
+func TestFailureLogsNeverQuoteTheError(t *testing.T) {
+	logs := captureLogs(t)
+	w := httptest.NewRecorder()
+	applyError(w, httptest.NewRequest("POST", "/", nil), fmt.Errorf("%w: zyx", errOurs), true)
+	logComparison(t.Context(), nil, fmt.Errorf("%w: zyx", template.ErrBadSelection), nil, errors.New("zyx"), nil)
+	if w.Code != http.StatusInternalServerError || strings.Contains(w.Body.String()+logs.String(), "zyx") {
+		t.Errorf("answered %d %s, logged %s", w.Code, w.Body, logs)
+	}
+	for _, want := range []string{`"template apply failed","reason":"failed"`, `"go_err":"bad selection","js_err":"failed"`} {
+		if !strings.Contains(logs.String(), want) {
+			t.Errorf("log lacks %s: %s", want, logs)
+		}
+	}
+}
+
+// Ids and places in the code stay, so a line still leads to its cause.
+func TestDescribeSelections(t *testing.T) {
+	got, _ := json.Marshal(describeSelections([]template.SelectionChoice{
+		{ID: "c1/e0", OptionIndices: []int{2}, Skill: "zyx"}, {ID: "zyx", Record: &template.RecordRef{Name: "zyx"}}}))
+	if want := `[{"id":"c1/e0","options":[2],"skill":true},{"id":"","record":true}]`; string(got) != want {
+		t.Errorf("got %s, want %s", got, want)
+	}
+	for id, want := range map[any]string{"0123456789abcdef0123456789abcdef": "0123456789abcdef0123456789abcdef",
+		"01234567-89ab-cdef-0123-456789abcdef": "01234567-89ab-cdef-0123-456789abcdef", "zyx": "", nil: ""} {
+		if got := publishedID(id); got != want {
+			t.Errorf("publishedID(%v) = %q, want %q", id, got, want)
+		}
 	}
 }
 

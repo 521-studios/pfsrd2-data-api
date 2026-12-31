@@ -58,7 +58,7 @@ func requestLogger(next http.Handler) http.Handler {
 		next.ServeHTTP(sw, r)
 		slog.Info("request",
 			"method", r.Method,
-			"path", r.URL.RequestURI(),
+			"path", r.URL.Path,
 			"status", sw.status,
 			"bytes", sw.bytes,
 			"duration", time.Since(start).Round(time.Millisecond),
@@ -1051,11 +1051,13 @@ func (e *effectShape) hole() string {
 func applyError(w http.ResponseWriter, r *http.Request, err error, callersTemplate bool) {
 	if errors.Is(err, template.ErrBadSelection) || callersTemplate && !errors.Is(err, errOurs) {
 		// Monster Lab sends options out of our own entries, so this can be a fault in our data.
-		slog.WarnContext(r.Context(), "template apply refused", "err", err)
+		// The error can quote what a person typed, so the caller gets it and the log doesn't (wyng6).
+		slog.WarnContext(r.Context(), "template apply refused", "reason", jsengine.Reason(err))
 		jsonError(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	internalError(w, r, "handler", err)
+	slog.ErrorContext(r.Context(), "template apply failed", "reason", jsengine.Reason(err))
+	jsonError(w, "internal error", http.StatusInternalServerError)
 }
 
 // pickID returns the id to look an entry up by: its entry_id, or its game_id when
@@ -1076,6 +1078,7 @@ func (h *handler) spellFinder(r *http.Request) jsengine.SpellFinder {
 	return func(ctx context.Context, id string) (map[string]any, error) {
 		doc, err := h.loadSpell(r.WithContext(ctx), id)
 		if err != nil {
+			slog.ErrorContext(ctx, "spell lookup", "err", err) // ours, so its text is safe; applyError drops it
 			return nil, fmt.Errorf("%w: %w", errOurs, err)
 		}
 		return doc, nil
@@ -1104,6 +1107,7 @@ func (h *handler) recordFinder(w http.ResponseWriter, r *http.Request) jsengine.
 	return func(ctx context.Context, ref jsengine.RecordRef) ([]json.RawMessage, error) {
 		docs, err := h.loadRecords(w, r.WithContext(ctx), ref)
 		if err != nil {
+			slog.ErrorContext(ctx, "record lookup", "err", err)
 			return nil, fmt.Errorf("%w: %w", errOurs, err)
 		}
 		return docs, nil

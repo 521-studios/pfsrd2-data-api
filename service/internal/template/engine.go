@@ -224,8 +224,7 @@ func targetForAbility(a any) string {
 	if t, known := abilityCategoryTargets[category]; known {
 		return t
 	}
-	slog.Warn("missing or unknown ability_category, defaulting to automatic_abilities",
-		"ability", abilityName(a), "category", category)
+	slog.Warn("missing or unknown ability_category, defaulting to automatic_abilities")
 	return abilityCategoryTargets["automatic"]
 }
 
@@ -318,7 +317,7 @@ func warnUnconsumedAbilities(changes []Change, pool []any) {
 		if sensesConsumed && isSenseAbility(a) {
 			continue
 		}
-		slog.Warn("template ability not referenced by any add_items effect", "ability", name)
+		slog.Warn("template ability not referenced by any add_items effect")
 	}
 }
 
@@ -554,7 +553,7 @@ func withComputedValue(statBlock map[string]any, eff Effect) (Effect, bool, erro
 		// swim 15 and land 15). Without a minimum there is nothing to
 		// grant — skip as before.
 		if eff.Minimum == nil {
-			slog.Debug("value_from resolution skipped", "expr", eff.ValueFrom, "err", err)
+			slog.Debug("value_from resolution skipped")
 			return eff, true, nil
 		}
 		computed, err = *eff.Minimum, nil
@@ -562,7 +561,7 @@ func withComputedValue(statBlock map[string]any, eff Effect) (Effect, bool, erro
 	if errors.Is(err, ErrValueFromShape) {
 		// Template/schema mismatch: skip the effect but say so loudly —
 		// this hides a template bug, not a creature quirk
-		slog.Warn("value_from shape mismatch, effect skipped", "expr", eff.ValueFrom, "err", err)
+		slog.Warn("value_from shape mismatch, effect skipped")
 		return eff, true, nil
 	}
 	if err != nil {
@@ -2102,7 +2101,7 @@ func applyAddStrike(rv ResolvedValue, eff Effect) error {
 	}
 	actions, ok := rv.Get().([]any)
 	if !ok {
-		slog.Warn("add_strike target is not an action list, skipped", "weapon", weapon)
+		slog.Warn("add_strike target is not an action list, skipped")
 		return nil
 	}
 
@@ -2111,7 +2110,7 @@ func applyAddStrike(rv ResolvedValue, eff Effect) error {
 	}
 	source, cut := strikeSource(actions, cfg["copy"])
 	if source == nil {
-		slog.Warn("add_strike skipped: creature has no usable melee Strike", "weapon", weapon)
+		slog.Warn("add_strike skipped: creature has no usable melee Strike")
 		return nil
 	}
 
