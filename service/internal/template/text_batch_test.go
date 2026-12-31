@@ -231,3 +231,23 @@ func TestEffectsOfOneChangeShareTheirDCRewrites(t *testing.T) {
 		}
 	}
 }
+
+func TestANumberMovedAgainInOneChange(t *testing.T) {
+	to := func(target string, value float64) Effect {
+		return Effect{Operation: "raise_to", Target: target, Value: value}
+	}
+	more := func(target string, by float64) Effect {
+		return Effect{Operation: "adjustment", Target: target, Value: by}
+	}
+	first := map[string]any{"name": "A", "text": "DC 30, range 20 feet", "saving_throw": saves(30), "range": map[string]any{"value": 20.0}}
+	other := map[string]any{"name": "B", "text": "DC 30", "saving_throw": saves(30)}
+	sb := map[string]any{"abilities": []any{first, other}}
+	const dcs, onlyA, feet = "$.abilities[*].saving_throw[*].dc", "$.abilities[?(@.name=='A')].saving_throw[*].dc", "$.abilities[?(@.name=='A')].range.value"
+	err := applyChange(sb, Change{Effects: []Effect{to(dcs, 32), to(feet, 25), to(onlyA, 34), more(feet, 5), more(onlyA, 2)}}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first["text"] != "DC 36, range 30 feet" || other["text"] != "DC 32" {
+		t.Errorf("text %q and %q, want DC 36, range 30 feet and DC 32", first["text"], other["text"])
+	}
+}

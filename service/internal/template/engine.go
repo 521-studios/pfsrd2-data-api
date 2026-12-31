@@ -937,10 +937,11 @@ func (b *textBatch) add(statBlock map[string]any, target string, rv ResolvedValu
 		return
 	}
 	isDC := rv.Key == "dc"
+	holders := collectAncestorMaps(statBlock, target, rv.Parent)
 	if isDC {
-		oldVal = b.printed(rv.Parent, oldVal, newVal)
+		oldVal = b.printed(holders, rv.Parent, oldVal, newVal)
 	}
-	for _, m := range collectAncestorMaps(statBlock, target, rv.Parent) {
+	for _, m := range holders {
 		for key := range m {
 			if displayTextKeys[key] || isDC && dcTextKeys[key] {
 				b.queue(m, key, isDC, formatNum(oldVal), formatNum(newVal))
@@ -951,15 +952,16 @@ func (b *textBatch) add(statBlock map[string]any, target string, rv ResolvedValu
 
 // printed records that entry's DC goes from old to now, and returns the DC its text
 // still has: when an earlier effect of this change moved it, the one before that,
-// whose rewrites are dropped for the caller to queue again.
-func (b *textBatch) printed(entry any, old, now float64) float64 {
+// whose rewrites in holders are dropped for the caller to queue again.
+func (b *textBatch) printed(holders []map[string]any, entry any, old, now float64) float64 {
 	for i := range b.moved {
 		mv := &b.moved[i]
 		if !sameMap(entry, mv.entry) {
 			continue
 		}
 		for _, e := range b.edits {
-			if e.dcs[formatNum(mv.was)] == formatNum(mv.now) {
+			held := slices.ContainsFunc(holders, func(m map[string]any) bool { return sameMap(e.m, m) })
+			if held && e.dcs[formatNum(mv.was)] == formatNum(mv.now) {
 				delete(e.dcs, formatNum(mv.was))
 			}
 		}
