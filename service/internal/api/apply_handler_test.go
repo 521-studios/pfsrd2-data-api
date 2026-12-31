@@ -307,13 +307,15 @@ func TestApplyMaterialAndSpell(t *testing.T) {
 		}
 	}
 
-	// A cantrip (rank 0, Cantrip trait) exercises spellRankAndCantrip's derivation
-	// loop and the wand's cantrip exclusion → 409.
-	insertSpell(t, "light", "Light", `0`, `{"traits":["Cantrip","Concentrate"]}`)
-	w = httptest.NewRecorder()
-	r.ServeHTTP(w, httptest.NewRequest("GET", "/api/pfsrd2/entries/wand/apply/light", nil))
-	if w.Code != http.StatusConflict {
-		t.Fatalf("cantrip on a cantrip-excluding wand %d, want 409", w.Code)
+	// No wand holds a cantrip or a focus spell (zyvyb).
+	insertSpell(t, "light", "Light", `1`, `{"traits":["Cantrip","Concentrate"],"spell_type":"cantrip"}`)
+	insertSpell(t, "lore", "Access Lore", `3`, `{"traits":["Uncommon","Oracle"],"spell_type":"focus"}`)
+	for _, id := range []string{"light", "lore"} {
+		w = httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest("GET", "/api/pfsrd2/entries/wand/apply/"+id, nil))
+		if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "can't hold a cantrip, focus spell or ritual") {
+			t.Errorf("%s in a wand: %d %s, want 409 with the reason", id, w.Code, w.Body)
+		}
 	}
 
 	// A staff's spells are fixed (wmaa).

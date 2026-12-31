@@ -3,6 +3,7 @@ package eligibility
 import (
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -151,8 +152,8 @@ func TestSpellsFor(t *testing.T) {
 		t.Error("a weapon has no spell slots")
 	}
 	s := SpellsFor(json.RawMessage(`{"spell_holder":"wand","spell_max_rank":9,
-		"spell_excluded_types":["cantrip"],"spell_has_constraint_text":true}`))
-	if s == nil || s.Holder != "wand" || !s.HasConstraintText {
+		"spell_excluded_types":[],"spell_has_constraint_text":true}`))
+	if s == nil || s.Holder != "wand" || !s.HasConstraintText || !slices.Equal(s.ExcludedTypes, []string{"cantrip", "focus", "ritual"}) {
 		t.Fatalf("spells = %+v", s)
 	}
 }
@@ -163,13 +164,13 @@ func TestOnlyScrollsAndWandsTakeAChosenSpell(t *testing.T) {
 		if got := SpellsFor(attrs) != nil; got != want {
 			t.Errorf("%s: spells offered = %v, want %v", holder, got, want)
 		}
-		for _, cantrip := range []bool{false, true} {
-			err := SpellFits(attrs, 1, cantrip)
-			if (err == nil) != want {
-				t.Errorf("%s, cantrip %v: err = %v, want fits = %v", holder, cantrip, err, want)
+		for _, typ := range []string{"spell", "focus", "cantrip"} {
+			err, fits := SpellFits(attrs, 1, typ), want && typ == "spell"
+			if (err == nil) != fits {
+				t.Errorf("%s, %s: err = %v, want fits = %v", holder, typ, err, fits)
 			}
-			if !want && !errors.Is(err, ErrIneligible) {
-				t.Errorf("%s: err = %v, want ErrIneligible", holder, err)
+			if !fits && !errors.Is(err, ErrIneligible) {
+				t.Errorf("%s, %s: err = %v, want ErrIneligible", holder, typ, err)
 			}
 		}
 	}

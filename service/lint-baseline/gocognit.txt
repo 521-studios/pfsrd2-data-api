@@ -2,7 +2,6 @@
 11 template applyReplaceHighestWith internal/template/engine.go
 11 template effectsFromOption internal/template/engine.go
 11 template resolveAtIndex internal/template/conditional.go
-12 eligibility SpellFits internal/eligibility/eligibility.go
 13 eligibility BuildRunes internal/eligibility/response.go
 13 template matchesFilter internal/template/path.go
 15 db Search internal/db/db.go
