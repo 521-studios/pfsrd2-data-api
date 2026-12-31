@@ -26,6 +26,7 @@ paths:
           description: "Full-text search; the last word matches as a prefix. Best match first: an entry with exactly this name, then matches in the name ahead of matches elsewhere."
           schema:
             type: string
+            maxLength: 200
         - name: type
           in: query
           description: "Content type filter. Repeat for multiple types (OR), e.g. type=equipment&type=weapons&type=armor&type=shields for one item search; each row's attrs carry price, price_cp, bulk and traits."
@@ -126,6 +127,7 @@ paths:
           description: Search string (minimum 3 characters)
           schema:
             type: string
+            maxLength: 200
             minLength: 3
         - name: type
           in: query
@@ -196,6 +198,7 @@ paths:
             such rows carry `matched_variant`.
           schema:
             type: string
+            maxLength: 200
         - name: type
           in: query
           description: Content type filter. Repeat for multiple types.
@@ -279,6 +282,7 @@ paths:
           description: Trait name prefix
           schema:
             type: string
+            maxLength: 200
         - name: type
           in: query
           description: Content type filter. Repeat for multiple types.
@@ -320,6 +324,8 @@ paths:
                 type: array
                 items:
                   type: string
+        "400":
+          $ref: "#/components/responses/Error"
 
   /types:
     get:

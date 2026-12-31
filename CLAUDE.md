@@ -47,6 +47,8 @@ Every entry has an `entry_id`, a permanent random UUID (design: `521-architect/d
 
 ## Key endpoints
 
+A `q` over 200 characters is a 400 on every /search route.
+
 ```
 GET /search?q=dragon&type=monsters&type=npcs&level=5-10&traits=fire,dragon&category=Runes&subcategory=Property%20Runes&complexity=Complex&price_min=100&price_max=5000&sort=-price  (type repeatable = OR; price_* in copper, inclusive; unpriced excluded when a bound is set; sort=price|-price, unpriced last; rows carry alternates [{entry_id, game_id, name, edition}], their other-edition counterparts, when they have any; affliction=1 keeps only curses/diseases/poisons; tradition=arcane|divine|occult|primal keeps only its spells (also on both suggest routes; 503 on an index without traditions); applies_as_template=1 keeps monster templates plus the families that apply as one, attrs.applies_as_template; bad values → 400)
 GET /search/suggest?q=dragon&type=monsters&traits=fire&category=Runes

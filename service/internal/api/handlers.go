@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
 
@@ -66,6 +67,19 @@ func requestLogger(next http.Handler) http.Handler {
 	})
 }
 
+const maxQueryLength = 200
+
+// limitQuery refuses a q longer than any name in the index.
+func limitQuery(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if utf8.RuneCountInString(r.URL.Query().Get("q")) > maxQueryLength {
+			jsonError(w, fmt.Sprintf("q must be at most %d characters", maxQueryLength), http.StatusBadRequest)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
 type statusWriter struct {
 	http.ResponseWriter
 	status      int
@@ -98,11 +112,11 @@ func NewRouter(cfg Config) *chi.Mux {
 	h := &handler{cfg: cfg}
 
 	r.Route("/api/pfsrd2", func(r chi.Router) {
-		r.Get("/search", h.search)
-		r.Get("/search/suggest", h.suggest)
-		r.Get("/search/suggest/unified", h.suggestUnified)
+		r.With(limitQuery).Get("/search", h.search)
+		r.With(limitQuery).Get("/search/suggest", h.suggest)
+		r.With(limitQuery).Get("/search/suggest/unified", h.suggestUnified)
 		r.Get("/search/facets", h.facets)
-		r.Get("/search/traits", h.suggestTraits)
+		r.With(limitQuery).Get("/search/traits", h.suggestTraits)
 		r.Get("/types", h.types)
 		r.Get("/sources", h.sources)
 		r.Get("/skills", h.skills)

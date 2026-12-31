@@ -200,6 +200,18 @@ func newTestRouterWithS3(s3Client s3.ObjectFetcher) http.Handler {
 	return NewRouter(cfg)
 }
 
+func TestLongQueryIsRefused(t *testing.T) {
+	setupTestDB(t)
+	r := newTestRouter()
+	for _, route := range []string{"search", "search/suggest", "search/suggest/unified", "search/traits"} {
+		for length, want := range map[int]int{200: http.StatusOK, 201: http.StatusBadRequest} {
+			if w := do(r, "GET", "/api/pfsrd2/"+route+"?type=monsters&q="+strings.Repeat("%C3%A9", length), ""); w.Code != want {
+				t.Errorf("%s with %d characters: got %d %s, want %d", route, length, w.Code, w.Body, want)
+			}
+		}
+	}
+}
+
 // A search row names its counterparts in the other edition, on both index shapes.
 func TestSearchAlternates(t *testing.T) {
 	setupTestDB(t)
