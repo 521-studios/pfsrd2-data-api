@@ -108,7 +108,7 @@ func TestEnginesRun(t *testing.T) {
 			return map[string]any{"name": "Gust of Wind", "spell": map[string]any{"rank": 1, "traits": []any{map[string]any{"name": "Air"}}}}, nil
 		}
 		h := &handler{cfg: tc.cfg}
-		if _, err := h.applyTemplate(t.Context(), body.Creature, body.Template, body.Selections, gust); err != nil || lookups != tc.want {
+		if _, err := h.applyTemplate(t.Context(), body.Creature, body.Template, body.Selections, jsengine.Finders{Spell: gust}); err != nil || lookups != tc.want {
 			t.Errorf("%s: %d lookups, want %d (%v)", name, lookups, tc.want, err)
 		}
 	}
@@ -120,7 +120,7 @@ func TestJSTroubleIsLogged(t *testing.T) {
 	tmpl := decodeTemplate(t, map[string]any{"name": "W", "monster_template": map[string]any{"changes": []any{
 		map[string]any{"text": "x", "effects": []any{map[string]any{"operation": "adjustment", "target": "nowhere[[", "value": 1}}}}}})
 	h := &handler{cfg: Config{JSTemplates: true}}
-	if _, err := h.applyTemplate(t.Context(), minimalCreature(), tmpl, nil, nil); err != nil {
+	if _, err := h.applyTemplate(t.Context(), minimalCreature(), tmpl, nil, jsengine.Finders{}); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(logs.String(), "template engine failed or warned") {
@@ -128,7 +128,7 @@ func TestJSTroubleIsLogged(t *testing.T) {
 	}
 	logs.Reset()
 	tmpl.Raw = json.RawMessage(`{"game-id":"tid","monster_template":{"changes":[null]}}`)
-	if _, err := h.applyTemplate(t.Context(), minimalCreature(), tmpl, nil, nil); !errors.Is(err, errOurs) {
+	if _, err := h.applyTemplate(t.Context(), minimalCreature(), tmpl, nil, jsengine.Finders{}); !errors.Is(err, errOurs) {
 		t.Errorf("err = %v, want errOurs", err)
 	}
 	if !strings.Contains(logs.String(), `"template_id":"tid"`) || !strings.Contains(logs.String(), "TypeError") {
@@ -190,7 +190,7 @@ func TestTemplateEnginesDiffer(t *testing.T) {
 	tmpl.Raw = json.RawMessage(`{"game-id":"tid","monster_template":{"changes":[]}}`)
 
 	h := &handler{cfg: Config{CompareTemplates: true}}
-	res, err := h.applyTemplate(t.Context(), minimalCreature(), tmpl, nil, nil)
+	res, err := h.applyTemplate(t.Context(), minimalCreature(), tmpl, nil, jsengine.Finders{})
 	if err != nil || levelOf(res.Creature) != float64(6) {
 		t.Fatalf("Go's result must be served: %v, %v", res, err)
 	}
@@ -202,7 +202,7 @@ func TestTemplateEnginesDiffer(t *testing.T) {
 	}
 
 	h.cfg.JSTemplates = true
-	res, err = h.applyTemplate(t.Context(), minimalCreature(), tmpl, nil, nil)
+	res, err = h.applyTemplate(t.Context(), minimalCreature(), tmpl, nil, jsengine.Finders{})
 	if err != nil || levelOf(res.Creature) != float64(5) || len(res.PatchDoc.AppliedPatches) != 0 {
 		t.Fatalf("the JS creature and its own patches must be served: %+v, %v", res, err)
 	}
@@ -218,7 +218,7 @@ func TestPatchDocumentIsCompared(t *testing.T) {
 		t.Fatal("the template has no change_category to alter")
 	}
 	h := &handler{cfg: Config{CompareTemplates: true}}
-	if _, err := h.applyTemplate(t.Context(), minimalCreature(), tmpl, nil, nil); err != nil {
+	if _, err := h.applyTemplate(t.Context(), minimalCreature(), tmpl, nil, jsengine.Finders{}); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(logs.String(), `"path":"/patch_doc/applied_patches/0/change_category"`) || strings.Contains(logs.String(), `"path":"/creature`) {
@@ -232,14 +232,14 @@ func TestJSEngineFailure(t *testing.T) {
 	tmpl.Raw = json.RawMessage(`not json`)
 
 	h := &handler{cfg: Config{CompareTemplates: true}}
-	if res, err := h.applyTemplate(t.Context(), minimalCreature(), tmpl, nil, nil); err != nil || levelOf(res.Creature) != float64(6) {
+	if res, err := h.applyTemplate(t.Context(), minimalCreature(), tmpl, nil, jsengine.Finders{}); err != nil || levelOf(res.Creature) != float64(6) {
 		t.Errorf("a failing shadow must not change the answer: %v, %v", res, err)
 	}
 	if !strings.Contains(logs.String(), "template engines differ") || !strings.Contains(logs.String(), `"js_err":"js engine: `) {
 		t.Errorf("the failure was not logged: %s", logs)
 	}
 	h.cfg.JSTemplates = true
-	if _, err := h.applyTemplate(t.Context(), minimalCreature(), tmpl, nil, nil); !errors.Is(err, errOurs) {
+	if _, err := h.applyTemplate(t.Context(), minimalCreature(), tmpl, nil, jsengine.Finders{}); !errors.Is(err, errOurs) {
 		t.Errorf("err = %v, want errOurs: only the serving JS engine failed", err)
 	}
 }
@@ -356,7 +356,7 @@ func TestBadSelectionFromOneEngine(t *testing.T) {
 	tmpl := decodeTemplate(t, minimalEliteTemplate())
 	tmpl.Raw = json.RawMessage(`not json`)
 	h := &handler{cfg: Config{JSTemplates: true, CompareTemplates: true}}
-	if _, err := h.applyTemplate(t.Context(), minimalCreature(), tmpl, bad, nil); !errors.Is(err, errOurs) || errors.Is(err, template.ErrBadSelection) {
+	if _, err := h.applyTemplate(t.Context(), minimalCreature(), tmpl, bad, jsengine.Finders{}); !errors.Is(err, errOurs) || errors.Is(err, template.ErrBadSelection) {
 		t.Errorf("err = %v, want the JS engine's failure", err)
 	}
 	if !strings.Contains(logs.String(), "template engines differ") {
@@ -375,7 +375,7 @@ func TestBadSelectionFromOneEngine(t *testing.T) {
 	gust := func(context.Context, string) (map[string]any, error) {
 		return map[string]any{"name": "Gust of Wind", "spell": map[string]any{"rank": 1, "traits": []any{map[string]any{"name": "Air"}}}}, nil
 	}
-	if _, err := h.applyTemplate(t.Context(), body.Creature, body.Template, body.Selections, gust); !errors.Is(err, template.ErrBadSelection) {
+	if _, err := h.applyTemplate(t.Context(), body.Creature, body.Template, body.Selections, jsengine.Finders{Spell: gust}); !errors.Is(err, template.ErrBadSelection) {
 		t.Errorf("err = %v, want the JS engine's ErrBadSelection", err)
 	}
 }

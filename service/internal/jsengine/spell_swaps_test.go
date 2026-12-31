@@ -63,7 +63,7 @@ func TestSpellSwapsReplaceTheOriginals(t *testing.T) {
 			}
 			res, goErr := template.ApplyWithSelectionsResolver(c, tj, chosen, find)
 			js, _, jsErr := Apply(t.Context(), []byte(creature), []byte(tmpl), answers,
-				func(_ context.Context, id string) (map[string]any, error) { return find(id) })
+				Finders{Spell: func(_ context.Context, id string) (map[string]any, error) { return find(id) }})
 			if tc.err != "" {
 				for engine, err := range map[string]error{"go": goErr, "js": jsErr} {
 					if !errors.Is(err, template.ErrBadSelection) || !strings.Contains(err.Error(), tc.err) {

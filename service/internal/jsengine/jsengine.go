@@ -45,26 +45,42 @@ var ErrRefused = errors.New("the template can't be applied")
 // SpellFinder returns a spell document by game_id; nil, nil means there is none.
 type SpellFinder func(ctx context.Context, gameID string) (map[string]any, error)
 
+// RecordRef is what the engine asks a RecordFinder for: a published entry, or what a link names (GameObj and AonID).
+type RecordRef struct {
+	template.RecordRef
+	GameObj string `json:"game-obj"`
+	AonID   int64  `json:"aonid"`
+}
+
+// RecordFinder returns the document of every entry that matches; none means there is no such entry.
+type RecordFinder func(ctx context.Context, ref RecordRef) ([]json.RawMessage, error)
+
+// Finders load what selections name. Each may be nil when no selection needs it.
+type Finders struct {
+	Spell  SpellFinder
+	Record RecordFinder
+}
+
 func newRuntime() *goja.Runtime {
 	vm := goja.New()
 	vm.SetMaxCallStackSize(maxCallStack)
 	return vm
 }
 
-const call = `(creature, template, selections, resolve, warn) =>
+const call = `(creature, template, selections, resolve, findRecord, warn) =>
 	JSON.stringify(Engine.applyTemplateResult(JSON.parse(creature), JSON.parse(template), JSON.parse(selections), {
 		resolveSpell: (id) => { const s = resolve(id); return s === '' ? undefined : JSON.parse(s); },
+		resolveRecord: (ref) => JSON.parse(findRecord(JSON.stringify(ref))),
 		warn: (m) => warn(String(m)),
 	}))`
 
 // Apply returns {"creature": the creature with the template applied, "patch_doc":
 // what changed}, and what the engine warned about. The arguments are JSON
-// documents. findSpell may be nil when no selection swaps a spell; its context
-// ends with the timeout.
+// documents. The finders' context ends with the timeout.
 //
 // Every call gets a fresh runtime (about 2 ms): templates can come from the
 // request body, so nothing one leaves behind may reach the next request.
-func Apply(ctx context.Context, creature, tmpl, selections []byte, findSpell SpellFinder) (out []byte, warnings []string, err error) {
+func Apply(ctx context.Context, creature, tmpl, selections []byte, find Finders) (out []byte, warnings []string, err error) {
 	// A bug in the JS path fails its own request, not the process.
 	defer func() {
 		if r := recover(); r != nil {
@@ -93,7 +109,7 @@ func Apply(ctx context.Context, creature, tmpl, selections []byte, findSpell Spe
 	warn := func(m string) { warnings = append(warnings, m) }
 
 	v, err := apply(goja.Undefined(), vm.ToValue(string(creature)), vm.ToValue(string(tmpl)),
-		vm.ToValue(string(selections)), vm.ToValue(spellJSON(ctx, findSpell)), vm.ToValue(warn))
+		vm.ToValue(string(selections)), vm.ToValue(spellJSON(ctx, find.Spell)), vm.ToValue(recordsJSON(ctx, find.Record)), vm.ToValue(warn))
 	if err != nil {
 		return nil, warnings, engineError(err)
 	}
@@ -141,6 +157,25 @@ func spellJSON(ctx context.Context, findSpell SpellFinder) func(string) (string,
 			return "", err
 		}
 		b, err := json.Marshal(doc)
+		return string(b), err
+	}
+}
+
+// recordsJSON is findRecord for the JS side: a ref as JSON in, a JSON list of documents out.
+func recordsJSON(ctx context.Context, findRecord RecordFinder) func(string) (string, error) {
+	return func(refJSON string) (string, error) {
+		if findRecord == nil {
+			return "", errors.New("no record resolver")
+		}
+		var ref RecordRef
+		if err := json.Unmarshal([]byte(refJSON), &ref); err != nil {
+			return "", err
+		}
+		docs, err := findRecord(ctx, ref)
+		if err != nil || len(docs) == 0 {
+			return "[]", err
+		}
+		b, err := json.Marshal(docs)
 		return string(b), err
 	}
 }

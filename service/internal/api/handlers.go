@@ -937,7 +937,7 @@ func (h *handler) applyTemplateByID(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	resp, err := h.applyTemplate(r.Context(), creature, tmpl, nil, nil)
+	resp, err := h.applyTemplate(r.Context(), creature, tmpl, nil, jsengine.Finders{})
 	if err != nil {
 		internalError(w, r, "handler", err)
 		return
@@ -986,7 +986,7 @@ func (h *handler) applyTemplateInline(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	resp, err := h.applyTemplate(r.Context(), body.Creature, tmpl, body.Selections, h.spellFinder(r))
+	resp, err := h.applyTemplate(r.Context(), body.Creature, tmpl, body.Selections, jsengine.Finders{Spell: h.spellFinder(r), Record: h.recordFinder(w, r)})
 	if err != nil {
 		applyError(w, r, err, body.Template != nil)
 		return
@@ -1093,6 +1093,53 @@ func (h *handler) loadSpell(r *http.Request, id string) (map[string]any, error) 
 	var doc map[string]any
 	err = json.Unmarshal(raw, &doc)
 	return doc, err
+}
+
+// recordFinder loads the deity a selection names, in the schema version it asks for, and the domains the deity links to.
+func (h *handler) recordFinder(w http.ResponseWriter, r *http.Request) jsengine.RecordFinder {
+	return func(ctx context.Context, ref jsengine.RecordRef) ([]json.RawMessage, error) {
+		docs, err := h.loadRecords(w, r.WithContext(ctx), ref)
+		if err != nil {
+			return nil, fmt.Errorf("%w: %w", errOurs, err)
+		}
+		return docs, nil
+	}
+}
+
+func (h *handler) loadRecords(w http.ResponseWriter, r *http.Request, ref jsengine.RecordRef) ([]json.RawMessage, error) {
+	keys, err := recordKeys(w, r, ref)
+	if err != nil {
+		return nil, err
+	}
+	docs := make([]json.RawMessage, len(keys))
+	for i, key := range keys {
+		if docs[i], err = h.cfg.S3Client.GetObjectBytes(r.Context(), key); err != nil {
+			return nil, err
+		}
+	}
+	return docs, nil
+}
+
+// recordKeys finds the S3 keys of what ref names: every match for a link, at most one for a deity.
+func recordKeys(w http.ResponseWriter, r *http.Request, ref jsengine.RecordRef) ([]string, error) {
+	if ref.GameObj != "" {
+		entries, err := db.GetByAonID(r.Context(), db.Global(), ref.GameObj, ref.AonID)
+		keys := make([]string, len(entries))
+		for i, e := range entries {
+			keys[i] = e.S3Key
+		}
+		return keys, err
+	}
+	entry, err := findEntry(r, pickID(r, ref.EntryID, ref.GameID), "deities")
+	var shared *db.SharedIDError // two deities, so the id doesn't say which
+	if errors.Is(err, db.ErrGone) || errors.As(err, &shared) || (entry == nil && err == nil) {
+		return nil, nil // the engine calls it a bad selection
+	}
+	if err != nil {
+		return nil, err
+	}
+	key, err := versionedKey(w, r, entry, "record_version", ref.Version)
+	return []string{key}, err
 }
 
 // ---------------------------------------------------------------------------
@@ -1325,7 +1372,7 @@ func (h *handler) applyTemplateChain(r *http.Request, entry *db.Entry, creature 
 		if err != nil {
 			return nil, nil, status, err
 		}
-		res, err := h.applyTemplate(r.Context(), creature, tmpl, nil, nil)
+		res, err := h.applyTemplate(r.Context(), creature, tmpl, nil, jsengine.Finders{})
 		if err != nil {
 			slog.WarnContext(r.Context(), "resolved: apply failed", "template", tid, "err", err)
 			return nil, nil, http.StatusUnprocessableEntity, fmt.Errorf("template %s could not be applied", tid)

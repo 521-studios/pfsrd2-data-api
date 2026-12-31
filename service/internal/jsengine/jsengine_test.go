@@ -45,7 +45,7 @@ func TestMatchesGoOnGoldenPairs(t *testing.T) {
 			}
 			wantJSON, _ := json.Marshal(want)
 			selections, _ := json.Marshal(c.Selections)
-			got, _, err := Apply(t.Context(), creatureJSON, tmplJSON, selections, nil)
+			got, _, err := Apply(t.Context(), creatureJSON, tmplJSON, selections, Finders{})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -93,14 +93,14 @@ func TestBareStringAbility(t *testing.T) {
 }
 
 func TestEngineErrorIsReturned(t *testing.T) {
-	_, _, err := Apply(t.Context(), []byte(`{}`), []byte(`{}`), []byte(`null`), nil)
+	_, _, err := Apply(t.Context(), []byte(`{}`), []byte(`{}`), []byte(`null`), Finders{})
 	if !errors.Is(err, ErrRefused) || !strings.HasSuffix(err.Error(), ": creature has no stat_block") {
 		t.Errorf("err = %v, want ErrRefused with the engine's own message and no stack", err)
 	}
 }
 
 func TestBadSelectionMessage(t *testing.T) {
-	_, _, err := Apply(t.Context(), []byte(swapCreature), []byte(swapTemplate), []byte(`[{"id":"zz"}]`), nil)
+	_, _, err := Apply(t.Context(), []byte(swapCreature), []byte(swapTemplate), []byte(`[{"id":"zz"}]`), Finders{})
 	if want := `bad selection: selection "zz" does not exist on this template`; !errors.Is(err, template.ErrBadSelection) || err.Error() != want {
 		t.Errorf("err = %v, want %s", err, want)
 	}
@@ -108,7 +108,7 @@ func TestBadSelectionMessage(t *testing.T) {
 
 // An engine that breaks has not refused anything.
 func TestTypeErrorIsNotARefusal(t *testing.T) {
-	_, _, err := Apply(t.Context(), []byte(`{"stat_block":{}}`), []byte(`{"monster_template":{"changes":[null]}}`), []byte(`null`), nil)
+	_, _, err := Apply(t.Context(), []byte(`{"stat_block":{}}`), []byte(`{"monster_template":{"changes":[null]}}`), []byte(`null`), Finders{})
 	if err == nil || errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), "TypeError") {
 		t.Errorf("err = %v, want a TypeError that isn't ErrRefused", err)
 	}
@@ -117,7 +117,7 @@ func TestTypeErrorIsNotARefusal(t *testing.T) {
 // A Go stack overflow can't be recovered, so this passes by finishing at all.
 func TestDeepNestingDoesNotKillTheProcess(t *testing.T) {
 	deep := strings.Repeat("[", 9_900) + strings.Repeat("]", 9_900) // encoding/json refuses 10,000
-	_, _, _ = Apply(t.Context(), []byte(`{"stat_block":{"x":`+deep+`}}`), []byte(`{}`), []byte(`null`), nil)
+	_, _, _ = Apply(t.Context(), []byte(`{"stat_block":{"x":`+deep+`}}`), []byte(`{}`), []byte(`null`), Finders{})
 }
 
 const (
@@ -136,7 +136,7 @@ func gust() map[string]any {
 
 func TestSpellResolver(t *testing.T) {
 	apply := func(resolve SpellFinder) (string, error) {
-		out, _, err := Apply(t.Context(), []byte(swapCreature), []byte(swapTemplate), []byte(swapSelection), resolve)
+		out, _, err := Apply(t.Context(), []byte(swapCreature), []byte(swapTemplate), []byte(swapSelection), Finders{Spell: resolve})
 		return string(out), err
 	}
 	out, err := apply(func(_ context.Context, id string) (map[string]any, error) {
@@ -180,7 +180,7 @@ func TestTimeout(t *testing.T) {
 			return gust(), nil
 		},
 	} {
-		_, _, err := Apply(t.Context(), []byte(swapCreature), []byte(swapTemplate), []byte(swapSelection), find)
+		_, _, err := Apply(t.Context(), []byte(swapCreature), []byte(swapTemplate), []byte(swapSelection), Finders{Spell: find})
 		if err == nil || errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), context.DeadlineExceeded.Error()) {
 			t.Errorf("%s: err = %v, want deadline exceeded", name, err)
 		}
@@ -189,7 +189,7 @@ func TestTimeout(t *testing.T) {
 
 func TestPanicIsAnError(t *testing.T) {
 	_, _, err := Apply(t.Context(), []byte(swapCreature), []byte(swapTemplate), []byte(swapSelection),
-		func(context.Context, string) (map[string]any, error) { panic("boom") })
+		Finders{Spell: func(context.Context, string) (map[string]any, error) { panic("boom") }})
 	if err == nil || errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), "boom") {
 		t.Errorf("err = %v, want the panic", err)
 	}
