@@ -1601,8 +1601,10 @@ components:
             (rounded down; minimum defaults to 0). add_item works out `value` from it, so
             the item has no `value` and the effect no `value_from`; in
             add_items the item has its `value`. The mark stays on the creature,
-            and every later level change moves `value` by the difference. A bad
-            mark fails the apply.
+            and every later level change moves `value` by the difference. The
+            number in the item's `name`, `text` and `formula` moves with it, but an
+            equal distance, duration, die, ordinal, level, percentage, DC or AC
+            there stays. A bad mark fails the apply.
         source:
           description: JSONPath selecting items to copy (for add_items).
           type: string

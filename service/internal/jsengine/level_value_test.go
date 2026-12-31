@@ -9,7 +9,7 @@ import (
 // cases are in internal/template/level_value_test.go.
 func TestLevelValuesMatch(t *testing.T) {
 	entry := func(rest string) string {
-		return `{"name":"all","text":"7 at 17","subtype":"resistance"` + rest + `}`
+		return `{"name":"all","text":"7 at 17, within 7 feet, 7 or 9 rounds, 7d7, DC 7, level 7, 7.5, then 7","subtype":"resistance"` + rest + `}`
 	}
 	const silver = `,"modifiers":[{"name":"except silver"}]`
 	rests := []string{``, `,"value":7`, `,"value":3` + silver, `,"value":20`}

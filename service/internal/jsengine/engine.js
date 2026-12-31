@@ -1,4 +1,4 @@
-// 521-engine commit ad883a98b9875af46b991b1d399f13b51a29c60c
+// 521-engine commit 2c72b8b1aa70f159bc04d68104c4d8e1efd5cac5
 // 521-engine for goja: go run . bundle <root> in 521-engine/goja wrote this; don't edit it by hand.
 'use strict';
 const { refsOf, build } = (() => {
@@ -55,6 +55,9 @@ const filled = (effects, key, value) => effects.map((e) => ({
 const own = (o, k) => (o !== null && typeof o === 'object' && Object.hasOwn(o, k) ? o[k] : undefined);
 // What a choice takes: a number, a value (options, effects or a list), or else a record.
 const kindOf = (c) => (c.number ? 'number' : c.options || c.effects || c.from?.list !== undefined ? 'value' : 'record');
+// A record's entry on a list a choice's or grant's adds names: its own (pf2e/records.js), or, for a homemade record, one with an
+// id from the record's (each character a pick's value can't hold is its code, so no two ids meet), since two people's records can share a name. An entry already on a list is its own.
+const entryFor = (r) => r.entry ?? (r.sources ? r : { id: `own_${String(r.id).replace(/[^a-z0-9]/g, (c) => `_${c.charCodeAt(0).toString(16)}_`)}`, name: r.name, level: r.level, traits: r.traits ?? [] });
 const SKIP = Symbol('skip'); // a filter value that can't be read: not checked
 // A give's record (fc82.19 c): a ref the host fetches, or { json } written in the step itself, which isn't fetched.
 const inline = (r) => r !== null && typeof r === 'object' && 'json' in r && r.lab === undefined && !composed(r);
@@ -434,8 +437,20 @@ function build(root, steps, loadRecord, { registry, lists = {}, userCap = USER_C
   const inForce = (e, at) => (e.level ?? 0) <= level && (e.taken_by === undefined || at <= e.taken_by);
   // Load in a fixed order: by level, then by application path (doc 14 §5, step 5). A global node a second
   // application declares is shared; a different base or data marks node_conflict.
+  // adds (fc82.42): a choice or grant that puts its record on a list, a spell in a spellbook. A copy of one already there,
+  // another printing included (its entry has the same id), is marked repeated and adds nothing: the first one's entry stays.
+  const added = new Map(); // app -> its record with that entry
+  const has = new Map(); // list and entry id -> the first app that adds it
+  for (const [path, { record, from }] of [...apps].filter(([p, a]) => a.from.via?.adds !== undefined && !crossed.get(p)?.whole).sort(([p, a], [q, b]) => a.level - b.level || cmp(p, q))) {
+    const entry = { ...entryFor(record), ref: from.ref };
+    const key = `${from.via.adds}\u0000${entry.id}`;
+    if (!has.has(key)) {
+      has.set(key, path);
+      added.set(path, { ...record, effects: [...(record.effects ?? []), { target: from.via.adds, op: 'add', entry }] });
+    } else if (!marks.some((m) => m.code === 'repeated' && m.app === path)) mark('repeated', { app: path, record: record.id, first: has.get(key) });
+  }
   const unsorted = [
-    ...[...apps].map(([path, { record, level: at, user }]) => ({ app: path, level: at, obj: record, user, crossed: crossedOut(path, record) })),
+    ...[...apps].map(([path, { record, level: at, user }]) => ({ app: path, level: at, obj: added.get(path) ?? record, user, crossed: crossedOut(path, record) })),
     ...expansions.values(),
     ...picks.map((p) => ({ app: p.step.id, level: p.level, obj: { id: apps.get(p.app).record.id, effects: p.effects }, user: apps.get(p.app).user,
       // Nobody can change a grant's answer, so it goes when what it answers is crossed out whole; a person's pick stays (fc82.39).
@@ -636,6 +651,7 @@ function build(root, steps, loadRecord, { registry, lists = {}, userCap = USER_C
   const answers = new Map(); // slot -> applied steps, in stored order
   for (const s of [...on, ...kept]) if (s.kind === 'choice' && applied(s) && s.params.slot !== 'root/level') answers.set(s.params.slot, [...(answers.get(s.params.slot) ?? []), s]);
   const reported = new Set();
+  const nodeLists = new Map(); // list node -> its entries by id, read once
   // where: { slot } or, for a pool, { slots } (every choice that names it).
   const read = (where, node) => {
     if (Object.hasOwn(values, node)) return values[node];
@@ -644,7 +660,8 @@ function build(root, steps, loadRecord, { registry, lists = {}, userCap = USER_C
     reported.add(key);
     return undefined;
   };
-  const countOf = (slot, c) => (c === undefined ? 1 : typeof c === 'number' ? c : (() => {
+  // null: no limit (Learn a Spell, fc82.42).
+  const countOf = (slot, c) => (c === undefined ? 1 : c === null ? undefined : typeof c === 'number' ? c : (() => {
     const v = read({ slot }, c?.node);
     return v === undefined ? undefined : Math.max(c.min ?? 0, v + (c.plus ?? 0));
   })());
@@ -766,13 +783,19 @@ function build(root, steps, loadRecord, { registry, lists = {}, userCap = USER_C
     const at = read({ slot }, node);
     return at === undefined || c.daily ? at : graph.explain(node).lasting ?? at;
   }
+  // A list a filter names: the host's, or a list node's entries (the spells a class has learned), by id.
+  function entryOn(l, id) {
+    if (own(lists, l) !== undefined) return listed(l, id);
+    if (!nodeLists.has(l)) nodeLists.set(l, new Map(graph.lists().includes(l) ? graph.explain(l).resolved.map((e) => [e.id, e]) : []));
+    return nodeLists.get(l).get(id);
+  }
   function offList(c, pick, slot) {
     if ('value' in pick) {
       // new (beside a list) and made (fc82.45) let a value the build made as that kind stand beside the list or options:
       // a Lore in a choice of skills. new makes one; made only takes one something else made.
       const kind = c.new ?? c.made;
       const x = own(root.expansions, kind);
-      const listless = c.from?.list === undefined || listed(c.from.list, pick.value) === undefined;
+      const listless = c.from?.list === undefined || entryOn(c.from.list, pick.value) === undefined;
       const made = x !== undefined && listless && expansions.has(`${kind}:${pick.value}`);
       const beside = made && (c.made !== undefined || !c.options);
       if (c.from?.list !== undefined && listless && !beside) return { reason: `not on list ${c.from.list}` };
@@ -792,7 +815,7 @@ function build(root, steps, loadRecord, { registry, lists = {}, userCap = USER_C
         // (fc82.6.1); access doesn't reach it. A missing node is bad_reference, and the when isn't checked.
         const w = typeof opt === 'object' ? opt.when : undefined;
         const at = w ? lasting(c, w.node, slot) : undefined;
-        if (at !== undefined && ((w.min !== undefined && at < w.min) || (w.max !== undefined && at > w.max))) return { reason: 'not in options' };
+        if (at !== undefined && ((w.min !== undefined && at < w.min) || (w.max !== undefined && at > w.max))) return { reason: typeof w.off === 'string' ? w.off : 'not in options' }; // off: the mark's words for a person
       }
       // The choice's own when (fc82.45), its node filled with the pick: "a skill you're trained in".
       if (c.when) {
@@ -802,7 +825,9 @@ function build(root, steps, loadRecord, { registry, lists = {}, userCap = USER_C
         if (at !== undefined && min !== undefined && at < min) return { reason: `needs ${node} at ${min} or more` };
         if (at !== undefined && max !== undefined && at > max) return { reason: `needs ${node} at ${max} or less` };
       }
-      return undefined;
+      // The filter's other fields read the entry: a prepared spell's level and traits.
+      const { list: _, ...rest } = c.from ?? {};
+      return !listless && Object.keys(rest).length ? filterFails(rest, entryOn(c.from.list, pick.value), slot) : undefined;
     }
     const record = loadRecord(pick);
     return c.from && record ? filterFails(c.from, record, slot) : undefined;
@@ -815,6 +840,9 @@ function build(root, steps, loadRecord, { registry, lists = {}, userCap = USER_C
       if (read({ slot }, x.node) === undefined) return SKIP;
       return number ? values[x.node] : graph.explain(x.node).data?.value;
     };
+    let off;
+    // A homemade filter or list entry may hold anything here, and never throws.
+    const traits = Array.isArray(record.traits) ? record.traits : [];
     for (const [k, want] of Object.entries(f ?? {})) {
       if (k === 'any') {
         if (Array.isArray(want) && want.every((g) => filterFails(g, record, slot))) return { reason: 'no filter in any holds' };
@@ -823,15 +851,27 @@ function build(root, steps, loadRecord, { registry, lists = {}, userCap = USER_C
         if (t !== SKIP && record.type !== t) return { reason: `type is not ${t}` };
       } else if (k === 'traits') {
         const need = (Array.isArray(want) ? want : [want]).map((t) => v(t)).filter((t) => t !== SKIP);
-        const lacks = need.filter((t) => !(record.traits ?? []).includes(t));
+        const lacks = need.filter((t) => !traits.includes(t));
         if (lacks.length) return { reason: `lacks traits ${lacks.join(', ')}` };
+      } else if (k === 'not_traits') {
+        const has = [want].flat().filter((t) => traits.includes(t));
+        if (has.length) return { reason: `has traits ${has.join(', ')}` };
+      } else if (k === 'on_list') {
+        // The record's entry, or this entry, is on that list too (fc82.42: a school's curriculum).
+        // One that isn't is the GM's call, once everything else holds: below, with access.
+        // { list, off } gives the mark's words for a person ("not in your school's curriculum"); a bare list name is named.
+        const l = want?.list ?? want;
+        if (!graph.lists().includes(l)) read({ slot }, l);
+        else if (!entryOn(l, entryFor(record).id)) off = typeof want?.off === 'string' ? want.off : `not on list ${l}`;
+      } else if (k === 'access') {
+        continue; // last, below
       } else if (k === 'any_trait') {
         // { list, empty? }: the record has a trait one of the list's entries names (fc82.6, ancestry.feat_traits).
         const ids = graph.lists().includes(want?.list) ? graph.explain(want.list).resolved.map((e) => e.id) : undefined;
         if (ids === undefined) { read({ slot }, want?.list); continue; }
         // empty: what to say while the list is empty, in the system's words.
         if (!ids.length) return { reason: typeof want.empty === 'string' ? want.empty : `${want.list} is empty` };
-        if (!ids.some((t) => (record.traits ?? []).includes(t))) return { reason: `has no trait of ${want.list}` };
+        if (!ids.some((t) => traits.includes(t))) return { reason: `has no trait of ${want.list}` };
       } else if (k === 'names') {
         // One of these printed names (fc82.38: "Assurance or Quick Repair", a background's feat choice).
         if (!Array.isArray(want) || !want.includes(record.name)) return { reason: `not ${Array.isArray(want) ? want.join(' or ') : 'a listed name'}` };
@@ -848,7 +888,10 @@ function build(root, steps, loadRecord, { registry, lists = {}, userCap = USER_C
         if ((min !== undefined && min !== SKIP && l < min) || (max !== undefined && max !== SKIP && l > max)) return { reason: `level ${l} is outside ${JSON.stringify(want)}` };
       } else return { reason: `unknown filter field ${k}` };
     }
-    return undefined;
+    if (off !== undefined) return { reason: `${off}, ask your GM`, ask: true };
+    // access: traits that need the GM's say (uncommon, rare), once everything else holds.
+    const ask = [f?.access ?? []].flat().filter((t) => traits.includes(t));
+    return ask.length ? { reason: `${ASK}: ${ask.join(', ')}`, ask: true } : undefined;
   }
 
   // A node whose data.max the build exceeds (fc82.15: two suits of armor, armor.worn max 1) is marked, not refused: the
@@ -896,7 +939,8 @@ function build(root, steps, loadRecord, { registry, lists = {}, userCap = USER_C
   // Every mark names its kind; one about a step, or a step's application, carries the step's why.
   const byId = new Map(steps.map((s) => [s.id, s]));
   for (const m of marks) {
-    m.kind = KIND[m.code] === 'rule' && m.code === 'off_list' && m.reason.startsWith(ASK) ? 'ask' : KIND[m.code] ?? 'fault';
+    m.kind = m.code === 'off_list' && (m.ask || m.reason.startsWith(ASK)) ? 'ask' : KIND[m.code] ?? 'fault';
+    delete m.ask; // its kind says it
     const why = whyOf(byId.get(m.step ?? m.app) ?? {});
     if (why !== undefined) m.why = why;
   }
@@ -1660,9 +1704,11 @@ class DAG {
         // An effect is named by its source and target, and by effect, its index in its record's effects, when loaded.
         const named = { source: m.source, target: m.target, ...(m.effect !== undefined ? { effect: m.effect } : {}) };
         const read = (n) => {
-          if (!this.#nodes.has(n)) throw fail('missing_node', `unknown node: ${n} (read by ${m.source} on ${name})`, { node: n, by: { ...named, node: name } });
+          // Only a compute may read a list: it gets the entries (fc82.42, Focus Points).
+          if (!this.#nodes.has(n) && !(m.compute !== undefined && this.#lists.has(n))) throw fail('missing_node', `unknown node: ${n} (read by ${m.source} on ${name})`, { node: n, by: { ...named, node: name } });
           const edge = { ...named, ...(m.from !== undefined ? { from: m.from } : { module: m.module }) };
-          return this.#explain(n, memo, [...path, name], [...via, edge]).resolved;
+          const { resolved } = this.#explain(n, memo, [...path, name], [...via, edge]);
+          return Array.isArray(resolved) ? copy(resolved) : resolved; // a list's entries are the module's own to change
         };
         // On a rank node, a line that isn't a rank op is only listed (kept: false): what it would read isn't evaluated.
         if (rank && !RANK_OPS.includes(m.op)) Object.assign(entry, m.from !== undefined ? { from: m.from } : m.compute !== undefined ? { module: m.module } : { value: m.value });
@@ -3882,7 +3928,8 @@ function write(result, { name, license } = {}, graph, drawn) {
     return label !== s ? label : undefined;
   };
   const picked = (a) => {
-    const of = (a.record.choices ?? []).map((c) => [c.id, picks.filter((p) => p.slot === `${a.path}/${c.id}` && typeof p.value === 'string')
+    // A prepared spell is in its spells block.
+    const of = (a.record.choices ?? []).filter((c) => !c.prepares).map((c) => [c.id, picks.filter((p) => p.slot === `${a.path}/${c.id}` && typeof p.value === 'string')
       .sort((p, q) => (q.grant !== undefined) - (p.grant !== undefined) || cmp(p.step ?? '', q.step ?? '')).map((p) => ({ id: p.value, name: p.name || loreName(c, p.value) || title(p.value), ...(c.daily === true ? { daily: true } : {}) }))]).filter(([, ps]) => ps.length);
     return of.length ? { picks: Object.fromEntries(of) } : {};
   };
@@ -3896,6 +3943,16 @@ function write(result, { name, license } = {}, graph, drawn) {
   const subclasses = applications.filter((a) => a.record.type === 'subclass')
     .map((a) => ({ level: a.level, ...(a.slot !== undefined ? { slot: a.slot } : {}), kind: a.record.kind, subclass: refOf(a), ...picked(a), path: a.path }))
     .sort((a, b) => a.level - b.level || cmp(a.slot ?? '', b.slot ?? '') || cmp(a.path, b.path));
+  // A class's learned spells (the Wizard's spellbook), cantrips first, then by rank and name. One a person's own effect adds
+  // without a name, or a rank from 1 to 10, is skipped and reported.
+  const skipped = [];
+  const isCantrip = (e) => Array.isArray(e.traits) && e.traits.includes('cantrip');
+  const readable = (e) => typeof e.name === 'string' && e.name.trim() !== '' && Number.isInteger(e.level) && e.level >= 1 && e.level <= 10;
+  // Its ref is its pick's, never one a person's own effect wrote.
+  const adders = new Map(applications.filter((a) => a.via?.adds !== undefined).map((a) => [`${a.record.id}@${a.path}`, a]));
+  const learnedRef = (e, list) => { const a = e.sources.map((s) => adders.get(s)).find((x) => x?.via.adds === list); return a ? { ref: refOf(a) } : {}; };
+  const learnedOf = (node) => (result.held?.[`${node}.learned`] ?? []).filter(readable)
+    .sort((a, b) => isCantrip(b) - isCantrip(a) || a.level - b.level || cmp(a.name, b.name) || cmp(a.id, b.id));
   // Each spellcasting class's numbers (fc82.42), in the classes' order: what print gives, and the slots of each rank it has. Not a
   // class crossed out whole; one picked twice is listed once. A homemade record's own node can have no data.
   const crossedOut = new Set((result.crossed ?? []).filter((c) => c.line === undefined).map((c) => c.app));
@@ -3908,7 +3965,8 @@ function write(result, { name, license } = {}, graph, drawn) {
     const slots = Object.fromEntries([1, 2, 3, 4, 5, 6, 7, 8, 9, 10].filter((r) => has.has(`${node}.slots.${r}`) && graph.resolve(`${node}.slots.${r}`) > 0).map((r) => [r, graph.resolve(`${node}.slots.${r}`)]));
     return [{ node, class: a.record.name, ...(tradition ? { tradition } : {}), ...(type ? { type } : {}), rank: graph.resolve(`rank.${node}`),
       ...(attribute ? { attribute, attack: graph.resolve(`${node}.attack`), dc: graph.resolve(`${node}.dc`) } : {}),
-      ...(has.has(`${node}.cantrips`) ? { cantrips: graph.resolve(`${node}.cantrips`), slots } : {}) }];
+      ...(has.has(`${node}.cantrips`) ? { cantrips: graph.resolve(`${node}.cantrips`), slots } : {}),
+      ...((l) => (l.length ? { learned: l } : {}))(learnedOf(node).map((e) => ({ name: e.name, rank: e.level, ...(isCantrip(e) ? { cantrip: true } : {}), ...learnedRef(e, `${node}.learned`) }))) }];
   });
   const character = {
     ...Object.fromEntries(TOP.map((t) => [t, top[t] ? refOf(top[t]) : null])),
@@ -4057,7 +4115,6 @@ function write(result, { name, license } = {}, graph, drawn) {
   // Innate spells (fc82.10, 521-Architect's design on the bead): the spells.innate list, one '<Tradition> Innate Spells'
   // action per tradition, as pfsrd2-data writes a creature's. Only cantrips so far: "A cantrip is heightened to a spell rank
   // equal to half your level rounded up" (Seer Elf, Player Core p. 47), worked out here. An entry without a usable name, tradition or aonid is skipped and reported.
-  const skipped = [];
   const innate = {};
   for (const e of result.held?.['spells.innate'] ?? []) {
     const why = typeof e.name !== 'string' || e.name.trim() === '' ? 'no name'
@@ -4079,6 +4136,68 @@ function write(result, { name, license } = {}, graph, drawn) {
       spell_list: [section('spell_list', { cantrips: true, level: rank, level_text: `(${ordinal(rank)})`, spells: [...innate[t].values()].map((e) => section('spell', {
         name: e.name, count: 1, links: [{ alt: e.name, aonid: e.aonid, 'game-obj': 'Spells', name: e.name, type: 'link' }],
       })) })],
+    }) }));
+  }
+
+  // Prepared spells (fc82.42): the picks of the choices that prepare one, by the slot's rank, highest first and cantrips last,
+  // with a repeat counted, as pfsrd2-data writes a creature's "Arcane Prepared Spells".
+  for (const { node, tradition, attack, dc, learned } of spellcasting) {
+    for (const e of (result.held?.[`${node}.learned`] ?? []).filter((x) => !readable(x))) skipped.push({ list: `${node}.learned`, id: e.id, why: 'no name, or no rank from 1 to 10' });
+    const book = new Map((learned ? learnedOf(node) : []).map((e) => [e.id, e]));
+    const ranks = new Map(); // rank, 0 for cantrips -> entry -> how many
+    for (const p of picks.filter((x) => x.choice.prepares && `spellcasting.${x.choice.prepares.class}` === node)) {
+      const e = book.get(p.value);
+      if (!e) { skipped.push({ list: `${node}.learned`, id: p.value, why: 'prepared, but not learned' }); continue; }
+      const r = p.choice.prepares.cantrips ? 0 : p.choice.prepares.rank;
+      if (!ranks.has(r)) ranks.set(r, new Map());
+      ranks.get(r).set(e, (ranks.get(r).get(e) ?? 0) + 1);
+    }
+    if (!ranks.size) continue;
+    const name = `${tradition ? `${title(tradition)} ` : ''}Prepared Spells`;
+    const where = `/stat_block/offense/offensive_actions/${sb.offense.offensive_actions.length}/spells`;
+    if (dc !== undefined) {
+      place(`${where}/saving_throw/dc`, { node: `${node}.dc` });
+      place(`${where}/spell_attack`, { node: `${node}.attack` });
+    }
+    sb.offense.offensive_actions.push(section('offensive_action', { name, offensive_action_type: 'spells', spells: section('spells', {
+      name, ...(dc !== undefined ? { saving_throw: section('save_dc', { dc, text: `DC ${dc}` }), spell_attack: attack } : {}), ...(tradition ? { spell_tradition: title(tradition) } : {}), spell_type: 'Prepared Spells',
+      spell_list: [...ranks].sort(([a], [b]) => b - a).map(([r, es]) => section('spell_list', { ...(r ? {} : { cantrips: true }), level: r || rank, level_text: r ? ordinal(r) : `(${ordinal(rank)})`,
+        spells: [...es].sort(([a], [b]) => cmp(a.name, b.name) || cmp(a.id, b.id)).map(([e, count]) => {
+          const spell = Number.isInteger(e.aonid) ? e.name.toLowerCase() : e.name; // print's are lower case
+          return section('spell', { name: spell, count, ...(count > 1 ? { count_text: `×${count}` } : {}), ...(Number.isInteger(e.aonid) ? { links: [{ alt: spell, aonid: e.aonid, 'game-obj': 'Spells', name: spell, type: 'link' }] } : {}) });
+        }) })),
+    }) }));
+  }
+
+  // Focus spells (fc82.42): the spells.focus list, { id, name, aonid, class, block }, one block for each class and name of
+  // block ("Wizard School Spells"), as pfsrd2-data writes a creature's, with that class's numbers from character.spellcasting. "Focus spells
+  // are automatically heightened to half your level rounded up", as cantrips are (every class with them prints it). One pool,
+  // so every block has the same Focus Points.
+  const focus = new Map();
+  for (const e of result.held?.['spells.focus'] ?? []) {
+    const caster = spellcasting.find((c) => c.node === `spellcasting.${e.class}`);
+    const why = typeof e.name !== 'string' || e.name.trim() === '' ? 'no name' : !Number.isInteger(e.aonid) ? 'no aonid'
+      : typeof e.block !== 'string' || e.block.trim() === '' ? 'no block' : !caster ? 'no class that casts' : undefined;
+    if (why) { skipped.push({ list: 'spells.focus', id: e.id, why }); continue; }
+    const block = e.block.trim();
+    const key = JSON.stringify([e.class, block]);
+    if (!focus.has(key)) focus.set(key, { ...caster, name: block, spells: [] });
+    focus.get(key).spells.push(e);
+  }
+  for (const { node, name, spells, tradition, attack, dc } of [...focus.values()].sort((a, b) => cmp(a.name, b.name) || cmp(a.node, b.node))) {
+    const where = `/stat_block/offense/offensive_actions/${sb.offense.offensive_actions.length}/spells`;
+    if (dc !== undefined) {
+      place(`${where}/saving_throw/dc`, { node: `${node}.dc` });
+      place(`${where}/spell_attack`, { node: `${node}.attack` });
+    }
+    place(`${where}/focus_points`, { node: 'focus_points' });
+    sb.offense.offensive_actions.push(section('offensive_action', { name, offensive_action_type: 'spells', spells: section('spells', {
+      name, focus_points: value('focus_points'), ...(dc !== undefined ? { saving_throw: section('save_dc', { dc, text: `DC ${dc}` }), spell_attack: attack } : {}),
+      ...(tradition ? { spell_tradition: title(tradition) } : {}), spell_type: FOCUS_BLOCKS.includes(name) ? name : 'Focus Spells',
+      spell_list: [false, true].map((cantrips) => [cantrips, spells.filter((e) => (e.cantrip === true) === cantrips).sort((a, b) => cmp(a.name, b.name))]).filter(([, es]) => es.length)
+        .map(([cantrips, es]) => section('spell_list', { ...(cantrips ? { cantrips } : {}), level: rank, level_text: cantrips ? `(${ordinal(rank)})` : ordinal(rank), spells: es.map((e) => section('spell', {
+          name: e.name, count: 1, links: [{ alt: e.name, aonid: e.aonid, 'game-obj': 'Spells', name: e.name, type: 'link' }],
+        })) })),
     }) }));
   }
 
@@ -4108,11 +4227,10 @@ function write(result, { name, license } = {}, graph, drawn) {
   // action among a creature's reactions too. Not a person's own record (its json is theirs), and not one crossed out
   // whole (its own row stays, struck through). By level, name and application path; class features add to the list.
   const reacts = (a) => a?.action_type?.name === 'Reaction' || (a?.action_type?.name === 'Free Action' && typeof a.trigger === 'string' && a.trigger.trim() !== '');
-  const struck = new Set((result.crossed ?? []).filter((c) => c.line === undefined).map((c) => c.app));
   // A class feature's are in its class's record, under the feature's name (fc82.41: Debilitating Strike).
   const bodyOf = (a) => (a.record.type === 'class_feature' ? [applications.find((x) => x.record.type === 'class' && x.record.json?.['entry-id'] === a.record.class?.entry_id)?.record.json.class?.features].flat().find((f) => f?.name === a.record.feature)
     : a.record.json?.[a.record.type]);
-  const printed = applications.filter((a) => ['feat', 'heritage', 'background', 'class_feature'].includes(a.record.type) && !a.user && !struck.has(a.path) && bodyOf(a))
+  const printed = applications.filter((a) => ['feat', 'heritage', 'background', 'class_feature'].includes(a.record.type) && !a.user && !crossedOut.has(a.path) && bodyOf(a))
     .sort((a, b) => a.level - b.level || cmp(a.record.name ?? '', b.record.name ?? '') || cmp(a.path, b.path));
   for (const a of printed) {
     const { json } = a.record;
@@ -4208,6 +4326,8 @@ function write(result, { name, license } = {}, graph, drawn) {
     for (const k of ['attack', 'dc', 'cantrips']) if (has.has(`${node}.${k}`)) place(`/character/spellcasting/${i}/${k}`, { node: `${node}.${k}` });
     place(`/character/spellcasting/${i}/rank`, { node: `rank.${node}` });
     for (const r of Object.keys(slots ?? {})) place(`/character/spellcasting/${i}/slots/${r}`, { node: `${node}.slots.${r}` });
+    const from = new Map((result.held?.[`${node}.learned`] ?? []).map((e) => [e.id, [...new Set(e.sources.map((s) => s.slice(s.lastIndexOf('@') + 1)))].sort()]));
+    learnedOf(node).forEach((e, j) => { const apps = from.get(e.id); place(`/character/spellcasting/${i}/learned/${j}`, { app: apps.length === 1 ? apps[0] : apps }); });
   });
   listed('/character/subclasses', subclasses.map((s) => s.path));
   listed('/stat_block/gear', equipped.map((a) => a.path));
@@ -6444,7 +6564,7 @@ const FEAT_REFS = {
 
 return { FEAT_REFS };
 })();
-const { averageDamage, impliedLevel, rate, levelInputs, calculatedLevel, defaultRank, proficiency, moveKnowledgeDcs, isMarked, badMark, levelValueAt, markedItems, moveLevelValues } = (() => {
+const { averageDamage, impliedLevel, rate, levelInputs, calculatedLevel, defaultRank, proficiency, moveKnowledgeDcs, isMarked, badMark, levelValueAt, markedItems, DC_LEAD, moveLevelValues } = (() => {
 // calculated_level: the level a stat block plays at, read off the GM Core tables.
 // Run it on a published creature or on dag.applyTo() output. Nothing in the DAG reads it.
 
@@ -6561,6 +6681,14 @@ function markedItems(v, path = []) {
   return [...(isMarked(v) ? [[v, path]] : []), ...Object.entries(v).flatMap(([k, x]) => markedItems(x, [...path, k]))];
 }
 
+// What stands before a DC: "DC ", "DC 27/", "the DC to Escape is " (templates.js's DC text rule reads it too).
+const DC_LEAD = /\bDC\b[^\d.,;|\n]*(?:\d+\/)?$/;
+// Whether an equal number there is another thing's: a distance, a duration, dice, an ordinal, a level, a DC or an AC, or
+// part of a longer number ("6.5", "6,000"). The marked one is none of these.
+const OTHER_BEFORE = /(?:\d[.,]|\dd|\bd|\b(?:levels?|AC) )$/i;
+const OTHER_AFTER = /^(?:[.,]\d|d\d|%|(?:st|nd|rd|th)\b|(?:(?: (?:to|or) |[-–/])\d+)*[ -](?:f(?:oo|ee)?t|miles?|squares?|rounds?|turns?|seconds?|minutes?|hours?|days?|weeks?|months?|years?)\b)/i;
+const isOtherAt = (before, after) => OTHER_BEFORE.test(before) || OTHER_AFTER.test(after) || DC_LEAD.test(before);
+
 // Moves every marked item's value, and that number in its own display text, from one level to another. Returns what
 // moved as { path, from, to }; a bad mark, or one with no number, goes to warn and stays.
 function moveLevelValues(statBlock, from, to, warn = () => {}) {
@@ -6574,15 +6702,15 @@ function moveLevelValues(statBlock, from, to, warn = () => {}) {
     if (now === was) continue;
     item.value = now;
     const whole = new RegExp(`(^|[^\\d])${String(was).replace('.', '\\.')}(?!\\d)`, 'g');
-    for (const k of ['name', 'text', 'formula']) if (typeof item[k] === 'string') item[k] = item[k].replace(whole, (_, a) => `${a}${now}`);
+    for (const k of ['name', 'text', 'formula']) if (typeof item[k] === 'string') item[k] = item[k].replace(whole, (m, a, at, all) => (isOtherAt(all.slice(0, at) + a, all.slice(at + m.length)) ? m : `${a}${now}`));
     moved.push({ path: [...path, 'value'], from: was, to: now });
   }
   return moved;
 }
 
-return { averageDamage, impliedLevel, rate, levelInputs, calculatedLevel, defaultRank, proficiency, moveKnowledgeDcs, isMarked, badMark, levelValueAt, markedItems, moveLevelValues };
+return { averageDamage, impliedLevel, rate, levelInputs, calculatedLevel, defaultRank, proficiency, moveKnowledgeDcs, isMarked, badMark, levelValueAt, markedItems, DC_LEAD, moveLevelValues };
 })();
-const { MODULES, HP_CON_SHARE, DRAINED_HP, PROFICIENCY, BOOSTED, HALF_LEVEL_MIN_1, STRIKE_RANK, STRIKE_PROFICIENCY, FINESSE, CLASS_HP, WHILE_UNARMORED, WEAPON_SPECIALIZATION, DEX_CAP, ARMOR_SPEED, WHEN_NODE, CRITICAL_SPECIALIZATION, ARMOR_CHECK, FINESSE_CLUMSY, FINESSE_ENFEEBLED, DRAINED_HP_CHARACTER, PROPULSIVE, FROM_LEVEL, SKILL_SLOTS, BY_RANK, UNTRAINED_IMPROVISATION, ALREADY_TRAINED, SNEAK_ATTACK, SMALL_DIE, FINESSE_DAMAGE, FINESSE_DAMAGE_CLUMSY, FINESSE_DAMAGE_ENFEEBLED } = (() => {
+const { MODULES, HP_CON_SHARE, DRAINED_HP, PROFICIENCY, BOOSTED, HALF_LEVEL_MIN_1, STRIKE_RANK, STRIKE_PROFICIENCY, FINESSE, CLASS_HP, WHILE_UNARMORED, WEAPON_SPECIALIZATION, DEX_CAP, ARMOR_SPEED, WHEN_NODE, CRITICAL_SPECIALIZATION, ARMOR_CHECK, FINESSE_CLUMSY, FINESSE_ENFEEBLED, DRAINED_HP_CHARACTER, PROPULSIVE, FROM_LEVEL, SKILL_SLOTS, BY_RANK, UNTRAINED_IMPROVISATION, ALREADY_TRAINED, SNEAK_ATTACK, SMALL_DIE, FINESSE_DAMAGE, FINESSE_DAMAGE_CLUMSY, FINESSE_DAMAGE_ENFEEBLED, FOCUS_POINTS } = (() => {
 // Vetted compute modules, keyed by cmp:<first 12 hex of the sha256 of the function's source>
 // (test/pf2e-modules.test.js checks the ids).
 
@@ -6709,6 +6837,11 @@ const finesseDamageEnfeebled = ({ graph, args }) => {
   return Math.max(str - args.value, dex) - Math.max(str, dex);
 };
 
+// Focus Points (Player Core p. 298): one for each focus spell known that costs a point, at most 3. A spell two
+// classes give is one spell, by its aonid. One with no
+// name or aonid isn't on the sheet, so it counts for nothing.
+const focusPoints = ({ graph }) => Math.min(3, new Set(graph.resolve('spells.focus').filter((e) => e.cantrip !== true && Number.isInteger(e.aonid) && typeof e.name === 'string' && e.name.trim() !== '').map((e) => e.aonid)).size);
+
 const MODULES = { 'cmp:082031233884': conTimesLevel, 'cmp:fa8096a61188': drainedHp, 'cmp:19c6dca4defd': proficiency, 'cmp:ace8ac63bcab': boosted,
   'cmp:524521368d66': halfLevelMin1, 'cmp:82c58646b5cb': strikeRank, 'cmp:d83fea3f596e': strikeProficiency, 'cmp:1f4dc005fb0e': finesse,
   'cmp:63eecabb9533': classHp, 'cmp:71c41d23f5fe': whileUnarmored,
@@ -6718,7 +6851,8 @@ const MODULES = { 'cmp:082031233884': conTimesLevel, 'cmp:fa8096a61188': drained
   'cmp:d52e2cb5e2b4': finesseClumsy, 'cmp:2cc420320f42': finesseEnfeebled, 'cmp:4f4994b40d66': drainedHpCharacter, 'cmp:9b916efabf3c': propulsive,
   'cmp:9a9f6d7a2dbd': fromLevel, 'cmp:f890761a6062': skillSlots,
   'cmp:00bbace46ba6': byRank, 'cmp:5fcac980cc19': untrainedImprovisation, 'cmp:cd62f6605366': alreadyTrained,
-  'cmp:77dad2bcbd40': sneakAttack, 'cmp:fe09cd947d7c': smallDie, 'cmp:4df4d85ea58a': finesseDamage, 'cmp:379d7661e25f': finesseDamageClumsy, 'cmp:a5111249930e': finesseDamageEnfeebled };
+  'cmp:77dad2bcbd40': sneakAttack, 'cmp:fe09cd947d7c': smallDie, 'cmp:4df4d85ea58a': finesseDamage, 'cmp:379d7661e25f': finesseDamageClumsy, 'cmp:a5111249930e': finesseDamageEnfeebled,
+  'cmp:3aaf6e0c0773': focusPoints };
 const HP_CON_SHARE = 'cmp:082031233884';
 const DRAINED_HP = 'cmp:fa8096a61188';
 const PROFICIENCY = 'cmp:19c6dca4defd';
@@ -6749,10 +6883,11 @@ const SMALL_DIE = 'cmp:fe09cd947d7c';
 const FINESSE_DAMAGE = 'cmp:4df4d85ea58a';
 const FINESSE_DAMAGE_CLUMSY = 'cmp:379d7661e25f';
 const FINESSE_DAMAGE_ENFEEBLED = 'cmp:a5111249930e';
+const FOCUS_POINTS = 'cmp:3aaf6e0c0773';
 
-return { MODULES, HP_CON_SHARE, DRAINED_HP, PROFICIENCY, BOOSTED, HALF_LEVEL_MIN_1, STRIKE_RANK, STRIKE_PROFICIENCY, FINESSE, CLASS_HP, WHILE_UNARMORED, WEAPON_SPECIALIZATION, DEX_CAP, ARMOR_SPEED, WHEN_NODE, CRITICAL_SPECIALIZATION, ARMOR_CHECK, FINESSE_CLUMSY, FINESSE_ENFEEBLED, DRAINED_HP_CHARACTER, PROPULSIVE, FROM_LEVEL, SKILL_SLOTS, BY_RANK, UNTRAINED_IMPROVISATION, ALREADY_TRAINED, SNEAK_ATTACK, SMALL_DIE, FINESSE_DAMAGE, FINESSE_DAMAGE_CLUMSY, FINESSE_DAMAGE_ENFEEBLED };
+return { MODULES, HP_CON_SHARE, DRAINED_HP, PROFICIENCY, BOOSTED, HALF_LEVEL_MIN_1, STRIKE_RANK, STRIKE_PROFICIENCY, FINESSE, CLASS_HP, WHILE_UNARMORED, WEAPON_SPECIALIZATION, DEX_CAP, ARMOR_SPEED, WHEN_NODE, CRITICAL_SPECIALIZATION, ARMOR_CHECK, FINESSE_CLUMSY, FINESSE_ENFEEBLED, DRAINED_HP_CHARACTER, PROPULSIVE, FROM_LEVEL, SKILL_SLOTS, BY_RANK, UNTRAINED_IMPROVISATION, ALREADY_TRAINED, SNEAK_ATTACK, SMALL_DIE, FINESSE_DAMAGE, FINESSE_DAMAGE_CLUMSY, FINESSE_DAMAGE_ENFEEBLED, FOCUS_POINTS };
 })();
-const { overlayFor, entryId, RARITY, publishedEffects, LAUNCHED, printedRules, mergeOverlay, shippedRecords, ownRecord } = (() => {
+const { overlayFor, entryId, spellId, RARITY, publishedEffects, LAUNCHED, printedRules, mergeOverlay, shippedRecords, ownRecord } = (() => {
 // Published records and their overlays (doc 14 §6). A host's loadRecord returns mergeOverlay(published, overlay):
 // the overlay's rules, the published record as json, and the effects the published record's structured fields give
 // (fc82.2), so an overlay never repeats a printed field.
@@ -6777,6 +6912,10 @@ function overlayFor(ref) {
 // '_' ("D'ziriak" is dziriak, Mi-Go is mi_go). Saved picks hold these ids, so the rule is fixed: no two of the 132
 // published languages or 582 traits share one. The host's lists use it too.
 const entryId = (name) => String(name).toLowerCase().replace(/['’]/g, '').replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+
+// A spell's id on a list (fc82.42), by name: every published pair of one name is one spell printed twice (521-Architect). The
+// prefix keeps "500 Toads" a name a pick can hold.
+const spellId = (name) => `spell_${entryId(name)}`;
 
 // Rarity is about access to an ancestry or heritage, not a trait of the character.
 const RARITY = new Set(['common', 'uncommon', 'rare', 'unique']);
@@ -6991,6 +7130,76 @@ function shieldAttacks(published) {
   return { json: { ...published, stat_block: { ...sb, offense: { ...sb.offense, weapon_modes: [...(sb.offense?.weapon_modes ?? []), ...modes] } } }, strikes, not_encoded };
 }
 
+// A Wizard's arcane school from print (fc82.42): its initial school spell, a focus spell, matched by name to its link. The
+// advanced one is the Advanced School Spell feat's. The curriculum isn't read yet, and a school's other parts (a branch, a
+// sin) are named, so nothing goes missing silently. undefined for any other subclass, and a legacy school, which prints no sections.
+// A published spell (fc82.42), without the rest of mergeOverlay: a book has up to 150, and none of its text is a rule the
+// sheet reads. Its rank is its level, and its traditions are among its traits, so the same filters read a spell and a feat.
+function spellRecord(published) {
+  const s = published.spell;
+  const traits = [...new Set([...list(s.traits).map((t) => t?.name), ...(s.spell_type === 'focus' ? ['focus'] : []),
+    ...list(s.spell_access).filter((a) => a?.access_type === 'tradition').map((a) => a.name)].filter((n) => typeof n === 'string' && n !== '').map(entryId))];
+  const own = { name: published.name, level: s.rank, traits };
+  return { id: published['entry-id'] ?? published['game-id'], type: 'spell', ...own, entry: { id: spellId(published.name), ...own, aonid: published.aonid }, json: published, effects: [] };
+}
+
+// The spells a curriculum prints ("1st: *alarm*, *charm*"), each with its link; missing: the ones without one.
+const CURRICULUM = /^\s*(?:cantrips|\d+(?:st|nd|rd|th)):(.*)$/gim;
+function curriculum(section) {
+  const spells = [];
+  const missing = [];
+  for (const [, line] of String(section?.text ?? '').matchAll(CURRICULUM)) for (const [, name] of line.matchAll(/\*([^*\\]+)\*(?:\\\*)?/g)) {
+    const link = list(section.links).find((l) => l?.name === name && l['game-obj'] === 'Spells');
+    if (link) spells.push({ id: spellId(name), name, aonid: link.aonid });
+    else missing.push(name);
+  }
+  for (const x of list(section?.sections)) { const more = curriculum(x); spells.push(...more.spells); missing.push(...more.missing); }
+  return { spells, missing };
+}
+// The book spells and prepared spells a school adds (Player Core pp. 194-198): at 1st level a curriculum cantrip and two 1st-rank
+// spells, then one spell of each new rank; and one more cantrip and spell of each rank prepared, from any of the
+// curriculum's in the book.
+const LEARNED = 'spellcasting.wizard.learned';
+const TAUGHT = 'spellcasting.wizard.curriculum';
+const ON_CURRICULUM = { list: TAUGHT, off: "not in your school's curriculum" };
+// The extra slots, a node for each rank, so a slot traded away (Spell Blending) can be one of them.
+const EXTRA = (r) => `spellcasting.wizard.curriculum_slots.${r}`;
+const CURRICULUM_CHOICES = [
+  { id: 'curriculum-cantrip', level: 1, adds: LEARNED, from: { type: 'spell', traits: ['cantrip'], on_list: ON_CURRICULUM } },
+  ...[1, 2, 3, 4, 5, 6, 7, 8, 9].map((r) => ({ id: `curriculum-${r}`, level: 2 * r - 1, ...(r === 1 ? { count: 2 } : {}), adds: LEARNED, from: { type: 'spell', level: { min: r, max: r }, not_traits: ['cantrip'], on_list: ON_CURRICULUM } })),
+  { id: 'prepare-curriculum-cantrip', level: 1, daily: true, prepares: { class: 'wizard', cantrips: true }, from: { list: LEARNED, traits: ['cantrip'], on_list: ON_CURRICULUM } },
+  ...[1, 2, 3, 4, 5, 6, 7, 8, 9].map((r) => ({ id: `prepare-curriculum-${r}`, level: 2 * r - 1, daily: true, count: { node: EXTRA(r) }, prepares: { class: 'wizard', rank: r }, from: { list: LEARNED, level: { max: r }, not_traits: ['cantrip'], on_list: ON_CURRICULUM } })),
+];
+
+function schoolRules(published) {
+  const s = published?.subclass;
+  if (published?.type !== 'subclass' || s?.class !== 'Wizard' || s.kind !== 'Arcane School') return undefined;
+  const sections = list(s.sections).filter((x) => typeof x?.name === 'string');
+  const spells = sections.find((x) => x.name === 'School Spells');
+  if (!spells) return undefined;
+  const effects = [];
+  const not_encoded = [];
+  const taught = new Map();
+  const initial = /^\s*initial:\s*\*([^*]+)\*\s*$/im.exec(spells.text ?? '')?.[1].trim();
+  const link = initial && list(spells.links).find((l) => l?.name === initial && l['game-obj'] === 'Spells' && Number.isInteger(l.aonid));
+  if (link) effects.push({ target: 'spells.focus', op: 'add', entry: { id: `wizard:${entryId(initial)}`, name: initial, aonid: link.aonid, class: 'wizard', block: 'Wizard School Spells' } });
+  else not_encoded.push(`${published.name}: ${initial ? `its initial school spell, ${initial}, has no link` : 'it prints no initial school spell of its own'}. Not on the sheet`);
+  for (const x of sections) {
+    const parts = list(x.sections).map((y) => y?.name).filter((n) => typeof n === 'string');
+    // A branch's or a sin's spells are offered with the rest: the list can't tell which one is yours.
+    const { spells: some, missing } = curriculum(x);
+    for (const s of some) if (!taught.has(s.id)) taught.set(s.id, s);
+    if (missing.length) not_encoded.push(`${published.name}: ${missing.join(', ')}: no link, so not in the curriculum`);
+    if (parts.length && some.length) not_encoded.push(`${published.name}: ${x.name} (${parts.join(', ')}): the curriculum has the spells of all of them, so take only your own's. Its other rules aren't on the sheet`);
+    else if (parts.length) not_encoded.push(`${published.name}: ${x.name} (${parts.join(', ')}): not on the sheet`);
+  }
+  if (!taught.size) return { nodes: {}, effects, choices: [], not_encoded };
+  effects.push(...[...taught.values()].map((entry) => ({ target: TAUGHT, op: 'add', entry })));
+  const ranks = [1, 2, 3, 4, 5, 6, 7, 8, 9];
+  effects.push(...ranks.map((r) => ({ target: EXTRA(r), value: 1, level: 2 * r - 1 })));
+  return { nodes: { [TAUGHT]: { list: true }, ...Object.fromEntries(ranks.map((r) => [EXTRA(r), { base: 0 }])) }, effects, choices: CURRICULUM_CHOICES, not_encoded };
+}
+
 // The rules an ancestry's printed fields give (doc 14 §6, fc82.6), so its overlay never repeats a number: Hit Points
 // (or Hit Points by size, through the size choice), Speeds, its boosts and flaws with Player Core's alternate boosts
 // and voluntary flaws (p. 24), its additional languages, its size choice, and its name as ancestry.trait.
@@ -6999,6 +7208,8 @@ function printedRules(published) {
   if (published?.stat_block?.subtype === 'shield') return shieldRules(published);
   if (published?.background !== null && typeof published?.background === 'object' && !Array.isArray(published.background)) return backgroundRules(published);
   if (published?.class !== null && typeof published?.class === 'object' && !Array.isArray(published.class)) return classRules(published);
+  const school = schoolRules(published);
+  if (school) return school;
   const a = published?.ancestry;
   if (a === null || typeof a !== 'object') return { nodes: {}, effects: [], choices: [], not_encoded: [] };
   const nodes = {};
@@ -7257,9 +7468,10 @@ const repeatable = (text) => {
 };
 
 function mergeOverlay(published, overlay, { variant } = {}) {
+  if (overlay == null && published?.type === 'spell' && published.spell) return spellRecord(published);
   // A published feat or heritage with no overlay and not reviewed as needing nothing says so (fc82.39), so a sheet
   // never looks complete when it isn't.
-  const unread = overlay == null && ['feat', 'heritage', 'subclass'].includes(published?.type) && !NO_RULES.some((r) => r.entry_id === published?.['entry-id']);
+  const unread = overlay == null && !schoolRules(published) && ['feat', 'heritage', 'subclass'].includes(published?.type) && !NO_RULES.some((r) => r.entry_id === published?.['entry-id']);
   overlay ??= {};
   const grade = graded(published, variant);
   const armed = shieldAttacks(grade.json);
@@ -7350,9 +7562,9 @@ function ownRecord(ref) {
   return mergeOverlay(json, overlay);
 }
 
-return { overlayFor, entryId, RARITY, publishedEffects, LAUNCHED, printedRules, mergeOverlay, shippedRecords, ownRecord };
+return { overlayFor, entryId, spellId, RARITY, publishedEffects, LAUNCHED, printedRules, mergeOverlay, shippedRecords, ownRecord };
 })();
-const { PF2E_STACKING, SKILL_ATTRIBUTES, SAVE_ATTRIBUTES, PROPERTY_RUNE_DAMAGE, CHARACTER_RUNE_DAMAGE, LEGACY_PROPERTY_RUNE_DAMAGE, ROAD_MAPS, COMMON_LANGUAGES, UNCOMMON_LANGUAGES, TYPED_TARGETS, SPEEDS, ARMOR_RESISTANCE_RUNES, RESISTANCES, WEAPON_GROUPS, RANKS, LEVEL_DCS, DEFAULT_RANKS, TRADITIONS } = (() => {
+const { PF2E_STACKING, SKILL_ATTRIBUTES, SAVE_ATTRIBUTES, PROPERTY_RUNE_DAMAGE, CHARACTER_RUNE_DAMAGE, LEGACY_PROPERTY_RUNE_DAMAGE, ROAD_MAPS, COMMON_LANGUAGES, UNCOMMON_LANGUAGES, TYPED_TARGETS, SPEEDS, ARMOR_RESISTANCE_RUNES, RESISTANCES, WEAPON_GROUPS, RANKS, LEVEL_DCS, DEFAULT_RANKS, TRADITIONS, FOCUS_BLOCKS } = (() => {
 // PF2e rules as data. The engine core knows none of these words.
 
 // Status, circumstance and item bonuses don't stack with their own type; neither do their penalties.
@@ -7487,7 +7699,11 @@ const DEFAULT_RANKS = {
 // The four magical traditions (Player Core p. 297).
 const TRADITIONS = ['arcane', 'divine', 'occult', 'primal'];
 
-return { PF2E_STACKING, SKILL_ATTRIBUTES, SAVE_ATTRIBUTES, PROPERTY_RUNE_DAMAGE, CHARACTER_RUNE_DAMAGE, LEGACY_PROPERTY_RUNE_DAMAGE, ROAD_MAPS, COMMON_LANGUAGES, UNCOMMON_LANGUAGES, TYPED_TARGETS, SPEEDS, ARMOR_RESISTANCE_RUNES, RESISTANCES, WEAPON_GROUPS, RANKS, LEVEL_DCS, DEFAULT_RANKS, TRADITIONS };
+// What print calls each class's focus spells: the ones pfsrd2's creature schema has as a spell_type.
+const FOCUS_BLOCKS = ['Bard Composition Spells', 'Champion Devotion Spells', 'Cleric Domain Spells', 'Druid Order Spells', 'Magus Conflux Spells', 'Monk Ki Spells',
+  'Oracle Revelation Spells', 'Ranger Warden Spells', 'Sorcerer Bloodline Spells', 'Summoner Conduit Spells', 'Witch Hexes', 'Wizard School Spells'];
+
+return { PF2E_STACKING, SKILL_ATTRIBUTES, SAVE_ATTRIBUTES, PROPERTY_RUNE_DAMAGE, CHARACTER_RUNE_DAMAGE, LEGACY_PROPERTY_RUNE_DAMAGE, ROAD_MAPS, COMMON_LANGUAGES, UNCOMMON_LANGUAGES, TYPED_TARGETS, SPEEDS, ARMOR_RESISTANCE_RUNES, RESISTANCES, WEAPON_GROUPS, RANKS, LEVEL_DCS, DEFAULT_RANKS, TRADITIONS, FOCUS_BLOCKS };
 })();
 const { OFF_GUARD, weaponId, STRIKE_DATA, defaultStrikes, strikeMode, strikeRules, animalAttack } = (() => {
 // A Strike from a weapon's printed mode (fc82.6, ranged fc82.32): its die and damage type, agile's -4 and -8, its
@@ -7958,7 +8174,6 @@ const DC_TEXT_KEYS = ['effect', 'success', 'failure', 'critical_success', 'criti
 // Whether the number between before and after is a DC (ggdro, the same rule as pfsrd2-data-api's Go engine): "DC" stands
 // before it with no digit or stop between ("DC 30", "DC 27/29", "the DC to Escape is 29", "the DC drops to 25"), and it isn't a flat
 // check's, which is fixed (1exr). Any other number is a distance, a duration, a Rupture value or another thing's AC.
-const DC_LEAD = /\bDC\b[^\d.,;|\n]*(?:\d+\/)?$/;
 const FLAT_BEFORE = /\bflat (?:DC |check[^.;|\n]*)$/i;
 const FLAT_AFTER = /^ (?:[\w-]+ )?flat check/i;
 // "A DC 15 flat check, or a DC 20 Will save": a flat check that has its DC already doesn't take the next one.
@@ -9559,6 +9774,11 @@ return {
     // Innate spells (fc82.10): plain data, { id: '<tradition>:<spell>', name, tradition, cantrip, aonid, ref }, written by
     // character.js as '<Tradition> Innate Spells'.
     'spells.innate': { list: true },
+    // Focus spells (fc82.42): plain data, { id: '<class>:<spell>', name, aonid, class, block, cantrip? }, written by character.js under block's
+    // name. The focus pool is one point for each focus spell known that costs one, at most 3 (Player Core p. 298), worked
+    // out from the list, so a spell two sources or classes give counts once; a focus cantrip costs none.
+    'spells.focus': { list: true },
+    focus_points: { base: 0 },
     // Reactions (fc82.13): plain data, { id, name, aonid, game_obj }, written by character.js under reactive_abilities.
     'abilities.reactive': { list: true },
     // Automatic abilities (fc82.14): plain data, { id, name, text?, aonid?, game_obj?, on?, printed? }, written by
@@ -9625,6 +9845,7 @@ return {
       proficient(`saves.${s}`, `rank.saves.${s}`),
     ]),
     proficient('class_dc', 'rank.class_dc'),
+    { target: 'focus_points', compute: FOCUS_POINTS },
     { target: 'spells.innate_rank', value: 1, bonus_type: 'spell_rank' },
     { target: 'spells.innate_rank', compute: FROM_LEVEL, args: { level: 12, value: 2 }, bonus_type: 'spell_rank' },
     ...['spells.innate_attack', 'spells.innate_dc'].flatMap((n) => [{ target: n, from: 'attributes.cha', bonus_type: 'ability' }, proficient(n, 'spells.innate_rank')]),
@@ -10355,6 +10576,144 @@ return [
 ];
 
 })();
+const wizard = (() => {
+// Wizard (Player Core p. 192). Its printed fields give its numbers, feat slots and spell slots; this grants its named
+// features. "2nd-rank spells" and so on are the slot table's.
+const own = (id, level, feature) => ({ id, level, feature, ref: { id: `pf2e:class-feature:wizard:${id}` } });
+
+return {
+  entry_id: '94e5a738-8fdf-490d-9fa2-b5b381132730',
+  // Archwizard's Spellcraft says how its slot differs (class_feature/wizard.js).
+  encodes: ['Spell slots: "* The archwizard’s spellcraft class feature gives you a 10th-rank spell slot that works a bit differently from other spell slots."'],
+  grants: [
+    own('wizard-spellcasting', 1, 'wizard spellcasting'),
+    own('arcane-thesis', 1, 'arcane thesis'),
+    own('arcane-school', 1, 'arcane school'),
+    own('arcane-bond', 1, 'arcane bond'),
+    own('reflex-expertise', 5, 'reflex expertise'),
+    own('expert-spellcaster', 7, 'expert spellcaster'),
+    own('magical-fortitude', 9, 'magical fortitude'),
+    own('perception-expertise', 11, 'perception expertise'),
+    own('weapon-expertise', 11, 'wizard weapon expertise'),
+    own('defensive-robes', 13, 'defensive robes'),
+    own('weapon-specialization', 13, 'weapon specialization'),
+    own('master-spellcaster', 15, 'master spellcaster'),
+    own('prodigious-will', 17, 'prodigious will'),
+    own('archwizards-spellcraft', 19, 'archwizard’s spellcraft'),
+    own('legendary-spellcaster', 19, 'legendary spellcaster'),
+  ],
+};
+
+})();
+const wizardFeatures = (() => {
+// The Wizard's class features (in its class record, Player Core p. 192), as the Fighter's (class_feature/fighter.js).
+const WIZARD = { name: 'Wizard', entry_id: '94e5a738-8fdf-490d-9fa2-b5b381132730', game_id: '3751b83a465a39c13fc790ab2063a8b3', version: '1.0', book: 'Player Core', page: 192 };
+const feature = (id, name, rest = {}) => ({ id: `pf2e:class-feature:wizard:${id}`, name, type: 'class_feature', class: WIZARD, feature: name, ...rest });
+const rank = (n, value) => ({ target: `rank.${n}`, op: 'rank', value });
+const ability = (id, name, text) => ({ target: 'abilities.automatic', op: 'add', entry: { id, name, text } });
+const subclass = (id, kind) => ({ choices: [{ id, level: 1, from: { type: 'subclass', class: 'wizard', kind } }] });
+
+const LEARNED = 'spellcasting.wizard.learned';
+const SPELL = { traits: ['arcane'], not_traits: ['cantrip', 'focus'] };
+const book = (id, level, rest, from) => ({ id, level, ...rest, adds: LEARNED, from: { type: 'spell', not_traits: ['focus'], ...from, access: ['uncommon', 'rare', 'unique'] } });
+
+return [
+  // The numbers and slots are print's (pf2e/records.js, spellRules).
+  // The spellbook (p. 194) is a list, so a spell from anywhere can be prepared; the school adds its curriculum's (records.js).
+  feature('wizard-spellcasting', 'Wizard Spellcasting', {
+    nodes: { [LEARNED]: { list: true } },
+    choices: [
+      book('book-cantrips', 1, { count: 10 }, { traits: ['arcane', 'cantrip'] }),
+      book('book-1', 1, { count: 5 }, { ...SPELL, level: { min: 1, max: 1 } }),
+      ...Array.from({ length: 19 }, (_, i) => i + 2).map((l) => book(`book-level-${l}`, l, { count: 2 }, { ...SPELL, level: { min: 1, max: Math.ceil(l / 2) } })),
+      // Learn a Spell: as many as you like, of any rank; "You can gain access to a new spell of your tradition" by it, so an
+      // uncommon one doesn't ask.
+      { id: 'learned', level: 1, count: null, optional: true, adds: LEARNED, from: { type: 'spell', traits: ['arcane'], not_traits: ['focus'] } },
+      { id: 'prepare-cantrips', level: 1, daily: true, count: { node: 'spellcasting.wizard.cantrips' }, prepares: { class: 'wizard', cantrips: true }, from: { list: LEARNED, traits: ['cantrip'] } },
+      ...[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((r) => ({ id: `prepare-${r}`, level: 2 * r - 1, daily: true, count: { node: `spellcasting.wizard.slots.${r}` }, prepares: { class: 'wizard', rank: r }, from: { list: LEARNED, level: { max: r }, not_traits: ['cantrip'] } })),
+    ],
+  }),
+  feature('arcane-thesis', 'Arcane Thesis', subclass('thesis', 'arcane_thesis')),
+  feature('arcane-school', 'Arcane School', subclass('school', 'arcane_school')),
+  feature('arcane-bond', 'Arcane Bond', {
+    effects: [ability('drain_bonded_item', 'Drain Bonded Item', "Free action, once per day. Requirements: Your bonded item is on your person. You expend the magical power stored in your bonded item. During the current turn, you can cast one spell you prepared today and already cast, without spending a spell slot. You must still Cast the Spell and meet the spell's other requirements.")],
+  }),
+  feature('reflex-expertise', 'Reflex Expertise', { effects: [rank('saves.reflex', 2)] }),
+  feature('expert-spellcaster', 'Expert Spellcaster', { effects: [rank('spellcasting.wizard', 2)] }),
+  feature('magical-fortitude', 'Magical Fortitude', { effects: [rank('saves.fortitude', 2)] }),
+  feature('perception-expertise', 'Perception Expertise', { effects: [rank('perception', 2)] }),
+  feature('weapon-expertise', 'Weapon Expertise', { effects: [rank('weapons.simple', 2), rank('weapons.unarmed', 2)] }),
+  feature('defensive-robes', 'Defensive Robes', { effects: [rank('armor.unarmored', 2)] }),
+  feature('weapon-specialization', 'Weapon Specialization', { effects: [{ target: 'weapon_specialization', op: 'rank', value: 1 }] }),
+  feature('master-spellcaster', 'Master Spellcaster', { effects: [rank('spellcasting.wizard', 3)] }),
+  feature('prodigious-will', 'Prodigious Will', {
+    effects: [rank('saves.will', 3), { target: 'degrees.saves.will', op: 'add', entry: { id: 'prodigious-will', from: 'success', to: 'critical_success', text: 'When you roll a success at a Will save, you get a critical success instead.' } }],
+  }),
+  // The slot is the table's; the text has its limits.
+  feature('archwizards-spellcraft', "Archwizard's Spellcraft", { effects: [{ target: 'abilities.automatic', op: 'add', entry: { id: 'archwizards_spellcraft', name: "Archwizard's Spellcraft", printed: true } }] }),
+  feature('legendary-spellcaster', 'Legendary Spellcaster', { effects: [rank('spellcasting.wizard', 4)] }),
+];
+
+})();
+const wizardSubclasses = (() => {
+// The Wizard's arcane theses (Player Core p. 195) and the one school whose rules are its own text. Every other school's are
+// read from print (schoolRules in pf2e/records.js).
+
+
+const ability = (id, name, text) => ({ target: 'abilities.automatic', op: 'add', entry: { id, name, text } });
+const FAMILIAR = { name: 'Familiar', entry_id: '15a1fa59-5c91-4e36-965d-db8c05a2c37d', game_id: '372ea947cdb0a74b282230be2ee5b91d', version: '1.0', book: 'Player Core', page: 201 };
+
+const SLOT = (r) => `spellcasting.wizard.slots.${r}`;
+const EXTRA = (r) => `spellcasting.wizard.curriculum_slots.${r}`;
+// One of Spell Blending's trades: slots of your own and of the school's extra ones, of a rank, for more of a node.
+const trade = (from, own, extra, to, gain) => ({ id: `rank_${from}${extra ? '_curriculum' : ''}`, name: `Rank ${from}${extra ? (own ? ', one from the curriculum' : ', from the curriculum') : ''}`,
+  when: { node: extra ? EXTRA(from) : SLOT(from), min: 0, off: `you don't have ${extra ? `an extra rank ${from} slot from your school` : `enough rank ${from} slots`} to trade` },
+  effects: [...(own ? [{ target: SLOT(from), value: -own }] : []), ...(extra ? [{ target: EXTRA(from), value: -1 }] : []), { target: to, value: gain }] });
+
+return [
+  // Experimental Spellshaping: a daily feat "that has a level requirement of no more than half your level".
+  { entry_id: '6f27b755-55d8-430e-a1d8-f2519d8f9252',
+    nodes: { 'wizard.spellshape_level': { base: 0 } },
+    effects: [{ target: 'wizard.spellshape_level', compute: HALF_LEVEL_MIN_1 }],
+    choices: [
+      { id: 'feat', level: 1, feat_kind: 'class', from: { type: 'feat', traits: ['spellshape', 'wizard'], level: { max: 1 } } },
+      { id: 'daily-feat', level: 4, feat_kind: 'class', daily: true, from: { type: 'feat', traits: ['spellshape', 'wizard'], level: { max: { node: 'wizard.spellshape_level' } } } },
+    ] },
+  // Improved Familiar Attunement
+  { entry_id: '19f0a504-4eea-479b-b49e-50b3d267abf0',
+    grants: [{ id: 'familiar', level: 1, ref: FAMILIAR, feat_kind: 'class' }],
+    effects: [{ target: 'abilities.automatic', op: 'remove', entry: { id: 'drain_bonded_item' } }, ability('drain_familiar', 'Drain Familiar', 'You store your magical energy in your familiar, rather than an item you own; you gain the Drain Familiar free action instead of Drain Bonded Item. Drain Familiar can be used any time an ability would allow you to use Drain Bonded Item and functions identically, except that you draw magic from your familiar instead of an item.')],
+    not_encoded: ['Improved Familiar Attunement: "Your familiar gains an extra ability, and it gains an additional extra ability when you reach 6th, 12th, and 18th levels." Not on the sheet'] },
+  // Spell Blending: for each rank you can cast, up to one bonus slot, for two slots of a rank one or two lower; and one slot
+  // for two cantrips. An option names the rank traded, _curriculum when one of its slots is the school's extra one. A trade of
+  // slots you don't have leaves a rank below 0, and the option's when marks it. None uses or makes a 10th-rank
+  // slot: "you can't use 10th-rank slots with abilities that give you more spell slots" (Archwizard's Spellcraft).
+  { entry_id: '9bbeaae4-5a05-4f2d-a7e2-ef2a9f0a80e0',
+    // The school's, declared here too: one without a curriculum has none, so its trades are marked, not left waiting.
+    nodes: Object.fromEntries([1, 2, 3, 4, 5, 6, 7, 8, 9].map((r) => [EXTRA(r), { base: 0 }])),
+    choices: [
+      ...[2, 3, 4, 5, 6, 7, 8, 9].map((r) => ({ id: `blend-${r}`, level: 2 * r - 1, daily: true, optional: true,
+        options: [r - 2, r - 1].filter((from) => from > 0).flatMap((from) => [trade(from, 2, 0, SLOT(r), 1), trade(from, 1, 1, SLOT(r), 1)]) })),
+      { id: 'blend-cantrips', level: 1, daily: true, optional: true,
+        options: [1, 2, 3, 4, 5, 6, 7, 8, 9].flatMap((from) => [trade(from, 1, 0, 'spellcasting.wizard.cantrips', 2), trade(from, 0, 1, 'spellcasting.wizard.cantrips', 2)]) },
+    ] },
+  // Spell Substitution: changes no number.
+  { entry_id: '5e794e73-5c31-44bc-91bc-16d21c39a506',
+    effects: [ability('spell_substitution', 'Spell Substitution', 'You can spend 10 minutes to empty one of your prepared spell slots and prepare a different spell from your spellbook in its place. If you are interrupted during such a swap, the original spell remains prepared and can still be cast. You can try again to swap out the spell later, but you must start the process over again.')] },
+  // Staff Nexus
+  { entry_id: '6cd1d1cc-c7f8-45c1-aabb-3e83b59e6ac5',
+    not_encoded: ['Staff Nexus: "You begin play with a makeshift staff of your own invention. It has the magical trait and contains one cantrip and one 1st-rank spell, both from your spellbook. During your daily preparations, you can expend one spell to grant the staff a number of charges equal to that spell\'s rank, which dissipate after 24 hours. While you are holding the staff, you can Cast the Spells it contains. The 1st-rank spell consumes 1 charge but the cantrip doesn\'t require charges." Not on the sheet',
+      'Staff Nexus: "You can Craft your makeshift staff into any other type of magical staff for the new staff\'s usual cost, adding the two spells you originally chose to the staff you Craft. This staff gains charges from preparing it along with expended spells." Not on the sheet',
+      'Staff Nexus: "At 8th level, you can expend two spells instead of one when preparing any staff, adding additional charges equal to the combined ranks of the expended spells. At 16th level, you can expend up to a total of three spells to add charges to the staff, adding additional charges equal to the combined ranks of all three spells." Not on the sheet'] },
+  // School of Unified Magical Theory
+  { entry_id: '89146c15-bdc0-47f3-beb6-42c0e8e4b75c',
+    choices: [{ id: 'feat', level: 1, feat_kind: 'class', from: { type: 'feat', traits: ['wizard'], level: { max: 1 } } },
+      { id: 'book-1', level: 1, adds: 'spellcasting.wizard.learned', from: { type: 'spell', traits: ['arcane'], not_traits: ['cantrip', 'focus'], level: { min: 1, max: 1 }, access: ['uncommon', 'rare', 'unique'] } }],
+    effects: [ability('unified_magical_theory', 'School of Unified Magical Theory', 'Instead of using Drain Bonded Item only once per day, you can use it once per day for each rank of spell you can cast, recalling a spell of that rank each time.')],
+    not_encoded: ['School of Unified Magical Theory: "you don\'t have curriculum spells and can\'t benefit from abilities that specifically affect them." Not checked'] },
+];
+
+})();
 const toughness = (() => {
 // Toughness (Player Core p. 263): "Increase your maximum Hit Points by your level. You reduce the DC of recovery
 // checks by 1."
@@ -10686,6 +11045,34 @@ return [
 ];
 
 })();
+const wizardFeats = (() => {
+// Wizard feats, levels 1 to 5 (Player Core pp. 101, 128-129, 186-187, 201-202, fc82.42). Each was read in full; those that need
+// nothing on the sheet are in review/no_rules.js. A feature or feat a feat needs isn't checked yet for any pick.
+const SHORTHAND = { name: 'Magical Shorthand', entry_id: '7aec0f58-57d9-45f1-9859-eb1a678f1bb6', game_id: '899e9c0be8fccde0b2f8d9926d50715b', version: '1.0', book: 'Player Core', page: 258 };
+
+return [
+  // Cantrip Expansion, p. 101: two more to prepare, or two more in a repertoire, which is the same number. Any class's: a
+  // character has one that casts.
+  // ponytail: one with two casting classes gets it on both; give it a choice of class when a build can have two.
+  { entry_id: '7366f2e8-f2a5-4b53-bb8e-9d0b426a0004', effects: [{ target: 'spellcasting.*.cantrips', value: 2 }] },
+  // Bespell Strikes, p. 202.
+  { entry_id: '2c15ba47-cca3-4200-9a99-60a0adbdf9af',
+    effects: [{ target: 'strikes.*.*.damage', op: 'append', value: { count: 1, die: 6, type: 'force' }, situation: 'with Bespell Strikes' }],
+    not_encoded: ['Bespell Strikes: it "gains the associated trait (see below) if it didn’t have it already", and "If the spell dealt a different type of damage, the Strike deals this type of damage instead". The sheet shows force damage, and not the trait. It goes on "one weapon you’re wielding" or "one of your unarmed attacks", so turn the switch on only for that one'] },
+  // Energy Ablation, p. 201.
+  { entry_id: '4db0ddbf-1102-4a18-ae81-47cc4cf685b7', not_encoded: ['Energy Ablation: "you gain resistance to an energy damage type of your choice equal to the spell’s rank. The resistance lasts until the end of your next turn." Not on the sheet'] },
+  // Familiar, p. 201, and Enhanced Familiar, p. 129.
+  { entry_id: '15a1fa59-5c91-4e36-965d-db8c05a2c37d', not_encoded: ['Familiar: "You gain a familiar." It isn\'t on the sheet'] },
+  { entry_id: 'f5b0961b-ed52-4759-b0ec-b9c4ce587557', not_encoded: ['Enhanced Familiar: "You can select four familiar or master abilities each day, instead of two." Not on the sheet',
+    'Enhanced Familiar: "[Witch] Add the bonus familiar abilities you gain for being a witch to this amount. [Wizard] If your arcane thesis is improved familiar attunement, your familiar\'s base number of familiar abilities, before adding any extra abilities from the arcane thesis, is four." Not on the sheet'] },
+  // Spell Protection Array, p. 202.
+  { entry_id: 'a195bf9c-57eb-4641-92c7-cdf7a18e2e6e', effects: ['fortitude', 'reflex', 'will'].map((s) => ({ target: `saves.${s}`, value: 1, bonus_type: 'status', situation: 'against magic, in a Spell Protection Array' })) },
+  // Spellbook Prodigy, p. 201.
+  { entry_id: '24b107bf-1a01-40ad-ab1a-712032d71e27', grants: [{ id: 'magical-shorthand', level: 1, ref: SHORTHAND, feat_kind: 'skill' }],
+    not_encoded: ['Spellbook Prodigy: "when you roll a critical failure on your check to Learn a Spell, you get a failure instead." Not on the sheet'] },
+];
+
+})();
 const noRules = (() => {
 // Published feats and heritages reviewed by hand that need nothing on the sheet (fc82.39, doc 14 §6): what they do
 // stays inside an action, or a number the sheet already shows. Any other published feat or heritage with no overlay
@@ -10797,6 +11184,16 @@ return [
   { entry_id: '3b055080-8ab2-4927-975a-2ca97aaa51a4', name: 'Distracting Feint' },
   { entry_id: '00f678f9-fd6e-4ae1-a7f2-be409555b72b', name: 'Overextending Feint' },
   { entry_id: '1b59c206-8e14-49e3-85b9-addb43cade96', name: "Scout's Warning" },
+  // Wizard feats, levels 1 to 5 (Player Core pp. 101-202, fc82.42).
+  // What it changes is the spell you cast next, or happens inside the action or reaction.
+  { entry_id: '6dbf1e2d-fa53-4163-bdd1-b457095e7af4', name: 'Call Wizardly Tools' },
+  { entry_id: '47e63117-f06a-4882-9e95-5c90d4c632fd', name: 'Conceal Spell' },
+  { entry_id: '7a5983f4-9339-41db-bc22-883d3458d8be', name: 'Counterspell' },
+  { entry_id: 'ee96804a-5787-4007-be88-b43a01425631', name: 'Nonlethal Spell' },
+  { entry_id: '55ddb0af-5c0b-4076-b235-36460a2d13ca', name: 'Reach Spell' },
+  { entry_id: '282f896e-6da9-481f-9aa3-575c11643aa3', name: 'Widen Spell' },
+  // "you also regain 1 Focus Point": spent and regained points aren't on the sheet, only how many you have.
+  { entry_id: '435f85d8-6d74-4969-bf8d-e3bc8c7228ac', name: 'Linked Focus' },
 ];
 
 })();
@@ -10805,7 +11202,7 @@ return [
 
 const OVERLAYS = [character, skilledHuman, versatileHuman, ancientElf, arcticElf, cavernElf, seerElf, whisperElf, woodlandElf, aiuvarin, dhampir, ...playerCoreHeritages, ...playerCoreAncestries, ...heritageAttacks,
   climbingAnimal, flyingAnimal, runningAnimal, swimmingAnimal, awakenedAnimal, fist, fistLegacy, ...shieldBash, ...animalAttacks, ...swimmingAnimalForms,
-  fighter, ...fighterFeatures, rogue, ...rogueFeatures, ...rackets, toughness, naturalAmbition, ...generalAndSkill, ...fighterHumanElf, ...rogueFeats];
+  fighter, ...fighterFeatures, rogue, ...rogueFeatures, ...rackets, wizard, ...wizardFeatures, ...wizardSubclasses, toughness, naturalAmbition, ...generalAndSkill, ...fighterHumanElf, ...rogueFeats, ...wizardFeats];
 // Published feats, heritages and subclasses reviewed as needing nothing on the sheet (fc82.39).
 const NO_RULES = noRules;
 
