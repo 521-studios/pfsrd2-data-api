@@ -38,7 +38,7 @@ func applyBothWith(t *testing.T, creature, tmpl, selections string) (*template.A
 		t.Fatal(err)
 	}
 	want, goErr := template.ApplyWithSelections(c, tj, chosen)
-	got, _, jsErr := Apply(t.Context(), []byte(creature), []byte(tmpl), []byte(selections), nil)
+	got, _, jsErr := Apply(t.Context(), []byte(creature), []byte(tmpl), []byte(selections), Finders{})
 	if (goErr == nil) != (jsErr == nil) {
 		t.Fatalf("go err = %v, js err = %v", goErr, jsErr)
 	}

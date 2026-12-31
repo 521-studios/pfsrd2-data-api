@@ -200,6 +200,35 @@ func newTestRouterWithS3(s3Client s3.ObjectFetcher) http.Handler {
 	return NewRouter(cfg)
 }
 
+// A search row names its counterparts in the other edition, on both index shapes.
+func TestSearchAlternates(t *testing.T) {
+	setupTestDB(t)
+	r := newTestRouter()
+	for _, shape := range []string{"game_id", "entry_id"} {
+		if shape == "entry_id" {
+			toEntryIDs(t)
+		}
+		var res db.SearchResult
+		if err := json.Unmarshal(do(r, "GET", "/api/pfsrd2/search?type=monster_templates&limit=50", "").Body.Bytes(), &res); err != nil {
+			t.Fatal(err)
+		}
+		found := false
+		for _, e := range res.Results {
+			if e.GameID != "MonsterTemplates:22" {
+				continue
+			}
+			found = true
+			if len(e.Alternates) != 1 || e.Alternates[0].GameID != "MonsterTemplates:1" || *e.Alternates[0].Edition != "legacy" ||
+				(e.Alternates[0].EntryID != "") != (shape == "entry_id") {
+				t.Errorf("%s: alternates %+v", shape, e.Alternates)
+			}
+		}
+		if !found {
+			t.Errorf("%s: no MonsterTemplates:22 in %d rows", shape, len(res.Results))
+		}
+	}
+}
+
 func TestSkillsHandler(t *testing.T) {
 	setupTestDB(t)
 	r := newTestRouter()

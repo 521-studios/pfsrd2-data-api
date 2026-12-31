@@ -2153,6 +2153,17 @@ type SelectionChoice struct {
 	// Skill answers a choose_skill selection (Corrupt's official bully):
 	// the engine templates it into the granted ability's text and name.
 	Skill string `json:"skill,omitempty"`
+	// Record and Answers are for a choose_deity option, which only the JS engine knows.
+	Record  *RecordRef      `json:"record,omitempty"`
+	Answers json.RawMessage `json:"answers,omitempty"`
+}
+
+// RecordRef names a published entry. The entry id is read first, then the game id.
+type RecordRef struct {
+	EntryID string `json:"entry_id,omitempty"`
+	GameID  string `json:"game_id,omitempty"`
+	Version string `json:"version,omitempty"`
+	Name    string `json:"name,omitempty"`
 }
 
 // listed reports whether the patch document lists a selection: always when its conditional holds, and when it

@@ -1160,6 +1160,23 @@ components:
           type: object
         indexed_at:
           type: string
+        alternates:
+          description: |
+            The entry's counterparts in the other edition. Only in `/search` results,
+            and left out when there are none.
+          type: array
+          items:
+            type: object
+            required: [game_id, name]
+            properties:
+              entry_id:
+                $ref: "#/components/schemas/EntryID"
+              game_id:
+                type: string
+              name:
+                type: string
+              edition:
+                type: string
 
     Skill:
       type: object
@@ -1467,6 +1484,38 @@ components:
             `option_indices` may be left out when it has one option.
           type: string
           example: Legal Lore
+        record:
+          description: |
+            The deity, for an option that has `choose_deity` (picked with
+            `option_indices`), which then needs it. Either id is enough;
+            `entry_id` is read first, and `game_id` if no live entry has it.
+            `version` is the schema version to read (defaults to current).
+          type: object
+          anyOf:
+            - required: [entry_id]
+            - required: [game_id]
+          properties:
+            entry_id:
+              type: string
+              format: uuid
+            game_id:
+              type: string
+            version:
+              type: string
+              example: "1.0"
+            name:
+              description: Used in the error when there is no such deity
+              type: string
+        answers:
+          description: |
+            Answers to the choice's `questions`, by question id. A domain is an object
+            with the option's `entry_id` or `game_id`; any other answer is the option's
+            `id`. What the deity doesn't offer is left out and comes back in
+            `dropped_answers`.
+          type: object
+          example:
+            domains: [{ entry_id: c9c19b34-423c-43fe-ae65-48a79fc878bb }]
+            font: heal
         spell_swaps:
           description: |
             Spells to replace, for a choice whose `selection.action` is `replace`. The
@@ -1743,8 +1792,70 @@ components:
             still be picked), and for some choices
             `action` (`choose_skill`, `replace` or `remove`) and `constraint`. A choice
             with no options, and no `replace` with a `constraint`, is one the API can't
-            apply: show its description.
+            apply: show its description. An option with `choose_deity` takes any
+            published deity except the entry ids in its `except`: send it as `record`.
           type: object
+        questions:
+          description: |
+            What the picked deity leaves open. Send the answers in `answers`. An
+            unanswered question never fails the request; what is known applies.
+          type: array
+          items:
+            type: object
+            required: [id, description, count, options]
+            properties:
+              id:
+                type: string
+                example: domains
+              description:
+                type: string
+              count:
+                description: How many options to pick
+                type: integer
+              optional:
+                type: boolean
+                const: true
+              open:
+                description: Set while the question still needs an answer
+                type: boolean
+                const: true
+              options:
+                description: |
+                  A domain has `entry_id`, `game_id`, `version` and `name`; any
+                  other option has `id` and `name`.
+                type: array
+                items:
+                  type: object
+                  required: [name]
+                  properties:
+                    id:
+                      type: string
+                    entry_id:
+                      type: string
+                    game_id:
+                      type: string
+                    version:
+                      type: string
+                    name:
+                      type: string
+        dropped_answers:
+          description: Answers the picked deity doesn't offer, left out
+          type: array
+          items:
+            type: object
+            required: [id, answer]
+            properties:
+              id:
+                description: The question's id
+                type: string
+              answer:
+                description: The answer as it was sent
+        replaced_by:
+          description: |
+            Id of the choice whose deity decides this one. An answer to this one isn't
+            applied.
+          type: string
+          example: c7/e0
 
     PatchGroup:
       type: object
@@ -1919,7 +2030,8 @@ components:
       description: |
         Sent only when a requested schema version doesn't exist for the entry, so the
         current version was served instead. One value per parameter that fell back:
-        its name and the version served.
+        its name and the version served. For a deity in a selection's `record` the name
+        is `record_version`.
       schema:
         type: string
       example: "template_version=1.0"
