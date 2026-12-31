@@ -602,7 +602,7 @@ func (h *handler) dispatchApply(w http.ResponseWriter, r *http.Request, itemDoc 
 }
 
 func (h *handler) applySpell(w http.ResponseWriter, r *http.Request, itemDoc map[string]any, holder, spell *db.Entry) {
-	rank, isCantrip, err := spellRankAndCantrip(spell)
+	rank, spellType, err := spellRankAndType(spell)
 	if err != nil {
 		internalError(w, r, "handler", err)
 		return
@@ -616,7 +616,7 @@ func (h *handler) applySpell(w http.ResponseWriter, r *http.Request, itemDoc map
 	}
 	h.applyMutation(w, itemDoc, "spell", spell.Name, func() error {
 		if err := itemapply.ApplySpell(itemDoc, holder.Attrs, spell.Name,
-			int64Deref(spell.AonID), rank, castRank, isCantrip); err != nil {
+			int64Deref(spell.AonID), rank, castRank, spellType); err != nil {
 			return err
 		}
 		return itemapply.TakeSpellRarity(itemDoc, holder.Attrs, spell.Attrs)
@@ -760,29 +760,22 @@ func (h *handler) fetchDoc(r *http.Request, s3Key string) (map[string]any, error
 	return doc, nil
 }
 
-// spellRankAndCantrip reads a spell entry's rank (its level) and whether it's a
-// cantrip (carries the Cantrip trait). A malformed attrs blob is a data-integrity
-// error, not a silent "not a cantrip" — swallowing it would let a cantrip slip past
-// a cantrip-excluding holder, so it's surfaced (the handler maps it to 500).
-func spellRankAndCantrip(e *db.Entry) (int, bool, error) {
+// spellRankAndType reads a spell entry's rank (its level) and its spell_type: "spell",
+// "focus" or "cantrip".
+func spellRankAndType(e *db.Entry) (int, string, error) {
 	rank := 0
 	if e.Level != nil {
 		rank = *e.Level
 	}
 	var a struct {
-		Traits []string `json:"traits"`
+		Type string `json:"spell_type"`
 	}
 	if len(e.Attrs) > 0 {
 		if err := json.Unmarshal(e.Attrs, &a); err != nil {
-			return 0, false, fmt.Errorf("spell %s has malformed attrs: %w", e.Name, err)
+			return 0, "", fmt.Errorf("spell %s has malformed attrs: %w", e.Name, err)
 		}
 	}
-	for _, t := range a.Traits {
-		if strings.EqualFold(t, "cantrip") {
-			return rank, true, nil
-		}
-	}
-	return rank, false, nil
+	return rank, a.Type, nil
 }
 
 func int64Deref(p *int64) int {

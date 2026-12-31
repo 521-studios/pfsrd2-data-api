@@ -187,14 +187,14 @@ func TestApply_MalformedAttrsIsNotIneligible(t *testing.T) {
 	}
 
 	holder := map[string]any{"stat_block": map[string]any{"spell_slots": map[string]any{"holder": "wand"}}}
-	if err := ApplySpell(holder, json.RawMessage(`{ not json`), "Fireball", 0, 5, 0, false); err == nil {
+	if err := ApplySpell(holder, json.RawMessage(`{ not json`), "Fireball", 0, 5, 0, "spell"); err == nil {
 		t.Fatal("malformed holder attrs should error")
 	} else if errors.Is(err, ErrIneligible) {
 		t.Error("malformed holder attrs must NOT be classified as ineligible (409)")
 	}
 
 	// A genuine boundary miss IS ineligible.
-	if err := ApplySpell(holder, json.RawMessage(`{"spell_holder":"wand","spell_max_rank":3}`), "Wish", 0, 9, 0, false); !errors.Is(err, ErrIneligible) {
+	if err := ApplySpell(holder, json.RawMessage(`{"spell_holder":"wand","spell_max_rank":3}`), "Wish", 0, 9, 0, "spell"); !errors.Is(err, ErrIneligible) {
 		t.Errorf("over-rank spell should be ErrIneligible, got %v", err)
 	}
 }
@@ -207,7 +207,7 @@ func TestApplySpell_Boundaries(t *testing.T) {
 
 	// A rank-5 non-cantrip fits and is written into the slot.
 	h := newHolder()
-	if err := ApplySpell(h, wand, "Fireball", 12345, 5, 0, false); err != nil {
+	if err := ApplySpell(h, wand, "Fireball", 12345, 5, 0, "spell"); err != nil {
 		t.Fatal(err)
 	}
 	slot := h["stat_block"].(map[string]any)["spell_slots"].(map[string]any)["spell"].(map[string]any)
@@ -216,26 +216,22 @@ func TestApplySpell_Boundaries(t *testing.T) {
 	}
 
 	// Rank over max → refused.
-	if err := ApplySpell(newHolder(), wand, "Wish", 0, 10, 0, false); err == nil {
+	if err := ApplySpell(newHolder(), wand, "Wish", 0, 10, 0, "spell"); err == nil {
 		t.Error("rank 10 > max 9 should be refused")
 	}
-	// Cantrip excluded → refused.
-	if err := ApplySpell(newHolder(), wand, "Light", 0, 1, 0, true); err == nil {
-		t.Error("a wand excludes cantrips")
+	// Cantrips and focus spells are refused, whatever the holder's own list says.
+	for _, typ := range []string{"cantrip", "focus"} {
+		h := newHolder()
+		if err := ApplySpell(h, json.RawMessage(`{"spell_holder":"scroll","spell_max_rank":10,"spell_excluded_types":[]}`), "X", 0, 1, 0, typ); !errors.Is(err, ErrIneligible) {
+			t.Errorf("%s: %v, want ErrIneligible", typ, err)
+		}
+		if h["stat_block"].(map[string]any)["spell_slots"].(map[string]any)["spell"] != nil {
+			t.Errorf("%s was written into the slot", typ)
+		}
 	}
 	// Not a holder → refused.
-	if err := ApplySpell(newHolder(), json.RawMessage(`{}`), "Light", 0, 1, 0, false); err == nil {
+	if err := ApplySpell(newHolder(), json.RawMessage(`{}`), "Light", 0, 1, 0, "spell"); err == nil {
 		t.Error("a non-holder should be refused")
-	}
-
-	// A cantrip-only holder (spell_max_rank: "cantrip", stored un-coerced) must refuse
-	// a ranked non-cantrip spell — the string max_rank must not skip the rank gate.
-	cantripOnly := json.RawMessage(`{"spell_holder":"scroll","spell_max_rank":"cantrip"}`)
-	if err := ApplySpell(newHolder(), cantripOnly, "Fireball", 0, 5, 0, false); !errors.Is(err, ErrIneligible) {
-		t.Errorf("rank-5 spell into a cantrip-only holder should be ErrIneligible, got %v", err)
-	}
-	if err := ApplySpell(newHolder(), cantripOnly, "Light", 0, 0, 0, true); err != nil {
-		t.Errorf("a cantrip should fit a cantrip-only holder, got %v", err)
 	}
 }
 
@@ -483,21 +479,21 @@ func TestApplySpell_CastRank(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		castRank int
-		cantrip  bool
+		typ      string
 		want     int // the rank written; 0 means refused
 	}{
-		{"own rank by default", 0, false, 2},
-		{"own rank, given", 2, false, 2},
-		{"heightened", 3, false, 3},
-		{"the holder's highest", 5, false, 5},
-		{"above the holder's highest", 6, false, 0},
-		{"below its own", 1, false, 0},
-		{"cantrip", 3, true, 0},
+		{"own rank by default", 0, "spell", 2},
+		{"own rank, given", 2, "spell", 2},
+		{"heightened", 3, "spell", 3},
+		{"the holder's highest", 5, "spell", 5},
+		{"above the holder's highest", 6, "spell", 0},
+		{"below its own", 1, "spell", 0},
+		{"cantrip", 3, "cantrip", 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			slots := map[string]any{"holder": "scroll"}
 			err := ApplySpell(map[string]any{"stat_block": map[string]any{"spell_slots": slots}},
-				json.RawMessage(scroll), "Mending", 0, 2, tc.castRank, tc.cantrip)
+				json.RawMessage(scroll), "Mending", 0, 2, tc.castRank, tc.typ)
 			spell, _ := slots["spell"].(map[string]any)
 			if tc.want == 0 {
 				if !errors.Is(err, ErrIneligible) || spell != nil {

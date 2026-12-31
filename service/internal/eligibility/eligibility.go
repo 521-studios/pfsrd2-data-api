@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -196,17 +197,20 @@ func MaterialEligible(materialAttrs json.RawMessage, f ItemFacts) (bool, error) 
 // entry (Devon, wmaa).
 func takesChosenSpell(holder string) bool { return holder == "scroll" || holder == "wand" }
 
+// neverHeld are the spell types no scroll or wand can hold (GM Core p. 262 and 282). The
+// index can't say so by itself: it leaves spell_excluded_types empty on scrolls (zyvyb).
+var neverHeld = []string{"cantrip", "focus", "ritual"}
+
 // SpellFits reports (nil == fits) whether a spell may be slotted into a holder: the
-// item must be a scroll or wand, the spell's rank must not exceed the holder's max_rank, and
-// a cantrip is refused when the holder excludes cantrips. Boundary refusals wrap
-// ErrIneligible (→ 409) and carry the reason; a malformed-attrs failure is returned
-// bare (→ 500) so corrupt index data isn't reported as a client conflict. Enforced on
-// the write side; the read side exposes the same constraints via SpellsFor.
-func SpellFits(holderAttrs json.RawMessage, spellRank int, isCantrip bool) error {
+// item must be a scroll or wand, the spell must not be a cantrip or focus spell
+// (spellType is the index's spell_type), and its rank must not exceed the holder's
+// max_rank. Boundary refusals wrap ErrIneligible (→ 409) and carry the reason; a
+// malformed-attrs failure is returned bare (→ 500) so corrupt index data isn't reported
+// as a client conflict. The read side exposes the same constraints via SpellsFor.
+func SpellFits(holderAttrs json.RawMessage, spellRank int, spellType string) error {
 	var h struct {
-		Holder   string   `json:"spell_holder"`
-		MaxRank  any      `json:"spell_max_rank"`
-		Excluded []string `json:"spell_excluded_types"`
+		Holder  string `json:"spell_holder"`
+		MaxRank any    `json:"spell_max_rank"`
 	}
 	if err := json.Unmarshal(holderAttrs, &h); err != nil {
 		return fmt.Errorf("holder attrs: %w", err)
@@ -214,19 +218,8 @@ func SpellFits(holderAttrs json.RawMessage, spellRank int, isCantrip bool) error
 	if !takesChosenSpell(h.Holder) {
 		return fmt.Errorf("%w: only a scroll or wand takes a chosen spell", ErrIneligible)
 	}
-	if isCantrip {
-		for _, e := range h.Excluded {
-			if strings.EqualFold(e, "cantrip") {
-				return fmt.Errorf("%w: this %s cannot hold cantrips", ErrIneligible, h.Holder)
-			}
-		}
-		return nil // a cantrip has no rank to gate on
-	}
-	// The indexer stores spell_max_rank as an int OR the literal "cantrip" (a
-	// cantrip-only holder), deliberately un-coerced. A non-cantrip spell (we're past
-	// the isCantrip return) can never fit a cantrip-only holder.
-	if s, ok := h.MaxRank.(string); ok && strings.EqualFold(s, "cantrip") {
-		return fmt.Errorf("%w: this %s holds only cantrips", ErrIneligible, h.Holder)
+	if slices.Contains(neverHeld, spellType) {
+		return fmt.Errorf("%w: a %s can't hold a cantrip, focus spell or ritual", ErrIneligible, h.Holder)
 	}
 	if maxRank, ok := h.MaxRank.(float64); ok && spellRank > int(maxRank) {
 		return fmt.Errorf("%w: spell rank %d exceeds this %s's maximum rank %d", ErrIneligible, spellRank, h.Holder, int(maxRank))

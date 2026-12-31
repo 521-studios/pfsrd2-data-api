@@ -78,7 +78,7 @@ type MaterialGrade struct {
 // spells (that's a search against max_rank + excluded types), but the constraints.
 type SpellOptions struct {
 	Holder            string   `json:"holder"`
-	MaxRank           any      `json:"max_rank,omitempty"` // int or the string "cantrip"
+	MaxRank           any      `json:"max_rank,omitempty"`
 	ExcludedTypes     []string `json:"excluded_types,omitempty"`
 	HasConstraintText bool     `json:"has_constraint_text,omitempty"`
 }
@@ -156,10 +156,9 @@ func BuildMaterials(candidates []Candidate) []MaterialCandidate {
 // else nil.
 func SpellsFor(attrs json.RawMessage) *SpellOptions {
 	var s struct {
-		Holder            string   `json:"spell_holder"`
-		MaxRank           any      `json:"spell_max_rank"`
-		ExcludedTypes     []string `json:"spell_excluded_types"`
-		HasConstraintText bool     `json:"spell_has_constraint_text"`
+		Holder            string `json:"spell_holder"`
+		MaxRank           any    `json:"spell_max_rank"`
+		HasConstraintText bool   `json:"spell_has_constraint_text"`
 	}
 	if len(attrs) == 0 {
 		return nil
@@ -169,6 +168,6 @@ func SpellsFor(attrs json.RawMessage) *SpellOptions {
 	}
 	return &SpellOptions{
 		Holder: s.Holder, MaxRank: s.MaxRank,
-		ExcludedTypes: s.ExcludedTypes, HasConstraintText: s.HasConstraintText,
+		ExcludedTypes: neverHeld, HasConstraintText: s.HasConstraintText,
 	}
 }

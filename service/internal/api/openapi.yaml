@@ -570,7 +570,8 @@ paths:
         description: |
           Spells only. The rank to hold the spell at, for a scroll or wand of a
           higher rank than the spell. Omitted means the spell's own rank. Below
-          that, above the holder's highest, or given for a cantrip is 409.
+          that, or above the holder's highest is 409. A cantrip or focus spell is
+          always 409: no scroll or wand can hold one.
         schema:
           type: integer
           minimum: 1
@@ -1798,11 +1799,9 @@ components:
               example: scroll
             max_rank:
               description: Highest spell rank the holder takes
-              oneOf:
-                - type: integer
-                - type: string
-                  enum: [cantrip]
+              type: integer
             excluded_types:
+              description: Spell types it never holds, as in a spell's `spell_type`
               type: array
               items: {type: string}
             has_constraint_text:
