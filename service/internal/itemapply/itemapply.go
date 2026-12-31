@@ -13,7 +13,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"math"
 	"reflect"
 	"regexp"
@@ -98,6 +97,9 @@ func RuneVariantEffects(runeDoc map[string]any, grade int) ([]template.Effect, s
 	}
 	for i := range effs {
 		effs[i].Target = normalizeTarget(effs[i].Target)
+		if effs[i].Operation == "add_item" && effs[i].ItemMap() == nil {
+			return nil, "", fmt.Errorf("%s has an add_item effect without an item", label)
+		}
 	}
 	return effs, label, nil
 }
@@ -230,9 +232,8 @@ func choiceAnswer(v any) bool {
 
 // AppendRune records an applied rune on the item, in stat_block.runes (created if
 // absent): {name, level, price, form, slot, edition, effects_complete} and ref's ids, plus choices when there are
-// any. Every rune is recorded, so the card can list what was etched even when the rune changes no numbers
-// (property runes).
-func AppendRune(itemDoc, runeDoc map[string]any, grade int, ref Ref, choices map[string]any) error {
+// any. baseLevel is the plain item's, to fall back to when a lower grade replaces a higher.
+func AppendRune(itemDoc, runeDoc map[string]any, grade int, ref Ref, choices map[string]any, baseLevel int) error {
 	sb, ok := itemDoc["stat_block"].(map[string]any)
 	if !ok {
 		return fmt.Errorf("item has no stat_block")
@@ -256,10 +257,12 @@ func AppendRune(itemDoc, runeDoc map[string]any, grade int, ref Ref, choices map
 	// record and charges only the difference (7r9w). So does a property rune etched
 	// again, at any grade; the damage it added goes too (1n3n5).
 	if i := replacedIndex(runes, rec); i >= 0 {
-		if oldCp, ok := priceCp(runes[i].(map[string]any)["price"]); ok {
-			newCp -= oldCp
+		old := runes[i].(map[string]any)
+		if oldCp, ok := priceCp(old["price"]); ok {
+			newCp, priced = newCp-oldCp, true
 		}
 		runes[i] = rec
+		dropLevel(sb, runes, old["level"], baseLevel)
 		dropRuneDamage(sb, baseRune(rec["name"]))
 	} else {
 		sb["runes"] = append(runes, rec)
@@ -275,22 +278,21 @@ func AppendRune(itemDoc, runeDoc map[string]any, grade int, ref Ref, choices map
 // for a fundamental rune the one in its slot, for a property rune the same rune at any
 // grade and in either edition. Other choices make it another rune.
 func replacedIndex(runes []any, rec map[string]any) int {
-	fundamental := rec["form"] == "fundamental"
-	slot, _ := rec["slot"].(string)
-	name := baseRune(rec["name"])
-	if fundamental && slot == "" || !fundamental && rec["choices"] == nil && stackingRunes[name] {
-		return -1
-	}
-	for i, r := range runes {
-		rm, _ := r.(map[string]any)
-		switch {
-		case rm == nil || (rm["form"] == "fundamental") != fundamental:
-		case fundamental && rm["slot"] == slot,
-			!fundamental && baseRune(rm["name"]) == name && reflect.DeepEqual(rm["choices"], rec["choices"]):
-			return i
+	return slices.IndexFunc(runes, func(r any) bool {
+		old, ok := r.(map[string]any)
+		if !ok || (old["form"] == "fundamental") != (rec["form"] == "fundamental") {
+			return false
 		}
-	}
-	return -1
+		if rec["form"] == "fundamental" {
+			slot, _ := rec["slot"].(string)
+			return slot != "" && old["slot"] == slot
+		}
+		name := baseRune(rec["name"])
+		if rec["choices"] == nil && stackingRunes[name] {
+			return false
+		}
+		return baseRune(old["name"]) == name && reflect.DeepEqual(old["choices"], rec["choices"])
+	})
 }
 
 // stackingRunes print that several can be etched on one armor, each for its own damage
@@ -307,7 +309,6 @@ func baseRune(name any) string {
 	return runeGrade.ReplaceAllString(strings.ToLower(s), "")
 }
 
-// dropRuneDamage removes the damage that the named rune added to the item's modes.
 func dropRuneDamage(sb map[string]any, name string) {
 	walkLeaf(sb, []string{"offense", "weapon_modes[*]", "damage"}, func(m map[string]any, key string) {
 		if damage, ok := m[key].([]any); ok {
@@ -335,10 +336,25 @@ func AddItems(itemDoc map[string]any, effects []template.Effect) (rest []templat
 				skipped = append(skipped, strings.TrimSpace(mode+" mode has no "+key+", so nothing was added to it"))
 				return
 			}
-			m[key] = append(list, maps.Clone(e.ItemMap()))
+			m[key] = append(list, e.ItemMap())
 		})
 	}
 	return rest, skipped
+}
+
+// dropLevel takes the item's level back down when the replaced rune (level was) had
+// set it: to the highest of the runes left and the plain item. A material's level isn't
+// recorded, so an item with one keeps its level.
+func dropLevel(sb map[string]any, runes []any, was any, base int) {
+	old, ok := was.(float64)
+	if level, _ := sb["level"].(float64); !ok || level != old || sb["material"] != nil {
+		return
+	}
+	sb["level"] = float64(base)
+	for _, r := range runes {
+		rm, _ := r.(map[string]any)
+		raiseLevel(sb, rm["level"])
+	}
 }
 
 // raiseLevel sets the item's level to the rune's when higher: an item is the

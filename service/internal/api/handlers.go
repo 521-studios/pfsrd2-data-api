@@ -594,7 +594,7 @@ func (h *handler) dispatchApply(w http.ResponseWriter, r *http.Request, itemDoc 
 
 	switch itemapply.KindOf(effectEntry.Type, effectEntry.Attrs) {
 	case itemapply.KindRune:
-		h.applyRune(w, r, itemDoc, effectEntry, facts)
+		h.applyRune(w, r, itemDoc, itemEntry, effectEntry, facts)
 	case itemapply.KindMaterial:
 		q := r.URL.Query()
 		pick := itemapply.MaterialPick{Grade: q.Get("grade"), Form: q.Get("form")}
@@ -642,7 +642,7 @@ func entryRef(e *db.Entry) itemapply.Ref {
 	return itemapply.Ref{Name: e.Name, AonID: e.AonID, GameID: e.GameID, EntryID: e.EntryID}
 }
 
-func (h *handler) applyRune(w http.ResponseWriter, r *http.Request, itemDoc map[string]any, rune *db.Entry, facts eligibility.ItemFacts) {
+func (h *handler) applyRune(w http.ResponseWriter, r *http.Request, itemDoc map[string]any, host, rune *db.Entry, facts eligibility.ItemFacts) {
 	// Boundary: the rune must be eligible for this item (the API is the authority).
 	if err := itemapply.CheckRuneBoundary(rune.Attrs, facts); err != nil {
 		jsonError(w, err.Error(), applyStatus(err))
@@ -675,11 +675,10 @@ func (h *handler) applyRune(w http.ResponseWriter, r *http.Request, itemDoc map[
 	}
 	// Recorded first: a rune etched again takes its earlier damage off before it adds
 	// its own. Each patch group is diffed from the item as the one before left it.
-	var recordErr error
-	patches, err := diffing(itemDoc, "rune", label, func() {
-		recordErr = itemapply.AppendRune(itemDoc, runeDoc, grade, entryRef(rune), choices)
+	patches, err := diffing(itemDoc, "rune", label, func() error {
+		return itemapply.AppendRune(itemDoc, runeDoc, grade, entryRef(rune), choices, *cmp.Or(host.Level, new(int)))
 	})
-	if err = cmp.Or(recordErr, err); err != nil {
+	if err != nil {
 		internalError(w, r, "handler", err)
 		return
 	}
@@ -696,13 +695,14 @@ func (h *handler) applyRune(w http.ResponseWriter, r *http.Request, itemDoc map[
 // is. The returned patches start from itemDoc as given; skipped tells what an effect
 // found nothing to add to.
 func runRuneEngine(itemDoc map[string]any, effects []template.Effect, label string) (item map[string]any, patches []template.PatchGroup, skipped []string, err error) {
-	// Seed the modifier arrays the rune targets so the engine appends rather than
-	// no-op'ing on a base item that carries no modifier list. This also drops an item
-	// bonus the rune supersedes; that is diffed here, as the engine's patches start
-	// from the pruned item.
-	seeded, err := diffing(itemDoc, "rune", label, func() {
+	// Add the rune's damage, then seed the modifier arrays the rune targets so the
+	// engine appends rather than no-op'ing on a base item that carries no modifier list.
+	// This also drops an item bonus the rune supersedes; that is diffed here, as the
+	// engine's patches start from the pruned item.
+	seeded, err := diffing(itemDoc, "rune", label, func() error {
 		effects, skipped = itemapply.AddItems(itemDoc, effects)
 		itemapply.EnsureModifierTargets(itemDoc, effects)
+		return nil
 	})
 	if err != nil || len(effects) == 0 {
 		return itemDoc, seeded, skipped, err
@@ -715,9 +715,11 @@ func runRuneEngine(itemDoc map[string]any, effects []template.Effect, label stri
 }
 
 // diffing runs change on doc and returns the patch from doc before to after it.
-func diffing(doc map[string]any, category, label string, change func()) ([]template.PatchGroup, error) {
+func diffing(doc map[string]any, category, label string, change func() error) ([]template.PatchGroup, error) {
 	before, _ := json.Marshal(doc)
-	change()
+	if err := change(); err != nil {
+		return nil, err
+	}
 	after, _ := json.Marshal(doc)
 	return template.DiffPatch(before, after, category, label)
 }

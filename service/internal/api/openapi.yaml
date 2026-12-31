@@ -563,7 +563,8 @@ paths:
           item's level and adds its price; a fundamental rune in a filled slot
           (+1 → +2 potency), or a property rune the item already has (at any
           grade, in either edition, with the same `choices`), replaces it and
-          charges the difference.
+          charges the difference. Energy-Resistant and Energy-Absorbing without
+          `choices` are always added beside the earlier one.
         schema:
           type: string
       - name: form
@@ -2166,7 +2167,11 @@ components:
                   grade prints is only in its text), plus `choices` when
                   the request gave them, and raises the item's
                   `stat_block.level` to the rune's when higher and adds the rune's
-                  price to `stat_block.price` (restated in gp). An applied
+                  price to `stat_block.price` (restated in gp). A lower grade that
+                  replaces a higher one also lowers the level it had set, unless
+                  the item has a material. A damage entry a rune added names the
+                  rune in `rune` ("flaming"); keep it when posting the item back,
+                  since a later rune is applied by it. An applied
                   material is recorded in `stat_block.material`, replacing any
                   earlier one: `{name, grade, aonid, game-obj, game-id,
                   entry-id}`. `name` is the material alone ("Silver"), `grade` is

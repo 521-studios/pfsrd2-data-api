@@ -583,7 +583,10 @@ func TestApplyRune_AddsDamage(t *testing.T) {
 	for _, id := range []string{"fla", "old"} {
 		insertEntry(t, id, "equipment", "Flaming", id, "remastered", `{"rune_form":"property","rune_slot":"property","rune_host":"weapon"}`)
 	}
-	const sword = `{"name":"Longsword","stat_block":{"price":{"currency":"gp","value":1},"offense":{"weapon_modes":[
+	if _, err := db.Global().Exec(`UPDATE entries SET level = 9 WHERE game_id = 'sword'`); err != nil {
+		t.Fatal(err)
+	}
+	const sword = `{"name":"Longsword","stat_block":{"level":9,"price":{"currency":"gp","value":1},"offense":{"weapon_modes":[
 		{"weapon_type":"Melee","damage":[{"damage_type":"slashing","dice_count":1,"die_size":8,"formula":"1d8"}]}%s]}}}`
 	plain := fmt.Sprintf(sword, "")
 	// Etched before the data marked anything: a record, no damage.
@@ -602,6 +605,9 @@ func TestApplyRune_AddsDamage(t *testing.T) {
 		"striking raised":         {plain, []string{"str?grade=4", "fla?grade=8", "str?grade=12"}, "3d8 slashing, 1d6 fire", 2, 1566, 0},
 		"again":                   {plain, []string{"fla?grade=8", "fla?grade=8"}, "1d8 slashing, 1d6 fire", 1, 501, 0},
 		"raised, other edition":   {plain, []string{"old?grade=8", "str?grade=4", "fla?grade=15"}, "2d8 slashing, 1d6 fire", 2, 6566, 0},
+		"lowered":                 {plain, []string{"fla?grade=15", "fla?grade=8"}, "1d8 slashing, 1d6 fire", 1, 501, 0},
+		"lowered below the sword": {plain, []string{"fla?grade=15", "str?grade=4", "fla?grade=8"}, "2d8 slashing, 1d6 fire", 2, 566, 0},
+		"two modes":               {fmt.Sprintf(sword, `,{"weapon_type":"Ranged","damage":[{"damage_type":"piercing","dice_count":1,"die_size":4,"formula":"1d4"}]}`), []string{"fla?grade=8", "str?grade=4"}, "2d8 slashing, 1d6 fire | 2d4 piercing, 1d6 fire", 2, 566, 0},
 		"saved without a marker":  {saved, []string{"fla?grade=15"}, "1d8 slashing, 1d6 fire", 1, 6001, 0},
 		"a mode without a damage": {fmt.Sprintf(sword, `,{"weapon_type":"Ranged"}`), []string{"fla?grade=8"}, "1d8 slashing, 1d6 fire | none", 1, 501, 1},
 	} {
@@ -624,6 +630,7 @@ func TestApplyRune_AddsDamage(t *testing.T) {
 			}
 			var got struct {
 				StatBlock struct {
+					Level   float64
 					Price   struct{ Value float64 }
 					Runes   []map[string]any
 					Offense struct {
@@ -656,6 +663,15 @@ func TestApplyRune_AddsDamage(t *testing.T) {
 			}
 			if len(got.StatBlock.Runes) != tc.runes || got.StatBlock.Price.Value != tc.gp || skipped != tc.skipped {
 				t.Errorf("runes %v, price %v, skipped %d", got.StatBlock.Runes, got.StatBlock.Price.Value, skipped)
+			}
+			level := 9.0 // the sword's own
+			for _, rec := range got.StatBlock.Runes {
+				if l, ok := rec["level"].(float64); ok {
+					level = max(level, l)
+				}
+			}
+			if got.StatBlock.Level != level {
+				t.Errorf("level %v, want %v: the highest of the item's and its runes'", got.StatBlock.Level, level)
 			}
 			for _, rec := range got.StatBlock.Runes {
 				_, judged := rec["effects_complete"]
