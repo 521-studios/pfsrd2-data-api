@@ -170,6 +170,7 @@ type SearchParams struct {
 	Category    string // item_category exact
 	Subcategory string // item_subcategory exact
 	Complexity  string // hazard complexity exact (Simple|Complex)
+	Tradition   string // only spells of this tradition, in lower case
 	Affliction  bool   // only afflictions: curses, diseases and poisons (attrs.affliction_type)
 	PriceMinCp  *int   // inclusive price bounds in copper (attrs.price_cp)
 	PriceMaxCp  *int
@@ -271,6 +272,24 @@ func addAfflictionFilter(conds []string, on bool) []string {
 	return append(conds, "json_extract(e.attrs,'$.affliction_type') IS NOT NULL")
 }
 
+// addTraditionFilter keeps only spells of the tradition.
+func addTraditionFilter(conds []string, args []any, tradition string) ([]string, []any) {
+	if tradition == "" {
+		return conds, args
+	}
+	return append(conds, "EXISTS (SELECT 1 FROM json_each(json_extract(e.attrs,'$.traditions')) WHERE value = ?)"),
+		append(args, tradition)
+}
+
+// HasTraditions reports whether the index knows its spells' traditions; older
+// ones list none (1qyn).
+func HasTraditions(ctx context.Context, db *sql.DB) (bool, error) {
+	var has bool
+	err := db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM entries
+		WHERE type = 'spells' AND json_extract(attrs,'$.traditions[0]') IS NOT NULL)`).Scan(&has)
+	return has, err
+}
+
 // addTemplateFilter keeps only entries that apply as a template. alias names
 // the entries table in the query.
 func addTemplateFilter(conds []string, alias string, on bool) []string {
@@ -367,6 +386,7 @@ func Search(ctx context.Context, db *sql.DB, p SearchParams) (*SearchResult, err
 	}
 	// traits (AND, case-insensitive) + item_category/item_subcategory/complexity
 	conds, args = addAttrFilters(conds, args, p.Traits, p.Category, p.Subcategory, p.Complexity)
+	conds, args = addTraditionFilter(conds, args, p.Tradition)
 	conds = addAfflictionFilter(conds, p.Affliction)
 	conds, args = addPriceRangeFilter(conds, args, p.PriceMinCp, p.PriceMaxCp)
 	if p.Level != "" {
@@ -928,6 +948,7 @@ type SuggestParams struct {
 	Category    string   // item_category exact
 	Subcategory string   // item_subcategory exact
 	Complexity  string   // hazard complexity exact (Simple|Complex)
+	Tradition   string   // only spells of this tradition, in lower case
 	LevelMin    string   // inclusive lower level bound
 	LevelMax    string   // inclusive upper level bound
 	Limit       int      // hard cap at 15
@@ -979,6 +1000,7 @@ func suggestShortQuery(ctx context.Context, db *sql.DB, p SuggestParams, query s
 	}
 
 	conds, args = addAttrFilters(conds, args, p.Traits, p.Category, p.Subcategory, p.Complexity)
+	conds, args = addTraditionFilter(conds, args, p.Tradition)
 	conds, args = addLevelRangeFilter(conds, args, p.LevelMin, p.LevelMax)
 
 	where := strings.Join(conds, " AND ")
@@ -1109,6 +1131,7 @@ func Suggest(ctx context.Context, db *sql.DB, p SuggestParams) ([]Suggestion, er
 	conds, args := buildWordMatchConds(words, hasTrailingSpace)
 	conds, args = addTypeVersionFilters(conds, args, p.Types, p.Version)
 	conds, args = addAttrFilters(conds, args, p.Traits, p.Category, p.Subcategory, p.Complexity)
+	conds, args = addTraditionFilter(conds, args, p.Tradition)
 	conds, args = addLevelRangeFilter(conds, args, p.LevelMin, p.LevelMax)
 	where := strings.Join(conds, " AND ")
 
@@ -1170,6 +1193,7 @@ type UnifiedSuggestion struct {
 	SaveDC     *int               `json:"save_dc,omitempty"`
 	SaveType   *string            `json:"save_type,omitempty"`
 	SpellType  *string            `json:"spell_type,omitempty"`
+	Traditions json.RawMessage    `json:"traditions,omitempty"`
 	Alternate  *UnifiedSuggestion `json:"alternate,omitempty"`
 	// MatchedVariant is set when the query matched one of the item's variants
 	// ("Healing Potion (Lesser)") rather than its own name.
@@ -1187,6 +1211,7 @@ type UnifiedSuggestParams struct {
 	Category    string // item_category exact
 	Subcategory string // item_subcategory exact
 	Complexity  string // hazard complexity exact (Simple|Complex)
+	Tradition   string // only spells of this tradition, in lower case
 	Affliction  bool   // only afflictions: curses, diseases and poisons
 	LevelMin    string // inclusive lower level bound
 	LevelMax    string // inclusive upper level bound
@@ -1224,6 +1249,7 @@ func SuggestUnified(ctx context.Context, db *sql.DB, p UnifiedSuggestParams) ([]
 	conds, args = addTypeVersionFilters(conds, args, p.Types, p.Version)
 	beforeFilters := len(conds)
 	conds, args = addAttrFilters(conds, args, p.Traits, p.Category, p.Subcategory, p.Complexity)
+	conds, args = addTraditionFilter(conds, args, p.Tradition)
 	conds = addAfflictionFilter(conds, p.Affliction)
 	conds, args = addLevelRangeFilter(conds, args, p.LevelMin, p.LevelMax)
 	hasFilter := len(conds) > beforeFilters
@@ -1249,6 +1275,7 @@ func SuggestUnified(ctx context.Context, db *sql.DB, p UnifiedSuggestParams) ([]
 		       json_extract(e.attrs,'$.price_max'), json_extract(e.attrs,'$.price_max_cp'),
 		       json_extract(e.attrs,'$.level_min'), json_extract(e.attrs,'$.level_max'),
 		       json_extract(e.attrs,'$.save_dc'), json_extract(e.attrs,'$.save_type'), json_extract(e.attrs,'$.spell_type'),
+		       NULLIF(json_extract(e.attrs,'$.traditions'), '[]'),
 		       {a2.entry_id}, a2.game_id, a2.name, a2.type, a2.level, a2.edition, a2.image_s3_key,
 		       json_extract(a2.attrs,'$.price'), json_extract(a2.attrs,'$.price_cp'),
 		       json_extract(a2.attrs,'$.bulk'), json_extract(a2.attrs,'$.traits'),
@@ -1256,6 +1283,7 @@ func SuggestUnified(ctx context.Context, db *sql.DB, p UnifiedSuggestParams) ([]
 		       json_extract(a2.attrs,'$.price_max'), json_extract(a2.attrs,'$.price_max_cp'),
 		       json_extract(a2.attrs,'$.level_min'), json_extract(a2.attrs,'$.level_max'),
 		       json_extract(a2.attrs,'$.save_dc'), json_extract(a2.attrs,'$.save_type'), json_extract(a2.attrs,'$.spell_type'),
+		       NULLIF(json_extract(a2.attrs,'$.traditions'), '[]'),
 		       %s
 		FROM entries e
 		LEFT JOIN alternates alt ON alt.{key} = e.{key}
@@ -1331,27 +1359,27 @@ func scanUnifiedRows(rows *sql.Rows) ([]unifiedRawRow, error) {
 		var s UnifiedSuggestion
 		var alt UnifiedSuggestion
 		var altEntryID, altGameID, altName, altType *string
-		var traits, altTraits []byte
+		var traits, altTraits, traditions, altTraditions []byte
 
 		if err := rows.Scan(
 			&s.EntryID, &s.GameID, &s.Name, &s.Type, &s.Level, &s.Edition, &s.ImageS3Key,
 			&s.ItemCategory, &s.ItemSubcategory,
 			&s.Price, &s.PriceCp, &s.Bulk, &traits,
-			&s.PriceMin, &s.PriceMinCp, &s.PriceMax, &s.PriceMaxCp, &s.LevelMin, &s.LevelMax, &s.SaveDC, &s.SaveType, &s.SpellType,
+			&s.PriceMin, &s.PriceMinCp, &s.PriceMax, &s.PriceMaxCp, &s.LevelMin, &s.LevelMax, &s.SaveDC, &s.SaveType, &s.SpellType, &traditions,
 			&altEntryID, &altGameID, &altName, &altType, &alt.Level, &alt.Edition, &alt.ImageS3Key,
 			&alt.Price, &alt.PriceCp, &alt.Bulk, &altTraits,
-			&alt.PriceMin, &alt.PriceMinCp, &alt.PriceMax, &alt.PriceMaxCp, &alt.LevelMin, &alt.LevelMax, &alt.SaveDC, &alt.SaveType, &alt.SpellType,
+			&alt.PriceMin, &alt.PriceMinCp, &alt.PriceMax, &alt.PriceMaxCp, &alt.LevelMin, &alt.LevelMax, &alt.SaveDC, &alt.SaveType, &alt.SpellType, &altTraditions,
 			&s.MatchedVariant,
 		); err != nil {
 			return nil, fmt.Errorf("scan unified suggestion: %w", err)
 		}
 
-		s.Traits = traits
+		s.Traits, s.Traditions = traits, traditions
 		r := unifiedRawRow{primary: s}
 		if altGameID != nil {
 			alt.EntryID = deref(altEntryID)
 			alt.GameID, alt.Name, alt.Type = *altGameID, deref(altName), deref(altType)
-			alt.Traits = altTraits
+			alt.Traits, alt.Traditions = altTraits, altTraditions
 			r.alternate = &alt
 		}
 		rawRows = append(rawRows, r)

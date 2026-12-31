@@ -177,6 +177,10 @@ func (h *handler) search(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, `sort must be "price" or "-price"`, http.StatusBadRequest)
 		return
 	}
+	tradition, ok := queryTradition(w, r)
+	if !ok {
+		return
+	}
 	p := db.SearchParams{
 		Q:            r.URL.Query().Get("q"),
 		Types:        r.URL.Query()["type"],
@@ -187,6 +191,7 @@ func (h *handler) search(w http.ResponseWriter, r *http.Request) {
 		Category:     r.URL.Query().Get("category"),
 		Subcategory:  r.URL.Query().Get("subcategory"),
 		Complexity:   r.URL.Query().Get("complexity"),
+		Tradition:    tradition,
 		Affliction:   affliction,
 		PriceMinCp:   priceMin,
 		PriceMaxCp:   priceMax,
@@ -210,6 +215,10 @@ func (h *handler) search(w http.ResponseWriter, r *http.Request) {
 // ---------------------------------------------------------------------------
 
 func (h *handler) suggest(w http.ResponseWriter, r *http.Request) {
+	tradition, ok := queryTradition(w, r)
+	if !ok {
+		return
+	}
 	q := r.URL.Query().Get("q")
 	if len(q) == 0 {
 		jsonOK(w, []db.Suggestion{})
@@ -223,6 +232,7 @@ func (h *handler) suggest(w http.ResponseWriter, r *http.Request) {
 		Category:    r.URL.Query().Get("category"),
 		Subcategory: r.URL.Query().Get("subcategory"),
 		Complexity:  r.URL.Query().Get("complexity"),
+		Tradition:   tradition,
 		LevelMin:    r.URL.Query().Get("level_min"),
 		LevelMax:    r.URL.Query().Get("level_max"),
 		Limit:       queryInt(r, "limit", 15),
@@ -252,10 +262,14 @@ func (h *handler) suggestUnified(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, err.Error(), http.StatusBadRequest)
 		return
 	}
+	tradition, ok := queryTradition(w, r)
+	if !ok {
+		return
+	}
 	// Empty query with no filter → nothing. Any filter (trait/category/subcategory/
-	// complexity or level) makes it a filter-only browse (the picker lists matches
+	// complexity, tradition or level) makes it a filter-only browse (the picker lists matches
 	// without typing).
-	if len(q) == 0 && traits == "" && category == "" && subcategory == "" && complexity == "" && levelMin == "" && levelMax == "" && !affliction {
+	if len(q) == 0 && traits == "" && category == "" && subcategory == "" && complexity == "" && levelMin == "" && levelMax == "" && tradition == "" && !affliction {
 		jsonOK(w, []db.UnifiedSuggestion{})
 		return
 	}
@@ -267,6 +281,7 @@ func (h *handler) suggestUnified(w http.ResponseWriter, r *http.Request) {
 		Category:    category,
 		Subcategory: subcategory,
 		Complexity:  complexity,
+		Tradition:   tradition,
 		Affliction:  affliction,
 		LevelMin:    levelMin,
 		LevelMax:    levelMax,
@@ -1409,6 +1424,30 @@ func queryFlag(r *http.Request, key string) (bool, error) {
 		return true, nil
 	}
 	return false, fmt.Errorf("%s must be 1 or true", key)
+}
+
+// queryTradition reads the tradition filter; false means it has answered the
+// request with an error. On an index without traditions that is a 503, as an
+// empty list would read as "no such spells".
+func queryTradition(w http.ResponseWriter, r *http.Request) (string, bool) {
+	t := strings.ToLower(r.URL.Query().Get("tradition"))
+	switch t {
+	case "":
+		return "", true
+	case "arcane", "divine", "occult", "primal":
+	default:
+		jsonError(w, "tradition must be arcane, divine, occult or primal", http.StatusBadRequest)
+		return "", false
+	}
+	has, err := db.HasTraditions(r.Context(), db.Global())
+	if err != nil {
+		internalError(w, r, "traditions", err)
+		return "", false
+	}
+	if !has {
+		jsonError(w, "the index has no spell traditions yet", http.StatusServiceUnavailable)
+	}
+	return t, has
 }
 
 func queryInt(r *http.Request, key string, def int) int {
