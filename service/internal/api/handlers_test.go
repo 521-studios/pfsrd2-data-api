@@ -1088,7 +1088,23 @@ func TestTraditionFilter(t *testing.T) {
 			}
 		}
 	}
+	insertSpell(t, "short", "Zu", "1", `{"traditions":["primal"]}`)
+	if _, err := db.Global().Exec(`INSERT INTO alternates(game_id, alternate_game_id, alternate_type)
+		VALUES('short', 'both', 'legacy')`); err != nil {
+		t.Fatal(err)
+	}
+	// Words under three letters take their own path.
+	for tradition, want := range map[string]bool{"primal": true, "arcane": false} {
+		if got := strings.Contains(get("/suggest?q=zu&tradition="+tradition).Body.String(), `"short"`); got != want {
+			t.Errorf("suggest zu tradition=%s: listed %v, want %v", tradition, got, want)
+		}
+	}
 	var rows []db.UnifiedSuggestion
+	if err := json.Unmarshal(get("/suggest/unified?q=zu").Body.Bytes(), &rows); err != nil || len(rows) != 1 ||
+		rows[0].Alternate == nil || string(rows[0].Alternate.Traditions) != `["arcane","occult"]` {
+		t.Errorf("alternate's traditions: %+v, %v", rows, err)
+	}
+	rows = nil
 	if err := json.Unmarshal(get("/suggest/unified?q=ember").Body.Bytes(), &rows); err != nil || len(rows) != 3 {
 		t.Fatalf("unified: %d rows, %v", len(rows), err)
 	}
