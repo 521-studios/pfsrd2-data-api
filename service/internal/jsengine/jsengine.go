@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"strings"
 	"sync"
 	"time"
@@ -27,26 +26,9 @@ var Commit = func() string {
 	return strings.TrimPrefix(line, "// 521-engine commit ")
 }()
 
-var program = sync.OnceValues(func() (prog *goja.Program, err error) {
-	// Prepare runs this at start-up, where a panic would stop every request, not only templates.
-	defer func() {
-		if r := recover(); r != nil {
-			err = fmt.Errorf("panic: %v", r)
-		}
-	}()
+var program = sync.OnceValues(func() (*goja.Program, error) {
 	return goja.Compile("engine.js", source, false)
 })
-
-// Prepare compiles engine.js, which the first Apply otherwise waits for: half a second
-// or more at Lambda's CPU share (pxwrf). An Apply that comes sooner waits for this one.
-func Prepare() {
-	start := time.Now()
-	if _, err := program(); err != nil {
-		slog.Error("js engine compile failed", "err", err)
-		return
-	}
-	slog.Info("js engine compiled", "ms", time.Since(start).Milliseconds())
-}
 
 // timeout stops a template that never finishes; a normal one takes milliseconds.
 // Tests shorten it.
