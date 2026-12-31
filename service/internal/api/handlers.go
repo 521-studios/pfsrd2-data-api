@@ -1095,7 +1095,6 @@ func (h *handler) loadSpell(r *http.Request, id string) (map[string]any, error) 
 	return doc, err
 }
 
-// recordFinder loads the deity a selection names, in the schema version it asks for, and the domains the deity links to.
 func (h *handler) recordFinder(w http.ResponseWriter, r *http.Request) jsengine.RecordFinder {
 	return func(ctx context.Context, ref jsengine.RecordRef) ([]json.RawMessage, error) {
 		docs, err := h.loadRecords(w, r.WithContext(ctx), ref)

@@ -123,6 +123,9 @@ func TestChooseDeityRecords(t *testing.T) {
 	if err := db.Global().QueryRow(`SELECT game_id FROM entries WHERE entry_id = ?`, calistriaID).Scan(&gameID); err != nil {
 		t.Fatal(err)
 	}
+	// 'twins' is the game_id of two deities.
+	mustExec(t, db.Global(), `INSERT INTO entry_aliases VALUES('`+retiredID+`', 'deities', '`+retiredID+`', 'retired'),
+		('twins', 'deities', '`+calistriaID+`', 'game_id'), ('twins', 'deities', '3891d44f-9bed-4961-be69-4806881d99ae', 'game_id')`)
 	for _, tc := range []struct {
 		record   string
 		code     int
@@ -133,6 +136,8 @@ func TestChooseDeityRecords(t *testing.T) {
 		{`{"entry_id":"` + eid(999) + `","game_id":"` + gameID + `"}`, 200, "", ""},
 		{`{"entry_id":"` + calistriaID + `","version":"0.7"}`, 200, "record_version=1.0", ""},
 		{`{"entry_id":"` + eid(999) + `","name":"Nobody"}`, 400, "", `\"Nobody\" not found`},
+		{`{"entry_id":"` + retiredID + `"}`, 400, "", "not found"},
+		{`{"game_id":"twins"}`, 400, "", "not found"},
 		{`{"entry_id":"` + painID + `"}`, 400, "", "is not a deity"},
 		{`{}`, 400, "", "no deity is named"},
 		{`{"entry_id":5}`, 400, "", "invalid request body"},
