@@ -121,7 +121,7 @@ func TestSpellSwapAppliesEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatalf("spellSwapEffects: %v", err)
 	}
-	if err := applyEffectGroup(sb, effs); err != nil {
+	if err := applyGroupAlone(sb, effs); err != nil {
 		t.Fatalf("applyEffectGroup: %v", err)
 	}
 	lists := sb["offense"].(map[string]any)["offensive_actions"].([]any)[0].(map[string]any)["spells"].(map[string]any)["spell_list"].([]any)
@@ -190,7 +190,7 @@ func TestSpellSwapApostropheName(t *testing.T) {
 	if err != nil {
 		t.Fatalf("apostrophe swap: %v", err)
 	}
-	if err := applyEffectGroup(sb, effs); err != nil {
+	if err := applyGroupAlone(sb, effs); err != nil {
 		t.Fatalf("apply with apostrophe filter: %v", err)
 	}
 	name := lists[0].(map[string]any)["spells"].([]any)[0].(map[string]any)["name"]

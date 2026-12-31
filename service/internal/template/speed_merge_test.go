@@ -27,7 +27,7 @@ func applySpeedAdd(t *testing.T, existing []any, item map[string]any) []any {
 		Target:    "$.offense.speed.movement",
 		Item:      item,
 	}
-	if err := applyEffectGroup(sb, []Effect{eff}); err != nil {
+	if err := applyGroupAlone(sb, []Effect{eff}); err != nil {
 		t.Fatalf("applyEffectGroup: %v", err)
 	}
 	speed := sb["offense"].(map[string]any)["speed"].(map[string]any)

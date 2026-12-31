@@ -36,7 +36,7 @@ func applyROD(t *testing.T, damage []any) []any {
 		Target:    "$.offense.offensive_actions[*].attack.damage",
 		Value:     "fire",
 	}
-	if err := applyEffectGroup(sb, []Effect{eff}); err != nil {
+	if err := applyGroupAlone(sb, []Effect{eff}); err != nil {
 		t.Fatalf("applyEffectGroup: %v", err)
 	}
 	oa := sb["offense"].(map[string]any)["offensive_actions"].([]any)
@@ -242,7 +242,7 @@ func TestReplaceOneDie_NonStringValueErrors(t *testing.T) {
 		Target:    "$.offense.offensive_actions[*].attack.damage",
 		Value:     float64(3),
 	}
-	if err := applyEffectGroup(sb, []Effect{eff}); err == nil {
+	if err := applyGroupAlone(sb, []Effect{eff}); err == nil {
 		t.Error("expected error for non-string value")
 	}
 }

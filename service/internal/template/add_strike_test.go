@@ -35,7 +35,7 @@ func strikeStatBlock(wrappers ...map[string]any) map[string]any {
 func applyStrike(t *testing.T, sb map[string]any, item map[string]any) {
 	t.Helper()
 	eff := Effect{Operation: "add_strike", Target: "$.offense.offensive_actions", Item: item}
-	if err := applyEffectGroup(sb, []Effect{eff}); err != nil {
+	if err := applyGroupAlone(sb, []Effect{eff}); err != nil {
 		t.Fatalf("applyEffectGroup: %v", err)
 	}
 }
@@ -137,7 +137,7 @@ func TestAddStrike_MissingWeaponErrors(t *testing.T) {
 	sb := strikeStatBlock(meleeWrapper("club", "1d4", "bludgeoning", 5))
 	eff := Effect{Operation: "add_strike", Target: "$.offense.offensive_actions",
 		Item: map[string]any{"damage_type": "piercing"}}
-	if err := applyEffectGroup(sb, []Effect{eff}); err == nil {
+	if err := applyGroupAlone(sb, []Effect{eff}); err == nil {
 		t.Error("expected error for add_strike without weapon")
 	}
 }
@@ -235,7 +235,7 @@ func TestAddStrike_DamageTypeOmittedKeepsSource(t *testing.T) {
 func TestAddStrike_NilConfigErrors(t *testing.T) {
 	sb := strikeStatBlock(meleeWrapper("club", "1d4", "bludgeoning", 5))
 	eff := Effect{Operation: "add_strike", Target: "$.offense.offensive_actions"}
-	if err := applyEffectGroup(sb, []Effect{eff}); err == nil {
+	if err := applyGroupAlone(sb, []Effect{eff}); err == nil {
 		t.Error("expected error for add_strike without item config")
 	}
 }

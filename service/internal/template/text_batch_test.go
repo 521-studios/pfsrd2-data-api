@@ -2,10 +2,18 @@ package template
 
 import "testing"
 
+// applyGroupAlone applies one group as a change of its own.
+func applyGroupAlone(statBlock map[string]any, effects []Effect) error {
+	var texts textBatch
+	err := applyEffectGroup(statBlock, effects, &texts)
+	texts.flush()
+	return err
+}
+
 func adjustDCs(ability map[string]any, by float64) {
 	sb := map[string]any{"offense": map[string]any{"offensive_actions": []any{map[string]any{"ability": ability}}}}
 	eff := Effect{Operation: "adjustment", Target: "$.offense.offensive_actions[*].ability.saving_throw[*].dc", Value: by}
-	if err := applyEffectGroup(sb, []Effect{eff}); err != nil {
+	if err := applyGroupAlone(sb, []Effect{eff}); err != nil {
 		panic(err)
 	}
 }
@@ -46,7 +54,7 @@ func TestSavesTwoApartAreEachRaisedOnce(t *testing.T) {
 func TestOnlyAChangedDCReachesTheOutcomeFields(t *testing.T) {
 	a := map[string]any{"range": map[string]any{"value": 27.0, "text": "27 feet"}, "effect": "A DC 27 save, 27 feet."}
 	sb := map[string]any{"ability": a}
-	if err := applyEffectGroup(sb, []Effect{{Operation: "adjustment", Target: "$.ability.range.value", Value: 3.0}}); err != nil {
+	if err := applyGroupAlone(sb, []Effect{{Operation: "adjustment", Target: "$.ability.range.value", Value: 3.0}}); err != nil {
 		t.Fatal(err)
 	}
 	if text := a["range"].(map[string]any)["text"]; text != "30 feet" || a["effect"] != "A DC 27 save, 27 feet." {
@@ -68,7 +76,7 @@ func TestEachAbilityFollowsItsOwnSave(t *testing.T) {
 		a := map[string]any{"effect": "A DC 22 save.", "saving_throw": saves(22)}
 		b := map[string]any{"effect": "A DC 24 save, not DC 22.", "saving_throw": saves(24)}
 		c.eff.Target = "$.abilities[*].saving_throw[*].dc"
-		if err := applyEffectGroup(map[string]any{"abilities": []any{a, b}}, []Effect{c.eff}); err != nil {
+		if err := applyGroupAlone(map[string]any{"abilities": []any{a, b}}, []Effect{c.eff}); err != nil {
 			t.Fatal(err)
 		}
 		if a["effect"] != c.first || b["effect"] != c.second {
@@ -80,7 +88,7 @@ func TestEachAbilityFollowsItsOwnSave(t *testing.T) {
 func TestFilteredTargetsShareOneTextBatch(t *testing.T) {
 	a := map[string]any{"text": "DC 27, or DC 29 at night; range 27 feet", "saving_throw": saves(27, 29)}
 	eff := Effect{Operation: "adjustment", Target: "$.ability.saving_throw[?(@.save_type=='Will')].dc", Value: 2.0}
-	if err := applySingleEffect(map[string]any{"ability": a}, eff, -1); err != nil {
+	if err := applyGroupAlone(map[string]any{"ability": a}, []Effect{eff}); err != nil {
 		t.Fatal(err)
 	}
 	if a["text"] != "DC 29, or DC 31 at night; range 27 feet" {
@@ -184,5 +192,62 @@ func TestIsDCAt(t *testing.T) {
 		if got := isDCAt(c.before, c.after); got != c.want {
 			t.Errorf("isDCAt(%q, %q) = %v", c.before, c.after, got)
 		}
+	}
+}
+
+// 1n2za: an ability's saves and its checks are lists of their own, so separate effects. Its text has the DCs of both:
+// what the first effect writes isn't rewritten by the second, in either order. 521-engine's tests have the same cases.
+func TestEffectsOfOneChangeShareTheirDCRewrites(t *testing.T) {
+	adjust := func(list string, by float64) Effect {
+		return Effect{Operation: "adjustment", Target: "$.interaction_abilities[*]." + list + ".dc", Value: by}
+	}
+	const saving, checks, degree = "saving_throw[*]", "checks[*]", "degree_effects[*].checks[*]"
+	for _, c := range []struct {
+		name, text  string
+		save, check float64
+		effects     []Effect
+		want        string
+	}{
+		{"Elite, Living Grove", "DC 22, 2d8 bludgeoning, Escape DC 20", 22, 20,
+			[]Effect{adjust(saving, 2), adjust(checks, 2), adjust(degree, 2)}, "DC 24, 2d8 bludgeoning, Escape DC 22"},
+		{"Weak, Living Grove", "DC 22, 2d8 bludgeoning, Escape DC 20", 22, 20,
+			[]Effect{adjust(saving, -2), adjust(checks, -2), adjust(degree, -2)}, "DC 20, 2d8 bludgeoning, Escape DC 18"},
+		{"Elite, Swordkeeper", "DC 32 Thievery checks; damage (DC 30 basic Reflex save)", 30, 32,
+			[]Effect{adjust(saving, 2), adjust(checks, 2), adjust(degree, 2)}, "DC 34 Thievery checks; damage (DC 32 basic Reflex save)"},
+		{"Elite, checks first", "DC 32 Thievery checks; damage (DC 34 basic Reflex save)", 34, 32,
+			[]Effect{adjust(checks, 2), adjust(degree, 2), adjust(saving, 2)}, "DC 34 Thievery checks; damage (DC 36 basic Reflex save)"},
+		{"one DC moved twice", "DC 22 Will save, Escape DC 26", 22, 26,
+			[]Effect{adjust(saving, 2), {Operation: "raise_to", Target: "$.interaction_abilities[*]." + saving + ".dc", Value: 26.0}, adjust(checks, 2)},
+			"DC 26 Will save, Escape DC 28"},
+	} {
+		check := func() []any { return []any{map[string]any{"dc": c.check, "subtype": "action_check"}} }
+		a := map[string]any{"text": c.text, "failure": c.text, "saving_throw": saves(c.save), "checks": check(),
+			"degree_effects": []any{map[string]any{"degree": "failure", "checks": check()}}}
+		if err := applyChange(map[string]any{"interaction_abilities": []any{a}}, Change{Effects: c.effects}, nil, nil); err != nil {
+			t.Fatal(err)
+		}
+		if a["text"] != c.want || a["failure"] != c.want {
+			t.Errorf("%s: text %q, failure %q, want %q", c.name, a["text"], a["failure"], c.want)
+		}
+	}
+}
+
+func TestANumberMovedAgainInOneChange(t *testing.T) {
+	to := func(target string, value float64) Effect {
+		return Effect{Operation: "raise_to", Target: target, Value: value}
+	}
+	more := func(target string, by float64) Effect {
+		return Effect{Operation: "adjustment", Target: target, Value: by}
+	}
+	first := map[string]any{"name": "A", "text": "DC 30, range 20 feet", "saving_throw": saves(30), "range": map[string]any{"value": 20.0}}
+	other := map[string]any{"name": "B", "text": "DC 30", "saving_throw": saves(30)}
+	sb := map[string]any{"abilities": []any{first, other}}
+	const dcs, onlyA, feet = "$.abilities[*].saving_throw[*].dc", "$.abilities[?(@.name=='A')].saving_throw[*].dc", "$.abilities[?(@.name=='A')].range.value"
+	err := applyChange(sb, Change{Effects: []Effect{to(dcs, 32), to(feet, 25), to(onlyA, 34), more(feet, 5), more(onlyA, 2)}}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first["text"] != "DC 36, range 30 feet" || other["text"] != "DC 32" {
+		t.Errorf("text %q and %q, want DC 36, range 30 feet and DC 32", first["text"], other["text"])
 	}
 }

@@ -12,7 +12,7 @@ func TestTemplatesLeaveFlatCheckDCsAlone(t *testing.T) {
 		flat := map[string]any{"dc": 15.0, "save_type": "Flat Check", "text": "DC 15 flat check"}
 		will := map[string]any{"dc": 22.0, "save_type": "Will", "text": "DC 22 Will"}
 		a := map[string]any{"text": "It attempts a DC 15 flat check, then a DC 22 Will save.", "saving_throw": []any{flat, will}}
-		if err := applyEffectGroup(map[string]any{"ability": a}, []Effect{eff}); err != nil {
+		if err := applyGroupAlone(map[string]any{"ability": a}, []Effect{eff}); err != nil {
 			t.Fatal(err)
 		}
 		if flat["dc"] != 15.0 || flat["text"] != "DC 15 flat check" || will["dc"] != 24.0 {
