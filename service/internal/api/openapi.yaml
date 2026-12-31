@@ -561,7 +561,9 @@ paths:
           the item takes that grade's level (if higher) and price. Omitted for a
           material applies only its traits. Ignored for spells. A rune raises the
           item's level and adds its price; a fundamental rune in a filled slot
-          (+1 → +2 potency) replaces it and charges the difference.
+          (+1 → +2 potency), or a property rune the item already has (at any
+          grade, in either edition, with the same `choices`), replaces it and
+          charges the difference.
         schema:
           type: string
       - name: form
@@ -2157,10 +2159,11 @@ components:
               item:
                 description: |
                   The full modified item document. Every applied rune, property
-                  runes included (their mechanics are prose, so they change no
-                  other field), is appended to `stat_block.runes` as
-                  `{name, level, price, form, slot, aonid, game-obj, game-id,
-                  entry-id}` (the ids are the rune's own), plus `choices` when
+                  runes included, is recorded in `stat_block.runes` as
+                  `{name, level, price, form, slot, edition, effects_complete,
+                  aonid, game-obj, game-id, entry-id}` (the ids are the rune's
+                  own; `effects_complete: false` means that some of what the
+                  grade prints is only in its text), plus `choices` when
                   the request gave them, and raises the item's
                   `stat_block.level` to the rune's when higher and adds the rune's
                   price to `stat_block.price` (restated in gp). An applied
@@ -2180,6 +2183,14 @@ components:
                 type: array
                 items:
                   $ref: "#/components/schemas/PatchGroup"
+              skipped:
+                description: |
+                  What part of a rune found nothing to add to, one sentence each
+                  ("Ranged mode has no damage, so nothing was added to it").
+                  Absent when there is nothing to tell.
+                type: array
+                items:
+                  type: string
 
     ItemApplyError:
       description: |

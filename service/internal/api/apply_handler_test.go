@@ -1,7 +1,9 @@
 package api
 
 import (
+	"cmp"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -451,10 +453,11 @@ func TestApplyToItemPost_SupersededItemBonusIsPatched(t *testing.T) {
 	if len(mods) != 1 {
 		t.Fatalf("modifiers = %v, want the one new item bonus", mods)
 	}
-	if len(res.Patches) == 0 || len(res.Patches[0].Operations) == 0 ||
-		res.Patches[0].Operations[0].Op != "remove" ||
-		res.Patches[0].Operations[0].Path != "/stat_block/offense/weapon_modes/0/modifiers/0" {
-		t.Fatalf("first patch must remove the superseded bonus: %s", w.Body)
+	// The first group records the rune; the next takes the old bonus off.
+	if len(res.Patches) < 2 || len(res.Patches[1].Operations) == 0 ||
+		res.Patches[1].Operations[0].Op != "remove" ||
+		res.Patches[1].Operations[0].Path != "/stat_block/offense/weapon_modes/0/modifiers/0" {
+		t.Fatalf("the superseded bonus must be removed before the engine's patches: %s", w.Body)
 	}
 }
 
@@ -552,5 +555,114 @@ func TestApply_RecordsTheAppliedEntrysIDs(t *testing.T) {
 		if m["entry-id"] != entryID || m["aonid"] != aonid || m["game-id"] != c.gameID || m["game-obj"] != "Equipment" {
 			t.Errorf("%s = %v, want entry-id %s, aonid %v", c.at, rec, entryID, aonid)
 		}
+	}
+}
+
+// 1n3n5: a property rune's damage survives striking in either order, doesn't double when
+// the rune is etched again, and stays off a mode without damage.
+func TestApplyRune_AddsDamage(t *testing.T) {
+	setupTestDB(t)
+	damage := func(name string) string {
+		return `"effects":[{"type":"stat_block_section","subtype":"rune_effect","operation":"add_item",
+			"target":"$.stat_block.offense.weapon_modes[*].damage","item":{"type":"stat_block_section","subtype":"attack_damage",
+			"damage_type":"fire","formula":"1d6","dice_count":1,"die_size":6,"rune":"` + name + `"}}],"rune":{"effects_complete":false}`
+	}
+	striking := `{"name":"Striking","edition":"remastered","stat_block":{"rune":{"form":"fundamental","slot":"striking"},"variants":[
+		{"level":4,"name":"Striking","price":{"currency":"gp","value":65},"effects":[{"operation":"replace","target":"$.stat_block.offense.weapon_modes[*].damage[*].dice_count","value":2}]},
+		{"level":12,"name":"Striking (Greater)","price":{"currency":"gp","value":1065},"effects":[{"operation":"replace","target":"$.stat_block.offense.weapon_modes[*].damage[*].dice_count","value":3}]}]}}`
+	flaming := func(edition string) string {
+		return `{"name":"Flaming","edition":"` + edition + `","stat_block":{"rune":{"form":"property","slot":"property"},"variants":[
+		{"level":8,"name":"Flaming","price":{"currency":"gp","value":500},` + damage("flaming") + `},
+		{"level":15,"name":"Flaming (Greater)","price":{"currency":"gp","value":6500},` + damage("flaming") + `}]}}`
+	}
+	r := newTestRouterWithS3(&mockS3{objects: map[string][]byte{
+		"str": []byte(striking), "fla": []byte(flaming("remastered")), "old": []byte(flaming("legacy")),
+	}})
+	insertEntry(t, "sword", "weapons", "Longsword", "sword", "remastered", `{"weapon_types":["Melee"],"damage_types":["slashing"],"weapon_category":"Martial"}`)
+	insertEntry(t, "str", "equipment", "Striking", "str", "remastered", `{"rune_form":"fundamental","rune_slot":"striking","rune_host":"weapon"}`)
+	for _, id := range []string{"fla", "old"} {
+		insertEntry(t, id, "equipment", "Flaming", id, "remastered", `{"rune_form":"property","rune_slot":"property","rune_host":"weapon"}`)
+	}
+	const sword = `{"name":"Longsword","stat_block":{"price":{"currency":"gp","value":1},"offense":{"weapon_modes":[
+		{"weapon_type":"Melee","damage":[{"damage_type":"slashing","dice_count":1,"die_size":8,"formula":"1d8"}]}%s]}}}`
+	plain := fmt.Sprintf(sword, "")
+	// Etched before the data marked anything: a record, no damage.
+	saved := strings.Replace(plain, `"stat_block":{`, `"stat_block":{"runes":[{"name":"Flaming","form":"property","price":{"currency":"gp","value":500}}],`, 1)
+
+	for name, tc := range map[string]struct {
+		item    string
+		applies []string
+		damage  string
+		runes   int
+		gp      float64
+		skipped int
+	}{
+		"striking first":          {plain, []string{"str?grade=4", "fla?grade=8"}, "2d8 slashing, 1d6 fire", 2, 566, 0},
+		"flaming first":           {plain, []string{"fla?grade=8", "str?grade=4"}, "2d8 slashing, 1d6 fire", 2, 566, 0},
+		"striking raised":         {plain, []string{"str?grade=4", "fla?grade=8", "str?grade=12"}, "3d8 slashing, 1d6 fire", 2, 1566, 0},
+		"again":                   {plain, []string{"fla?grade=8", "fla?grade=8"}, "1d8 slashing, 1d6 fire", 1, 501, 0},
+		"raised, other edition":   {plain, []string{"old?grade=8", "str?grade=4", "fla?grade=15"}, "2d8 slashing, 1d6 fire", 2, 6566, 0},
+		"saved without a marker":  {saved, []string{"fla?grade=15"}, "1d8 slashing, 1d6 fire", 1, 6001, 0},
+		"a mode without a damage": {fmt.Sprintf(sword, `,{"weapon_type":"Ranged"}`), []string{"fla?grade=8"}, "1d8 slashing, 1d6 fire | none", 1, 501, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			doc, skipped := tc.item, 0
+			for _, a := range tc.applies {
+				w := httptest.NewRecorder()
+				r.ServeHTTP(w, httptest.NewRequest("POST", "/api/pfsrd2/entries/sword/apply/"+a, strings.NewReader(doc)))
+				if w.Code != http.StatusOK {
+					t.Fatalf("%s: %d %s", a, w.Code, w.Body)
+				}
+				var res struct {
+					Item    json.RawMessage
+					Skipped []string
+				}
+				if err := json.Unmarshal(w.Body.Bytes(), &res); err != nil {
+					t.Fatal(err)
+				}
+				doc, skipped = string(res.Item), skipped+len(res.Skipped)
+			}
+			var got struct {
+				StatBlock struct {
+					Price   struct{ Value float64 }
+					Runes   []map[string]any
+					Offense struct {
+						Modes []struct {
+							Damage []struct {
+								Formula string
+								Type    string `json:"damage_type"`
+								Rune    string
+							}
+						} `json:"weapon_modes"`
+					}
+				} `json:"stat_block"`
+			}
+			if err := json.Unmarshal([]byte(doc), &got); err != nil {
+				t.Fatal(err)
+			}
+			var modes []string
+			for _, m := range got.StatBlock.Offense.Modes {
+				var parts []string
+				for _, d := range m.Damage {
+					parts = append(parts, d.Formula+" "+d.Type)
+					if (d.Type == "fire") != (d.Rune == "flaming") {
+						t.Errorf("damage %+v: only the rune's names its rune", d)
+					}
+				}
+				modes = append(modes, cmp.Or(strings.Join(parts, ", "), "none"))
+			}
+			if s := strings.Join(modes, " | "); s != tc.damage {
+				t.Errorf("damage %q, want %q", s, tc.damage)
+			}
+			if len(got.StatBlock.Runes) != tc.runes || got.StatBlock.Price.Value != tc.gp || skipped != tc.skipped {
+				t.Errorf("runes %v, price %v, skipped %d", got.StatBlock.Runes, got.StatBlock.Price.Value, skipped)
+			}
+			for _, rec := range got.StatBlock.Runes {
+				_, judged := rec["effects_complete"]
+				if rec["edition"] == nil || judged != (rec["form"] == "property") {
+					t.Errorf("record %v: want its edition, and effects_complete where the grade has it", rec)
+				}
+			}
+		})
 	}
 }

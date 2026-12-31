@@ -283,14 +283,15 @@ func TestAppendRune_RecordsGradeLevelPriceForm(t *testing.T) {
 	if err := AppendRune(item, flaming, 15, Ref{}, nil); err != nil {
 		t.Fatal(err)
 	}
+	r0 := item["stat_block"].(map[string]any)["runes"].([]any)[0].(map[string]any)
 	if err := AppendRune(item, flaming, 0, Ref{}, nil); err != nil { // unspecified → lowest grade
 		t.Fatal(err)
 	}
 	runes := item["stat_block"].(map[string]any)["runes"].([]any)
-	if len(runes) != 2 {
-		t.Fatalf("runes = %v", runes)
+	if len(runes) != 1 {
+		t.Fatalf("runes = %v, want the second etching in the first's place", runes)
 	}
-	r0, r1 := runes[0].(map[string]any), runes[1].(map[string]any)
+	r1 := runes[0].(map[string]any)
 	if r0["name"] != "Flaming (Greater)" || r0["level"] != float64(15) || r0["form"] != "property" {
 		t.Errorf("greater record = %v", r0)
 	}
@@ -618,6 +619,30 @@ func TestTakeSpellRarity(t *testing.T) {
 		}
 		if !slices.Equal(got, c.want) {
 			t.Errorf("%s: %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+// Several energy-resistant runes fit one armor, each for its own damage type: without
+// choices they can't be told apart, so none is replaced (1n3n5).
+func TestReplacedIndex(t *testing.T) {
+	fire, cold := map[string]any{"damage_type": "fire"}, map[string]any{"damage_type": "cold"}
+	rec := func(name, form string, choices any) map[string]any {
+		return map[string]any{"name": name, "form": form, "slot": form, "choices": choices}
+	}
+	for _, tc := range []struct {
+		old, rec map[string]any
+		want     int
+	}{
+		{rec("Kols's Oath", "property", nil), rec("Greater Kols's Oath", "property", nil), 0},
+		{rec("Energy-Resistant", "property", nil), rec("Energy-Resistant (Greater)", "property", nil), -1},
+		{rec("Energy-Resistant", "property", fire), rec("Energy-Resistant (Greater)", "property", fire), 0},
+		{rec("Energy-Resistant", "property", fire), rec("Energy-Resistant", "property", cold), -1},
+		{rec("Flaming", "property", nil), rec("Frost", "property", nil), -1},
+		{rec("Striking", "fundamental", nil), rec("Striking", "property", nil), -1},
+	} {
+		if got := replacedIndex([]any{tc.old}, tc.rec); got != tc.want {
+			t.Errorf("%v then %v: %d, want %d", tc.old, tc.rec, got, tc.want)
 		}
 	}
 }

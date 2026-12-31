@@ -673,47 +673,45 @@ func (h *handler) applyRune(w http.ResponseWriter, r *http.Request, itemDoc map[
 	if label == "" {
 		label = rune.Name
 	}
-	item, patches, err := runRuneEngine(itemDoc, effects, label)
+	// Recorded first: a rune etched again takes its earlier damage off before it adds
+	// its own. Each patch group is diffed from the item as the one before left it.
+	var recordErr error
+	patches, err := diffing(itemDoc, "rune", label, func() {
+		recordErr = itemapply.AppendRune(itemDoc, runeDoc, grade, entryRef(rune), choices)
+	})
+	if err = cmp.Or(recordErr, err); err != nil {
+		internalError(w, r, "handler", err)
+		return
+	}
+	item, changed, skipped, err := runRuneEngine(itemDoc, effects, label)
 	if err != nil {
 		internalError(w, r, "handler", err)
 		return
 	}
-	// Diffed against the item as it was, so the patch applies to it: the first
-	// rune adds the whole stat_block.runes list, later ones append.
-	before, _ := json.Marshal(item)
-	if err := itemapply.AppendRune(item, runeDoc, grade, entryRef(rune), choices); err != nil {
-		internalError(w, r, "handler", err)
-		return
-	}
-	after, _ := json.Marshal(item)
-	recorded, err := template.DiffPatch(before, after, "rune", label)
-	if err != nil {
-		internalError(w, r, "handler", err)
-		return
-	}
-	writeApplyResult(w, item, label, append(patches, recorded...))
+	writeApplyResult(w, item, label, append(patches, changed...), skipped)
 }
 
-// runRuneEngine applies a rune's structured effects through the template engine.
-// A property rune has none (its mechanics are prose): the item is returned as is,
-// and the rune is only recorded. The returned patches start from itemDoc as given.
-func runRuneEngine(itemDoc map[string]any, effects []template.Effect, label string) (map[string]any, []template.PatchGroup, error) {
-	if len(effects) == 0 {
-		return itemDoc, nil, nil
-	}
+// runRuneEngine applies a rune's structured effects, most of them through the template
+// engine. A property rune whose mechanics are prose has none: the item is returned as
+// is. The returned patches start from itemDoc as given; skipped tells what an effect
+// found nothing to add to.
+func runRuneEngine(itemDoc map[string]any, effects []template.Effect, label string) (item map[string]any, patches []template.PatchGroup, skipped []string, err error) {
 	// Seed the modifier arrays the rune targets so the engine appends rather than
 	// no-op'ing on a base item that carries no modifier list. This also drops an item
 	// bonus the rune supersedes; that is diffed here, as the engine's patches start
 	// from the pruned item.
-	seeded, err := diffing(itemDoc, "rune", label, func() { itemapply.EnsureModifierTargets(itemDoc, effects) })
-	if err != nil {
-		return nil, nil, err
+	seeded, err := diffing(itemDoc, "rune", label, func() {
+		effects, skipped = itemapply.AddItems(itemDoc, effects)
+		itemapply.EnsureModifierTargets(itemDoc, effects)
+	})
+	if err != nil || len(effects) == 0 {
+		return itemDoc, seeded, skipped, err
 	}
 	resp, err := template.Apply(itemDoc, itemapply.AsTemplate(effects, label))
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
-	return resp.Creature, append(seeded, resp.PatchDoc.AppliedPatches...), nil
+	return resp.Creature, append(seeded, resp.PatchDoc.AppliedPatches...), skipped, nil
 }
 
 // diffing runs change on doc and returns the patch from doc before to after it.
@@ -739,16 +737,21 @@ func (h *handler) applyMutation(w http.ResponseWriter, itemDoc map[string]any, c
 		jsonError(w, "internal error", http.StatusInternalServerError)
 		return
 	}
-	writeApplyResult(w, itemDoc, label, patches)
+	writeApplyResult(w, itemDoc, label, patches, nil)
 }
 
 // writeApplyResult is the single item-apply contract for all effect kinds:
-// {item: resolved doc, applied: label, patches: RFC 6902 groups}.
-func writeApplyResult(w http.ResponseWriter, item map[string]any, applied string, patches []template.PatchGroup) {
+// {item: resolved doc, applied: label, patches: RFC 6902 groups}, plus skipped when
+// part of the effect found nothing to change.
+func writeApplyResult(w http.ResponseWriter, item map[string]any, applied string, patches []template.PatchGroup, skipped []string) {
 	if patches == nil {
 		patches = []template.PatchGroup{}
 	}
-	jsonOK(w, map[string]any{"item": item, "applied": applied, "patches": patches})
+	result := map[string]any{"item": item, "applied": applied, "patches": patches}
+	if len(skipped) > 0 {
+		result["skipped"] = skipped
+	}
+	jsonOK(w, result)
 }
 
 // applyStatus maps an apply error to a status: a boundary refusal is 409, any other
