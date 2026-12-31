@@ -58,7 +58,7 @@ func requestLogger(next http.Handler) http.Handler {
 		next.ServeHTTP(sw, r)
 		slog.Info("request",
 			"method", r.Method,
-			"path", r.URL.RequestURI(),
+			"path", r.URL.Path,
 			"status", sw.status,
 			"bytes", sw.bytes,
 			"duration", time.Since(start).Round(time.Millisecond),

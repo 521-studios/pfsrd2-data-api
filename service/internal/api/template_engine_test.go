@@ -338,6 +338,16 @@ func TestLogsNeverQuoteTheCreature(t *testing.T) {
 	}
 }
 
+// Nor does the request log quote the query: what a person searched for, or the choices made for a rune.
+func TestRequestLogHasNoQuery(t *testing.T) {
+	setupTestDB(t)
+	logs := captureLogs(t)
+	do(newTestRouter(), "GET", "/api/pfsrd2/search?q=zyx&choices=zyx", "")
+	if s := logs.String(); strings.Contains(s, "zyx") || !strings.Contains(s, `"path":"/api/pfsrd2/search"`) {
+		t.Errorf("want the path without its query: %s", s)
+	}
+}
+
 // The same for a failure that is ours, and for engines that fail in different ways.
 func TestFailureLogsNeverQuoteTheError(t *testing.T) {
 	logs := captureLogs(t)
