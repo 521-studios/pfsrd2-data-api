@@ -1005,25 +1005,31 @@ func pickID(r *http.Request, entryID, gameID string) string {
 
 // spellFinder loads the replacement spells that spell-swap selections name.
 func (h *handler) spellFinder(r *http.Request) jsengine.SpellFinder {
-	return func(ctx context.Context, gameID string) (map[string]any, error) {
-		entry, err := findEntry(r.WithContext(ctx), gameID, "spells")
-		var shared *db.SharedIDError // two spells, so the id doesn't say which
-		if errors.Is(err, db.ErrGone) || errors.As(err, &shared) || (entry == nil && err == nil) {
-			return nil, nil // both engines call it a bad selection
-		}
+	return func(ctx context.Context, id string) (map[string]any, error) {
+		doc, err := h.loadSpell(r.WithContext(ctx), id)
 		if err != nil {
-			return nil, fmt.Errorf("%w: %w", errOurs, err)
-		}
-		raw, err := h.cfg.S3Client.GetObjectBytes(ctx, entry.S3Key)
-		if err != nil {
-			return nil, fmt.Errorf("%w: %w", errOurs, err)
-		}
-		var doc map[string]any
-		if err := json.Unmarshal(raw, &doc); err != nil {
 			return nil, fmt.Errorf("%w: %w", errOurs, err)
 		}
 		return doc, nil
 	}
+}
+
+func (h *handler) loadSpell(r *http.Request, id string) (map[string]any, error) {
+	entry, err := findEntry(r, id, "spells")
+	var shared *db.SharedIDError // two spells, so the id doesn't say which
+	if errors.Is(err, db.ErrGone) || errors.As(err, &shared) || (entry == nil && err == nil) {
+		return nil, nil // both engines call it a bad selection
+	}
+	if err != nil {
+		return nil, err
+	}
+	raw, err := h.cfg.S3Client.GetObjectBytes(r.Context(), entry.S3Key)
+	if err != nil {
+		return nil, err
+	}
+	var doc map[string]any
+	err = json.Unmarshal(raw, &doc)
+	return doc, err
 }
 
 // ---------------------------------------------------------------------------
