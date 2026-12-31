@@ -1347,6 +1347,10 @@ components:
         save_type:
           type: string
           description: Afflictions — the save as indexed ("Fort" or "Will"); omitted when unknown
+        spell_type:
+          type: string
+          enum: [spell, focus, cantrip]
+          description: Spells only. Not every focus spell has the Focus trait, so use this to tell them apart
         bulk:
           type: string
           description: Bulk ("L", "1", "—"); omitted when the entry has none

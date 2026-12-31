@@ -1015,6 +1015,23 @@ func TestAfflictionFilter_KeepsOnlyAfflictions(t *testing.T) {
 	}
 }
 
+func TestSuggestUnified_SpellType(t *testing.T) {
+	db := testDB(t)
+	for id, typ := range map[string]string{"Monsters:400": "focus", "Monsters:404": "cantrip"} {
+		if _, err := db.Exec(`UPDATE entries SET attrs = json_set(attrs, '$.spell_type', ?) WHERE game_id = ?`, typ, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows, err := SuggestUnified(context.Background(), db, UnifiedSuggestParams{Q: "orc brute"})
+	if err != nil || len(rows) != 1 || rows[0].Alternate == nil {
+		t.Fatalf("want one row with its alternate, got %+v (err %v)", rows, err)
+	}
+	got := map[string]string{rows[0].GameID: deref(rows[0].SpellType), rows[0].Alternate.GameID: deref(rows[0].Alternate.SpellType)}
+	if got["Monsters:400"] != "focus" || got["Monsters:404"] != "cantrip" {
+		t.Errorf("spell_type = %v", got)
+	}
+}
+
 func TestSearch_SourceFilter(t *testing.T) {
 	db := testDB(t)
 	result, err := Search(context.Background(), db, SearchParams{Source: "Bestiary"})

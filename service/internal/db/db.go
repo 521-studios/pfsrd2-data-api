@@ -1169,6 +1169,7 @@ type UnifiedSuggestion struct {
 	LevelMax   *int               `json:"level_max,omitempty"`
 	SaveDC     *int               `json:"save_dc,omitempty"`
 	SaveType   *string            `json:"save_type,omitempty"`
+	SpellType  *string            `json:"spell_type,omitempty"`
 	Alternate  *UnifiedSuggestion `json:"alternate,omitempty"`
 	// MatchedVariant is set when the query matched one of the item's variants
 	// ("Healing Potion (Lesser)") rather than its own name.
@@ -1247,14 +1248,14 @@ func SuggestUnified(ctx context.Context, db *sql.DB, p UnifiedSuggestParams) ([]
 		       json_extract(e.attrs,'$.price_min'), json_extract(e.attrs,'$.price_min_cp'),
 		       json_extract(e.attrs,'$.price_max'), json_extract(e.attrs,'$.price_max_cp'),
 		       json_extract(e.attrs,'$.level_min'), json_extract(e.attrs,'$.level_max'),
-		       json_extract(e.attrs,'$.save_dc'), json_extract(e.attrs,'$.save_type'),
+		       json_extract(e.attrs,'$.save_dc'), json_extract(e.attrs,'$.save_type'), json_extract(e.attrs,'$.spell_type'),
 		       {a2.entry_id}, a2.game_id, a2.name, a2.type, a2.level, a2.edition, a2.image_s3_key,
 		       json_extract(a2.attrs,'$.price'), json_extract(a2.attrs,'$.price_cp'),
 		       json_extract(a2.attrs,'$.bulk'), json_extract(a2.attrs,'$.traits'),
 		       json_extract(a2.attrs,'$.price_min'), json_extract(a2.attrs,'$.price_min_cp'),
 		       json_extract(a2.attrs,'$.price_max'), json_extract(a2.attrs,'$.price_max_cp'),
 		       json_extract(a2.attrs,'$.level_min'), json_extract(a2.attrs,'$.level_max'),
-		       json_extract(a2.attrs,'$.save_dc'), json_extract(a2.attrs,'$.save_type'),
+		       json_extract(a2.attrs,'$.save_dc'), json_extract(a2.attrs,'$.save_type'), json_extract(a2.attrs,'$.spell_type'),
 		       %s
 		FROM entries e
 		LEFT JOIN alternates alt ON alt.{key} = e.{key}
@@ -1336,10 +1337,10 @@ func scanUnifiedRows(rows *sql.Rows) ([]unifiedRawRow, error) {
 			&s.EntryID, &s.GameID, &s.Name, &s.Type, &s.Level, &s.Edition, &s.ImageS3Key,
 			&s.ItemCategory, &s.ItemSubcategory,
 			&s.Price, &s.PriceCp, &s.Bulk, &traits,
-			&s.PriceMin, &s.PriceMinCp, &s.PriceMax, &s.PriceMaxCp, &s.LevelMin, &s.LevelMax, &s.SaveDC, &s.SaveType,
+			&s.PriceMin, &s.PriceMinCp, &s.PriceMax, &s.PriceMaxCp, &s.LevelMin, &s.LevelMax, &s.SaveDC, &s.SaveType, &s.SpellType,
 			&altEntryID, &altGameID, &altName, &altType, &alt.Level, &alt.Edition, &alt.ImageS3Key,
 			&alt.Price, &alt.PriceCp, &alt.Bulk, &altTraits,
-			&alt.PriceMin, &alt.PriceMinCp, &alt.PriceMax, &alt.PriceMaxCp, &alt.LevelMin, &alt.LevelMax, &alt.SaveDC, &alt.SaveType,
+			&alt.PriceMin, &alt.PriceMinCp, &alt.PriceMax, &alt.PriceMaxCp, &alt.LevelMin, &alt.LevelMax, &alt.SaveDC, &alt.SaveType, &alt.SpellType,
 			&s.MatchedVariant,
 		); err != nil {
 			return nil, fmt.Errorf("scan unified suggestion: %w", err)
