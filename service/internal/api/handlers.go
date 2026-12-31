@@ -15,6 +15,7 @@ import (
 	"net/textproto"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -195,10 +196,19 @@ func (h *handler) search(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	levelMin, minErr := queryLevel(r, "level_min")
+	levelMax, maxErr := queryLevel(r, "level_max")
+	pairs, pairsErr := queryPairs(r)
+	if err := cmp.Or(minErr, maxErr, pairsErr); err != nil {
+		jsonError(w, err.Error(), http.StatusBadRequest)
+		return
+	}
 	p := db.SearchParams{
 		Q:            r.URL.Query().Get("q"),
 		Types:        r.URL.Query()["type"],
 		Level:        r.URL.Query().Get("level"),
+		LevelMin:     levelMin,
+		LevelMax:     levelMax,
 		Source:       r.URL.Query().Get("source"),
 		Edition:      r.URL.Query().Get("edition"),
 		Traits:       r.URL.Query().Get("traits"),
@@ -216,12 +226,66 @@ func (h *handler) search(w http.ResponseWriter, r *http.Request) {
 
 		AppliesAsTemplate: appliesAsTemplate,
 	}
+	if pairs {
+		h.searchPairs(w, r, p)
+		return
+	}
 	result, err := db.Search(r.Context(), db.Global(), p)
 	if err != nil {
 		internalError(w, r, "handler", err)
 		return
 	}
 	jsonOK(w, result)
+}
+
+func (h *handler) searchPairs(w http.ResponseWriter, r *http.Request, p db.SearchParams) {
+	result, err := db.SearchPairs(r.Context(), db.Global(), p, r.URL.Query()["counts"])
+	if errors.Is(err, db.ErrNoPairs) {
+		jsonError(w, err.Error(), http.StatusServiceUnavailable)
+		return
+	}
+	if err != nil {
+		internalError(w, r, "search pairs", err)
+		return
+	}
+	jsonOK(w, result)
+}
+
+const maxPairsLimit = 100
+
+func queryPairs(r *http.Request) (bool, error) {
+	pairs, err := queryFlag(r, "pairs")
+	if err != nil {
+		return false, err
+	}
+	q := r.URL.Query()
+	if !pairs {
+		if q.Has("counts") {
+			return false, errors.New("counts needs pairs=true")
+		}
+		return false, nil
+	}
+	for _, key := range []string{"edition", "applicable_to"} {
+		if q.Get(key) != "" {
+			return false, fmt.Errorf("%s doesn't go with pairs: a pair is both editions", key)
+		}
+	}
+	if queryInt(r, "limit", 0) > maxPairsLimit {
+		return false, fmt.Errorf("limit must be at most %d with pairs", maxPairsLimit)
+	}
+	return true, checkCounts(q["counts"])
+}
+
+func checkCounts(groups []string) error {
+	if groups == nil {
+		return nil
+	}
+	types := strings.Split(strings.Join(groups, ","), ",")
+	slices.Sort(types)
+	if n := len(types); types[0] == "" || len(slices.Compact(types)) < n {
+		return errors.New("each counts must be a comma-separated list of types, and no type may be in it twice or in two of them")
+	}
+	return nil
 }
 
 // ---------------------------------------------------------------------------
@@ -1581,6 +1645,19 @@ func queryInt(r *http.Request, key string, def int) int {
 		return def
 	}
 	return n
+}
+
+// queryLevel parses an optional level bound, which can be negative.
+func queryLevel(r *http.Request, key string) (*int, error) {
+	v := r.URL.Query().Get(key)
+	if v == "" {
+		return nil, nil
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil {
+		return nil, fmt.Errorf("%s must be a whole number", key)
+	}
+	return &n, nil
 }
 
 // queryCopper parses an optional price bound in copper. Unlike queryInt it

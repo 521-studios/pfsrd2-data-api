@@ -174,6 +174,8 @@ type SearchParams struct {
 	Q           string   // full-text query (FTS5 prefix search)
 	Types       []string // any of these content types (none = all)
 	Level       string   // "3" or "1-5" (range)
+	LevelMin    *int     // inclusive; Level can't start a range at -1
+	LevelMax    *int
 	Source      string
 	Edition     string
 	Traits      string // comma-separated (AND)
@@ -340,6 +342,38 @@ func searchOrder(p SearchParams, ftsQuery string) (orderBy string, args []any) {
 	return "e.name ASC, e.id", nil
 }
 
+// rowFilters are p's filters that look at one entry alone: all but the types, the edition and ApplicableTo.
+func rowFilters(ctx context.Context, db *sql.DB, p SearchParams) (conds []string, args []any) {
+	if p.Source != "" {
+		cond, condArgs := sourceCond(ctx, db, p.Source)
+		conds = append(conds, cond)
+		args = append(args, condArgs...)
+	}
+	conds = addTemplateFilter(conds, "e", p.AppliesAsTemplate)
+	// traits (AND, case-insensitive) + item_category/item_subcategory/complexity
+	conds, args = addAttrFilters(conds, args, p.Traits, p.Category, p.Subcategory, p.Complexity)
+	conds, args = addTraditionFilter(conds, args, p.Tradition)
+	conds = addAfflictionFilter(conds, p.Affliction)
+	conds, args = addPriceRangeFilter(conds, args, p.PriceMinCp, p.PriceMaxCp)
+	if p.Level != "" {
+		if strings.Contains(p.Level, "-") {
+			parts := strings.SplitN(p.Level, "-", 2)
+			conds = append(conds, "e.level BETWEEN ? AND ?")
+			args = append(args, parts[0], parts[1])
+		} else {
+			conds = append(conds, "e.level = ?")
+			args = append(args, p.Level)
+		}
+	}
+	if p.LevelMin != nil {
+		conds, args = append(conds, "e.level >= ?"), append(args, *p.LevelMin)
+	}
+	if p.LevelMax != nil {
+		conds, args = append(conds, "e.level <= ?"), append(args, *p.LevelMax)
+	}
+	return conds, args
+}
+
 // Search runs a hybrid FTS5 + structured-filter query over entries.
 func Search(ctx context.Context, db *sql.DB, p SearchParams) (*SearchResult, error) {
 	if p.Limit <= 0 {
@@ -361,16 +395,10 @@ func Search(ctx context.Context, db *sql.DB, p SearchParams) (*SearchResult, err
 
 	// Structured filters
 	conds, args = addTypeFilter(conds, args, p.Types)
-	if p.Source != "" {
-		cond, condArgs := sourceCond(ctx, db, p.Source)
-		conds = append(conds, cond)
-		args = append(args, condArgs...)
-	}
 	if p.Edition != "" {
 		conds = append(conds, "e.edition = ?")
 		args = append(args, p.Edition)
 	}
-	conds = addTemplateFilter(conds, "e", p.AppliesAsTemplate)
 	if p.ApplicableTo != "" {
 		equivClause := ""
 		var equivArgs []any
@@ -394,21 +422,8 @@ func Search(ctx context.Context, db *sql.DB, p SearchParams) (*SearchResult, err
 		conds = append(conds, cond)
 		args = append(append(args, p.ApplicableTo, p.ApplicableTo), equivArgs...)
 	}
-	// traits (AND, case-insensitive) + item_category/item_subcategory/complexity
-	conds, args = addAttrFilters(conds, args, p.Traits, p.Category, p.Subcategory, p.Complexity)
-	conds, args = addTraditionFilter(conds, args, p.Tradition)
-	conds = addAfflictionFilter(conds, p.Affliction)
-	conds, args = addPriceRangeFilter(conds, args, p.PriceMinCp, p.PriceMaxCp)
-	if p.Level != "" {
-		if strings.Contains(p.Level, "-") {
-			parts := strings.SplitN(p.Level, "-", 2)
-			conds = append(conds, "e.level BETWEEN ? AND ?")
-			args = append(args, parts[0], parts[1])
-		} else {
-			conds = append(conds, "e.level = ?")
-			args = append(args, p.Level)
-		}
-	}
+	filters, filterArgs := rowFilters(ctx, db, p)
+	conds, args = append(conds, filters...), append(args, filterArgs...)
 
 	where := "1=1"
 	if len(conds) > 0 {

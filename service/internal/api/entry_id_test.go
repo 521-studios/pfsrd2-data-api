@@ -479,3 +479,48 @@ func TestTemplateApplyTakesEntryIDs(t *testing.T) {
 		})
 	}
 }
+
+func TestSearchPairsRoute(t *testing.T) {
+	setupTestDB(t)
+	r := newTestRouter()
+	const url = "/api/pfsrd2/search?"
+	if w := do(r, "GET", url+"q=orc&pairs=true", ""); w.Code != http.StatusServiceUnavailable {
+		t.Errorf("an index without entry ids: got %d, want 503", w.Code)
+	}
+	toEntryIDs(t)
+
+	w := do(r, "GET", url+"q=orc+brute&pairs=true&counts=monsters,npcs&counts=feats&level_min=1&limit=100", "")
+	var got struct {
+		Total   int
+		Counts  map[string]int
+		Results []struct {
+			Name       string
+			Fits       *bool
+			Alternates []map[string]any
+		}
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || w.Code != http.StatusOK {
+		t.Fatalf("%d %s: %v", w.Code, w.Body, err)
+	}
+	if got.Total != 1 || len(got.Results) != 1 || got.Results[0].Name != "Orc Scrapper" || got.Results[0].Fits != nil || len(got.Results[0].Alternates) != 1 {
+		t.Fatalf("want Orc Scrapper with Orc Brute under it: %s", w.Body)
+	}
+	alt := got.Results[0].Alternates[0]
+	if alt["name"] != "Orc Brute" || alt["source"] != "Bestiary" || alt["attrs"] == nil || alt["fits"] != false {
+		t.Errorf("the alternate must be a full row that doesn't fit: %v", alt)
+	}
+	if fmt.Sprint(got.Counts) != "map[feats:0 monsters,npcs:1]" {
+		t.Errorf("counts = %v", got.Counts)
+	}
+	// The default is as before: both editions, each with the short form of the other.
+	if w := do(r, "GET", url+"q=orc&level_min=0&level_max=0", ""); !strings.Contains(w.Body.String(), `"total":1`) || !strings.Contains(w.Body.String(), `"alternates":[{"entry_id"`) {
+		t.Errorf("without pairs: %s", w.Body)
+	}
+
+	for _, q := range []string{"pairs=yes", "pairs=1&edition=legacy", "pairs=1&applicable_to=legacy", "pairs=1&limit=101", "counts=feats",
+		"pairs=1&counts=", "pairs=1&counts=feats,", "pairs=1&counts=feats,spells&counts=spells", "level_min=x", "pairs=1&level_max=1.5"} {
+		if w := do(r, "GET", url+q, ""); w.Code != http.StatusBadRequest {
+			t.Errorf("%s: got %d %s, want 400", q, w.Code, w.Body)
+		}
+	}
+}

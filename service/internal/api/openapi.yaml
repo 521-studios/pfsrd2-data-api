@@ -41,6 +41,41 @@ paths:
           description: "Filter by level — single value (\"3\") or range (\"1-5\")"
           schema:
             type: string
+        - $ref: "#/components/parameters/LevelMin"
+        - $ref: "#/components/parameters/LevelMax"
+        - name: pairs
+          in: query
+          description: |
+            `true` returns a legacy entry and its remaster as one result: the
+            remastered entry, with its legacy counterparts in `alternates` as
+            full rows. An entry with no counterpart is a result of its own.
+            Either name finds the pair, and `total` counts results. Pairs are
+            made only among the requested types.
+
+            The query and the filters may be met by different halves, but one
+            half has to meet all the filters; a half that doesn't has
+            `fits: false`. Best match first: the exact name, names that start
+            with the query, names with a word that does, names that contain
+            every word, then matches elsewhere. An item's variant names count
+            as names.
+
+            `edition` and `applicable_to` can't be used with it, and `limit`
+            is at most 100.
+          schema:
+            type: boolean
+        - name: counts
+          in: query
+          description: |
+            Only with `pairs`. A comma-separated group of types; repeat for
+            more groups. `counts` in the answer has, for each group as sent,
+            the `total` with only those types and the same query and filters,
+            whatever `type` is. No type may appear twice.
+          explode: true
+          schema:
+            type: array
+            items:
+              type: string
+          example: ["monsters,npcs", "feats"]
         - name: source
           in: query
           description: Filter by source book name
@@ -98,9 +133,11 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/SearchResult"
+                anyOf:
+                  - $ref: "#/components/schemas/SearchResult"
+                  - $ref: "#/components/schemas/PairResult"
         "400":
-          description: Invalid price_min, price_max, sort or tradition value
+          description: Invalid price_min, price_max, level_min, level_max, sort or tradition value, or a parameter that doesn't go with `pairs` or needs it
           content:
             application/json:
               schema:
@@ -1284,6 +1321,55 @@ components:
         total:
           type: integer
 
+    PairResult:
+      description: The answer to `/search?pairs=true`.
+      type: object
+      required: [results, total]
+      properties:
+        results:
+          type: array
+          items:
+            $ref: "#/components/schemas/PairHalf"
+        total:
+          type: integer
+        counts:
+          type: object
+          description: The total for each group of types in the `counts` parameter, keyed by the group as sent.
+          additionalProperties:
+            type: integer
+
+    PairHalf:
+      description: |
+        An `Entry`, whose `alternates` here are full rows like it. They come in
+        this order: those that matched the query, then the one with the same
+        name, then by name.
+      type: object
+      required: [id, entry_id, game_id, type, name, current_schema_version, base_path, s3_key, attrs, indexed_at]
+      properties:
+        entry_id:
+          $ref: "#/components/schemas/EntryID"
+        game_id:
+          type: string
+        type:
+          type: string
+        name:
+          type: string
+        edition:
+          type: string
+          nullable: true
+        matched_variant:
+          type: string
+          description: The item variant whose name the query matched, when that is a better match than the item's own name.
+        fits:
+          type: boolean
+          enum: [false]
+          description: Present when this half doesn't meet the filters.
+        alternates:
+          type: array
+          items:
+            $ref: "#/components/schemas/PairHalf"
+      additionalProperties: true
+
     TypeCount:
       type: object
       required: [type, count]
@@ -2115,7 +2201,7 @@ components:
     LevelMin:
       name: level_min
       in: query
-      description: Inclusive lower level bound
+      description: Inclusive lower level bound. With either bound, an entry without a level is excluded
       schema:
         type: integer
     LevelMax:
