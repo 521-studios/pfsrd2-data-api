@@ -631,6 +631,9 @@ func applyOperation(statBlock map[string]any, rv ResolvedValue, eff Effect, text
 	if rv.Key == "dc" && isFlatCheck(rv.Parent) {
 		return nil
 	}
+	if eff.Operation == "replace" && isRuneDamage(rv.Parent) {
+		return nil
+	}
 	switch eff.Operation {
 	case "adjustment":
 		return applyAdjustment(statBlock, rv, eff, texts)
@@ -676,6 +679,14 @@ func applyOperation(statBlock map[string]any, rv ResolvedValue, eff Effect, text
 func isFlatCheck(entry any) bool {
 	m, _ := entry.(map[string]any)
 	return m["save_type"] == "Flat Check"
+}
+
+// isRuneDamage reports whether a damage entry was added by a rune, which it names. A
+// striking rune replaces the number of the weapon's own dice, not of these (1n3n5).
+func isRuneDamage(entry any) bool {
+	m, _ := entry.(map[string]any)
+	_, ok := m["rune"].(string)
+	return ok
 }
 
 // applyFill gives a key a value when it has none: absent or null. It never overwrites one (mot5).

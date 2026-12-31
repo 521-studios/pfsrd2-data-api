@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -280,17 +281,18 @@ func TestAppendRune_RecordsGradeLevelPriceForm(t *testing.T) {
 			map[string]any{"level": float64(15), "name": "Flaming (Greater)", "price": map[string]any{"text": "6,500 gp", "value": float64(6500)}},
 		}}}
 	item := map[string]any{"stat_block": map[string]any{}}
-	if err := AppendRune(item, flaming, 15, Ref{}, nil); err != nil {
+	if err := AppendRune(item, flaming, 15, Ref{}, nil, 0); err != nil {
 		t.Fatal(err)
 	}
-	if err := AppendRune(item, flaming, 0, Ref{}, nil); err != nil { // unspecified → lowest grade
+	r0 := item["stat_block"].(map[string]any)["runes"].([]any)[0].(map[string]any)
+	if err := AppendRune(item, flaming, 0, Ref{}, nil, 0); err != nil { // unspecified → lowest grade
 		t.Fatal(err)
 	}
 	runes := item["stat_block"].(map[string]any)["runes"].([]any)
-	if len(runes) != 2 {
-		t.Fatalf("runes = %v", runes)
+	if len(runes) != 1 {
+		t.Fatalf("runes = %v, want the second etching in the first's place", runes)
 	}
-	r0, r1 := runes[0].(map[string]any), runes[1].(map[string]any)
+	r1 := runes[0].(map[string]any)
 	if r0["name"] != "Flaming (Greater)" || r0["level"] != float64(15) || r0["form"] != "property" {
 		t.Errorf("greater record = %v", r0)
 	}
@@ -303,17 +305,17 @@ func TestAppendRune_RecordsGradeLevelPriceForm(t *testing.T) {
 	// Ungraded rune: name falls back to the doc, level/price from its stat_block.
 	plain := map[string]any{"name": "Ghost Touch", "stat_block": map[string]any{"level": float64(4)}}
 	item2 := map[string]any{"stat_block": map[string]any{}}
-	if err := AppendRune(item2, plain, 0, Ref{}, nil); err != nil {
+	if err := AppendRune(item2, plain, 0, Ref{}, nil, 0); err != nil {
 		t.Fatal(err)
 	}
 	g := item2["stat_block"].(map[string]any)["runes"].([]any)[0].(map[string]any)
 	if g["name"] != "Ghost Touch" || g["level"] != float64(4) {
 		t.Errorf("ungraded record = %v", g)
 	}
-	if err := AppendRune(map[string]any{}, flaming, 8, Ref{}, nil); err == nil {
+	if err := AppendRune(map[string]any{}, flaming, 8, Ref{}, nil, 0); err == nil {
 		t.Error("an item with no stat_block must error")
 	}
-	if err := AppendRune(item, flaming, 9, Ref{}, nil); err == nil {
+	if err := AppendRune(item, flaming, 9, Ref{}, nil, 0); err == nil {
 		t.Error("a grade that matches no variant must error")
 	}
 }
@@ -329,7 +331,7 @@ func TestAppendRune_RaisesLevelAndAddsPrice(t *testing.T) {
 		"price": map[string]any{"type": "stat_block_section", "subtype": "price", "currency": "gp", "value": float64(1), "text": "1 gp"},
 	}}
 	for _, r := range []map[string]any{potency, flaming} {
-		if err := AppendRune(item, r, 0, Ref{}, nil); err != nil {
+		if err := AppendRune(item, r, 0, Ref{}, nil, 0); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -342,7 +344,7 @@ func TestAppendRune_RaisesLevelAndAddsPrice(t *testing.T) {
 		t.Errorf("price = %v, want 1 + 35 + 500 = 536 gp", p)
 	}
 	// A lower-level rune never lowers the level.
-	if err := AppendRune(item, potency, 0, Ref{}, nil); err != nil {
+	if err := AppendRune(item, potency, 0, Ref{}, nil, 0); err != nil {
 		t.Fatal(err)
 	}
 	if sb["level"] != float64(8) {
@@ -396,7 +398,7 @@ func TestAppendRune_UpgradeChargesDifference(t *testing.T) {
 		doc   map[string]any
 		grade int
 	}{{potency, 2}, {flaming, 0}, {potency, 10}} {
-		if err := AppendRune(item, step.doc, step.grade, Ref{GameID: fmt.Sprintf("g%d", step.grade)}, nil); err != nil {
+		if err := AppendRune(item, step.doc, step.grade, Ref{GameID: fmt.Sprintf("g%d", step.grade)}, nil, 0); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -582,7 +584,7 @@ func TestRecordsNameTheAppliedEntry(t *testing.T) {
 	}
 
 	item := map[string]any{"stat_block": map[string]any{}}
-	if err := AppendRune(item, map[string]any{"name": "Flaming", "stat_block": map[string]any{}}, 0, full, nil); err != nil {
+	if err := AppendRune(item, map[string]any{"name": "Flaming", "stat_block": map[string]any{}}, 0, full, nil, 0); err != nil {
 		t.Fatal(err)
 	}
 	want := []any{map[string]any{"name": "Flaming", "aonid": aonid, "game-obj": "Equipment", "game-id": "gid", "entry-id": "eid"}}
@@ -619,5 +621,75 @@ func TestTakeSpellRarity(t *testing.T) {
 		if !slices.Equal(got, c.want) {
 			t.Errorf("%s: %v, want %v", c.name, got, c.want)
 		}
+	}
+}
+
+// Several energy-resistant runes fit one armor, each for its own damage type: without
+// choices they can't be told apart, so none is replaced (1n3n5).
+func TestReplacedIndex(t *testing.T) {
+	fire, cold := map[string]any{"damage_type": "fire"}, map[string]any{"damage_type": "cold"}
+	rec := func(name, form string, choices any) map[string]any {
+		return map[string]any{"name": name, "form": form, "slot": form, "choices": choices}
+	}
+	slot := func(s string) map[string]any { return map[string]any{"form": "fundamental", "slot": s} }
+	for _, tc := range []struct {
+		old, rec map[string]any
+		want     int
+	}{
+		{rec("Kols's Oath", "property", nil), rec("Greater Kols's Oath", "property", nil), 0},
+		{rec("Energy-Resistant", "property", nil), rec("Energy-Resistant (Greater)", "property", nil), -1},
+		{rec("Energy-Resistant", "property", fire), rec("Energy-Resistant (Greater)", "property", fire), 0},
+		{rec("Energy-Resistant", "property", fire), rec("Energy-Resistant", "property", cold), -1},
+		{rec("Flaming", "property", nil), rec("Frost", "property", nil), -1},
+		{rec("Striking", "fundamental", nil), rec("Striking", "property", nil), -1},
+		{slot("potency"), slot("striking"), -1},
+		{slot("potency"), slot("potency"), 0},
+	} {
+		if got := replacedIndex([]any{tc.old}, tc.rec); got != tc.want {
+			t.Errorf("%v then %v: %d, want %d", tc.old, tc.rec, got, tc.want)
+		}
+	}
+}
+
+// A lower grade takes the level its higher one gave the item back, unless something
+// else holds it up (1n3n5).
+func TestAppendRune_ALowerGradeLowersTheLevel(t *testing.T) {
+	rune := func(name string) map[string]any {
+		return map[string]any{"name": name, "stat_block": map[string]any{"rune": map[string]any{"form": "property"}, "variants": []any{
+			map[string]any{"level": 8.0, "name": name, "price": map[string]any{"currency": "gp", "value": 500.0}},
+			map[string]any{"level": 15.0, "name": name + " (Greater)", "price": map[string]any{"currency": "gp", "value": 6500.0}},
+			map[string]any{"level": 3.0, "name": name + " (Unpriced)"},
+		}}}
+	}
+	for name, tc := range map[string]struct {
+		base, start, then int
+		add               map[string]any
+		level, gp         float64
+	}{
+		"to the rune's":        {0, 0, 8, nil, 8, 500},
+		"to the item's":        {10, 10, 8, nil, 10, 500},
+		"another rune's":       {0, 0, 8, map[string]any{"runes": []any{map[string]any{"name": "Frost", "form": "property", "level": 9.0}}}, 9, 500},
+		"a material may be it": {0, 0, 8, map[string]any{"material": map[string]any{"name": "Adamantine"}}, 15, 500},
+		"something else is it": {0, 17, 8, nil, 17, 500},
+		"to one without price": {0, 0, 3, nil, 3, 0},
+	} {
+		sb := map[string]any{"level": float64(tc.start)}
+		maps.Copy(sb, tc.add)
+		item := map[string]any{"stat_block": sb}
+		for _, grade := range []int{15, tc.then} {
+			if err := AppendRune(item, rune("Flaming"), grade, Ref{}, nil, tc.base); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if gp := sb["price"].(map[string]any)["value"]; sb["level"] != tc.level || gp != tc.gp {
+			t.Errorf("%s: level %v, %v gp, want %v, %v gp", name, sb["level"], gp, tc.level, tc.gp)
+		}
+	}
+}
+
+func TestRuneVariantEffects_AddItemWithoutAnItem(t *testing.T) {
+	doc := map[string]any{"stat_block": map[string]any{"effects": []any{map[string]any{"operation": "add_item", "item": "1d6 fire"}}}}
+	if _, _, err := RuneVariantEffects(doc, 0); err == nil {
+		t.Error("want an error, not a null in the item's damage")
 	}
 }
