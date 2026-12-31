@@ -1,12 +1,11 @@
 // main.go — Lambda entrypoint for pfsrd2-data-api.
 //
 // On cold start:
-//  1. Compile the JS template engine, in the background
-//  2. Load AWS config
-//  3. Download/verify SQLite DB from S3 (ETag check)
-//  4. Open SQLite connection
-//  5. Start background DB watcher
-//  6. Hand off to chi router via Lambda proxy adapter
+//  1. Load AWS config
+//  2. Download/verify SQLite DB from S3 (ETag check)
+//  3. Open SQLite connection
+//  4. Start background DB watcher
+//  5. Hand off to chi router via Lambda proxy adapter
 package main
 
 import (
@@ -19,7 +18,6 @@ import (
 	chiproxy "github.com/awslabs/aws-lambda-go-api-proxy/chi"
 
 	"github.com/521studios/pfsrd2-data-api/internal/api"
-	"github.com/521studios/pfsrd2-data-api/internal/jsengine"
 	apps3 "github.com/521studios/pfsrd2-data-api/internal/s3"
 	"github.com/521studios/pfsrd2-data-api/internal/startup"
 )
@@ -33,12 +31,6 @@ func main() {
 	jsTemplates, err := api.ParseTemplateEngine(os.Getenv("TEMPLATE_ENGINE"))
 	if err != nil {
 		log.Fatal(err)
-	}
-
-	// Beside the DB download, which mostly waits for the network. Nothing waits for it
-	// here, so a request that applies no template is never held up.
-	if jsTemplates {
-		go jsengine.Prepare()
 	}
 
 	awsCfg, err := config.LoadDefaultConfig(ctx)
