@@ -104,23 +104,29 @@ func Apply(ctx context.Context, creature, tmpl, selections []byte, findSpell Spe
 // those carry the message alone, without a stack.
 func engineError(err error) error {
 	var ex *goja.Exception
-	if errors.As(err, &ex) {
-		if thrown, ok := ex.Value().(*goja.Object); ok {
-			prop := func(k string) string {
-				if v := thrown.Get(k); v != nil {
-					return v.String()
-				}
-				return ""
-			}
-			if prop("code") == "bad_selection" {
-				return fmt.Errorf("%w: %s", template.ErrBadSelection, strings.TrimPrefix(prop("message"), "bad selection: "))
-			}
-			if prop("name") == "Error" {
-				return fmt.Errorf("%w: %s", ErrRefused, prop("message"))
-			}
-		}
+	if !errors.As(err, &ex) {
+		return fmt.Errorf("js engine: %w", err)
+	}
+	thrown, _ := ex.Value().(*goja.Object)
+	switch {
+	case prop(thrown, "code") == "bad_selection":
+		return fmt.Errorf("%w: %s", template.ErrBadSelection, strings.TrimPrefix(prop(thrown, "message"), "bad selection: "))
+	case prop(thrown, "name") == "Error":
+		return fmt.Errorf("%w: %s", ErrRefused, prop(thrown, "message"))
 	}
 	return fmt.Errorf("js engine: %w", err)
+}
+
+// prop is a thrown object's property as text, "" when it isn't there.
+func prop(o *goja.Object, name string) string {
+	if o == nil {
+		return ""
+	}
+	v := o.Get(name)
+	if v == nil {
+		return ""
+	}
+	return v.String()
 }
 
 // spellJSON is findSpell for the JS side: the spell as JSON, or "" for none.

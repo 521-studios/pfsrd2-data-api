@@ -999,12 +999,7 @@ func (h *handler) applyTemplateInline(w http.ResponseWriter, r *http.Request) {
 func checkTemplateShape(tmpl template.TemplateJSON) error {
 	type rules struct {
 		Changes []*struct {
-			Effects []*struct {
-				Operation string          `json:"operation"`
-				Target    string          `json:"target"`
-				Value     json.RawMessage `json:"value"`
-				ValueFrom string          `json:"value_from"`
-			} `json:"effects"`
+			Effects []*effectShape `json:"effects"`
 		} `json:"changes"`
 	}
 	var doc struct {
@@ -1019,18 +1014,32 @@ func checkTemplateShape(tmpl template.TemplateJSON) error {
 			return fmt.Errorf("invalid template: change %d is null", i)
 		}
 		for j, e := range c.Effects {
-			if e == nil {
-				return fmt.Errorf("invalid template: change %d, effect %d is null", i, j)
-			}
-			if e.Target == "" && e.Operation != "select" {
-				return fmt.Errorf("invalid template: change %d, effect %d has no target", i, j)
-			}
-			if e.Operation == "replace" && e.Value == nil && e.ValueFrom == "" {
-				return fmt.Errorf("invalid template: change %d, effect %d has no value", i, j)
+			if hole := e.hole(); hole != "" {
+				return fmt.Errorf("invalid template: change %d, effect %d %s", i, j, hole)
 			}
 		}
 	}
 	return nil
+}
+
+type effectShape struct {
+	Operation string          `json:"operation"`
+	Target    string          `json:"target"`
+	Value     json.RawMessage `json:"value"`
+	ValueFrom string          `json:"value_from"`
+}
+
+// hole says what the effect lacks, or "".
+func (e *effectShape) hole() string {
+	switch {
+	case e == nil:
+		return "is null"
+	case e.Target == "" && e.Operation != "select":
+		return "has no target"
+	case e.Operation == "replace" && e.Value == nil && e.ValueFrom == "":
+		return "has no value"
+	}
+	return ""
 }
 
 // applyError answers 400 for a bad selection, and for a template of the caller's own that can't be applied.

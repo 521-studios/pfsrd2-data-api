@@ -32,49 +32,34 @@ var errOurs = errors.New("server-side failure")
 // applyTemplate applies a monster template with the configured engine: JSTemplates picks which one answers. With
 // CompareTemplates the other one runs too and any difference is logged; it never changes the answer.
 func (h *handler) applyTemplate(ctx context.Context, creature map[string]any, tmpl template.TemplateJSON, selections []template.SelectionChoice, findSpell jsengine.SpellFinder) (*template.ApplyResult, error) {
-	var goRes *template.ApplyResult
-	var goErr error
-	var goTime time.Duration
-	if !h.cfg.JSTemplates || h.cfg.CompareTemplates {
-		var resolver template.SpellResolver
-		if findSpell != nil {
-			resolver = func(gameID string) (map[string]any, error) { return findSpell(ctx, gameID) }
+	if !h.cfg.CompareTemplates && !h.cfg.JSTemplates {
+		return runGoEngine(ctx, creature, tmpl, selections, findSpell)
+	}
+	if !h.cfg.CompareTemplates {
+		raw, run, err := runJSEngine(ctx, creature, tmpl, selections, findSpell)
+		if run.warned || err != nil {
+			slog.WarnContext(ctx, "template engine failed or warned", append(run.log, "js_err", errText(err))...)
 		}
-		start := time.Now()
-		goRes, goErr = template.ApplyWithSelectionsResolver(creature, tmpl, selections, resolver)
-		goTime = time.Since(start)
-		if !h.cfg.CompareTemplates {
-			return goRes, goErr
-		}
+		return jsResult(raw, err)
 	}
 
 	start := time.Now()
-	jsRaw, warnings, jsErr := runJSEngine(ctx, creature, tmpl, selections, findSpell)
-	jsTime := time.Since(start)
-	attrs := []any{
-		"engine_commit", jsengine.Commit,
-		"creature", creature["name"], "creature_id", creature["game-id"],
-		"template", tmpl.Name, "template_id", templateID(tmpl),
-		"js_ms", jsTime.Milliseconds(),
-		"js_warnings", clip(warnings), "selections", clip(selections),
+	goRes, goErr := runGoEngine(ctx, creature, tmpl, selections, findSpell)
+	goTime := time.Since(start)
+	raw, run, jsErr := runJSEngine(ctx, creature, tmpl, selections, findSpell)
+	logComparison(ctx, goRes, goErr, raw, jsErr, append(run.log, "go_ms", goTime.Milliseconds()))
+	if h.cfg.JSTemplates {
+		return jsResult(raw, jsErr)
 	}
+	return goRes, goErr
+}
 
-	if h.cfg.CompareTemplates {
-		var diff jsondiff.Patch
-		cmpErr := jsErr
-		if goErr == nil && jsErr == nil {
-			// A JS result that can't be compared is a failed one.
-			diff, cmpErr = diffResult(goRes, jsRaw)
-		}
-		logComparison(ctx, goErr, cmpErr, diff, append(attrs, "go_ms", goTime.Milliseconds()))
-	} else if len(warnings) > 0 || jsErr != nil {
-		slog.WarnContext(ctx, "template engine failed or warned", append(attrs, "js_err", errText(jsErr))...)
+func runGoEngine(ctx context.Context, creature map[string]any, tmpl template.TemplateJSON, selections []template.SelectionChoice, findSpell jsengine.SpellFinder) (*template.ApplyResult, error) {
+	var resolver template.SpellResolver
+	if findSpell != nil {
+		resolver = func(gameID string) (map[string]any, error) { return findSpell(ctx, gameID) }
 	}
-
-	if !h.cfg.JSTemplates {
-		return goRes, goErr
-	}
-	return jsResult(jsRaw, jsErr)
+	return template.ApplyWithSelectionsResolver(creature, tmpl, selections, resolver)
 }
 
 // jsResult is the JS engine's answer as Go's type. Only a bad selection or a refusal can be the caller's fault.
@@ -101,7 +86,12 @@ func diffResult(goRes *template.ApplyResult, jsRes []byte) (jsondiff.Patch, erro
 	return jsondiff.CompareJSON(goJSON, jsRes)
 }
 
-func logComparison(ctx context.Context, goErr, jsErr error, diff jsondiff.Patch, attrs []any) {
+func logComparison(ctx context.Context, goRes *template.ApplyResult, goErr error, jsRaw []byte, jsErr error, attrs []any) {
+	var diff jsondiff.Patch
+	if goErr == nil && jsErr == nil {
+		// A JS result that can't be compared is a failed one.
+		diff, jsErr = diffResult(goRes, jsRaw)
+	}
 	sameErr := (goErr == nil) == (jsErr == nil) &&
 		errors.Is(goErr, template.ErrBadSelection) == errors.Is(jsErr, template.ErrBadSelection)
 	if sameErr && len(diff) == 0 {
@@ -113,7 +103,25 @@ func logComparison(ctx context.Context, goErr, jsErr error, diff jsondiff.Patch,
 		"diff_count", len(diff), "diff", describeDiff(diff))...)
 }
 
-func runJSEngine(ctx context.Context, creature map[string]any, tmpl template.TemplateJSON, selections []template.SelectionChoice, findSpell jsengine.SpellFinder) ([]byte, []string, error) {
+// jsRun is what a JS run leaves for the log.
+type jsRun struct {
+	log    []any
+	warned bool
+}
+
+func runJSEngine(ctx context.Context, creature map[string]any, tmpl template.TemplateJSON, selections []template.SelectionChoice, findSpell jsengine.SpellFinder) ([]byte, jsRun, error) {
+	start := time.Now()
+	raw, warnings, err := callJSEngine(ctx, creature, tmpl, selections, findSpell)
+	return raw, jsRun{warned: len(warnings) > 0, log: []any{
+		"engine_commit", jsengine.Commit,
+		"creature", creature["name"], "creature_id", creature["game-id"],
+		"template", tmpl.Name, "template_id", templateID(tmpl),
+		"js_ms", time.Since(start).Milliseconds(),
+		"js_warnings", clip(warnings), "selections", clip(selections),
+	}}, err
+}
+
+func callJSEngine(ctx context.Context, creature map[string]any, tmpl template.TemplateJSON, selections []template.SelectionChoice, findSpell jsengine.SpellFinder) ([]byte, []string, error) {
 	creatureJSON, err := json.Marshal(creature)
 	if err != nil {
 		return nil, nil, err

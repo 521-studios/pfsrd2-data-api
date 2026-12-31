@@ -99,6 +99,13 @@ func TestEngineErrorIsReturned(t *testing.T) {
 	}
 }
 
+func TestBadSelectionMessage(t *testing.T) {
+	_, _, err := Apply(t.Context(), []byte(swapCreature), []byte(swapTemplate), []byte(`[{"id":"zz"}]`), nil)
+	if want := `bad selection: selection "zz" does not exist on this template`; !errors.Is(err, template.ErrBadSelection) || err.Error() != want {
+		t.Errorf("err = %v, want %s", err, want)
+	}
+}
+
 // An engine that breaks has not refused anything.
 func TestTypeErrorIsNotARefusal(t *testing.T) {
 	_, _, err := Apply(t.Context(), []byte(`{"stat_block":{}}`), []byte(`{"monster_template":{"changes":[null]}}`), []byte(`null`), nil)

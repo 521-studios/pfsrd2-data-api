@@ -84,6 +84,36 @@ func TestTemplateEngineConfig(t *testing.T) {
 	}
 }
 
+// Each engine looks the swapped spell up once, so the count shows which ones ran.
+func TestEnginesRun(t *testing.T) {
+	var body struct {
+		Creature   map[string]any             `json:"creature"`
+		Template   template.TemplateJSON      `json:"template"`
+		Selections []template.SelectionChoice `json:"selections"`
+	}
+	if err := json.NewDecoder(swapRequest(t, "gust").Body).Decode(&body); err != nil {
+		t.Fatal(err)
+	}
+	for name, tc := range map[string]struct {
+		cfg  Config
+		want int
+	}{
+		"go only":       {Config{}, 1},
+		"js only":       {Config{JSTemplates: true}, 1},
+		"js, comparing": {Config{JSTemplates: true, CompareTemplates: true}, 2},
+	} {
+		lookups := 0
+		gust := func(context.Context, string) (map[string]any, error) {
+			lookups++
+			return map[string]any{"name": "Gust of Wind", "spell": map[string]any{"rank": 1, "traits": []any{map[string]any{"name": "Air"}}}}, nil
+		}
+		h := &handler{cfg: tc.cfg}
+		if _, err := h.applyTemplate(t.Context(), body.Creature, body.Template, body.Selections, gust); err != nil || lookups != tc.want {
+			t.Errorf("%s: %d lookups, want %d (%v)", name, lookups, tc.want, err)
+		}
+	}
+}
+
 // With nothing to compare, a warning or a failure is logged with the creature and template it came from.
 func TestJSTroubleIsLogged(t *testing.T) {
 	logs := captureLogs(t)
