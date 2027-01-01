@@ -682,3 +682,106 @@ func TestApplyRune_AddsDamage(t *testing.T) {
 		})
 	}
 }
+
+// 4b67t: handwraps take weapon runes, each recorded with what it requires of an attack,
+// and nothing else a weapon takes. There's no mode, so a fundamental rune's effect
+// changes nothing.
+func TestHandwraps_TakeWeaponRunesOnly(t *testing.T) {
+	setupTestDB(t)
+	const clauses = `[{"op":"in","path":"$.stat_block.offense.weapon_modes[*].damage[*].damage_type","values":["piercing","slashing"]},` +
+		`{"op":"in","path":"$.stat_block.offense.weapon_modes[*].weapon_type","values":["Melee"]}]`
+	r := newTestRouterWithS3(&mockS3{objects: map[string][]byte{
+		"wraps": []byte(`{"name":"Handwraps of Mighty Blows","stat_block":{"level":2}}`),
+		"sword": []byte(`{"name":"Longsword","stat_block":{"level":0}}`),
+		"pot": []byte(`{"name":"Weapon Potency","stat_block":{"rune":{"form":"fundamental","slot":"weapon_potency"},"variants":[
+			{"level":2,"name":"Weapon Potency (+1)","price":{"currency":"gp","value":35},"effects":[{"operation":"add_modifier",
+			"target":"$.stat_block.offense.weapon_modes[*].modifiers","modifier":{"type":"bonus","subtype":"attack","bonus_type":"item","bonus_value":1}}]}]}}`),
+		"str": []byte(`{"name":"Striking","stat_block":{"rune":{"form":"fundamental","slot":"striking"},"variants":[
+			{"level":4,"name":"Striking","price":{"currency":"gp","value":65},"effects":[{"operation":"replace",
+			"target":"$.stat_block.offense.weapon_modes[*].damage[*].dice_count","value":2}]}]}}`),
+		"wou": []byte(`{"name":"Wounding","stat_block":{"level":7,"price":{"currency":"gp","value":340},
+			"rune":{"form":"property","slot":"property","requires":` + clauses + `}}}`),
+	}})
+	insertEntry(t, "wraps", "equipment", "Handwraps of Mighty Blows", "wraps", "remastered", `{"item_category":"Worn Items"}`)
+	insertEntry(t, "other", "equipment", "Dragon Handwraps", "wraps", "remastered", `{"item_category":"Worn Items"}`)
+	insertEntry(t, "sword", "weapons", "Longsword", "sword", "remastered", `{"weapon_types":["Melee"],"damage_types":["slashing"]}`)
+	rune := func(id, name, form, slot, requires string) {
+		insertEntry(t, id, "equipment", name, id, "remastered",
+			`{"rune_form":"`+form+`","rune_slot":"`+slot+`","rune_host":"weapon","rune_requires":`+requires+`}`)
+	}
+	rune("pot", "Weapon Potency", "fundamental", "weapon_potency", `[]`)
+	rune("str", "Striking", "fundamental", "striking", `[]`)
+	rune("wou", "Wounding", "property", "property", clauses)
+	rune("ret", "Returning", "property", "property", `[{"op":"in","path":"$.stat_block.traits[*].name","values":["Thrown"]}]`)
+	rune("kin", "Kin-Warding", "property", "property", `[{"op":"in","path":"$.name","values":["Clan Dagger"]}]`)
+	rune("ran", "Ranged only", "property", "property", `[{"op":"in","path":"$.stat_block.offense.weapon_modes[*].weapon_type","values":["Ranged"]}]`)
+	insertEntry(t, "sil", "equipment", "Silver Weapon", "sil", "remastered", `{"material_use_host":"weapon"}`)
+	toEntryIDs(t)
+	const wrapsID = "eff5f97b-def5-4e93-9a58-4912f7d8343d"
+	mustExec(t, db.Global(), `UPDATE entries SET level = 2, entry_id = '`+wrapsID+`' WHERE game_id = 'wraps'`)
+
+	const entries = "/api/pfsrd2/entries/"
+	var list struct {
+		Item      struct{ Host string }
+		Runes     struct{ Fundamental, Property []struct{ Name string } }
+		Materials []any
+	}
+	w := do(r, "GET", entries+wrapsID+"/eligible", "")
+	if err := json.Unmarshal(w.Body.Bytes(), &list); err != nil {
+		t.Fatal(err)
+	}
+	if got := fmt.Sprint(list); got != "{{weapon} {[{Weapon Potency} {Striking}] [{Wounding} {Returning}]} []}" {
+		t.Errorf("eligible = %s", got)
+	}
+
+	for _, path := range []string{wrapsID + "/apply/sil", wrapsID + "/apply/kin", wrapsID + "/apply/ran", "other/apply/pot"} {
+		if w := do(r, "GET", entries+path, ""); w.Code != http.StatusConflict {
+			t.Errorf("%s: %d, want 409: %s", path, w.Code, w.Body)
+		}
+	}
+
+	doc := `{"name":"Handwraps of Mighty Blows","stat_block":{"level":2}}`
+	type result struct {
+		Item struct {
+			StatBlock struct {
+				Level   float64
+				Price   struct{ Value float64 }
+				Runes   []map[string]any
+				Offense any
+			} `json:"stat_block"`
+		}
+	}
+	apply := func(host, effect string) (res result) {
+		t.Helper()
+		w := do(r, "POST", entries+host+"/apply/"+effect, doc)
+		var raw struct{ Item json.RawMessage }
+		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &raw) != nil || json.Unmarshal(w.Body.Bytes(), &res) != nil {
+			t.Fatalf("%s: %d %s", effect, w.Code, w.Body)
+		}
+		doc = string(raw.Item)
+		return res
+	}
+	apply(wrapsID, "pot?grade=2")
+	apply(wrapsID, "str?grade=4")
+	sb := apply(wrapsID, "wou").Item.StatBlock
+	if len(sb.Runes) != 3 || sb.Price.Value != 35+65+340 || sb.Level != 7 || sb.Offense != nil {
+		t.Fatalf("stat_block = %+v, want 3 runes, 440 gp, level 7 and no offense", sb)
+	}
+	var want any
+	if err := json.Unmarshal([]byte(clauses), &want); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(sb.Runes[2]["requires"], want) {
+		t.Errorf("wounding's requires = %v", sb.Runes[2]["requires"])
+	}
+	for _, rec := range sb.Runes[:2] {
+		if _, has := rec["requires"]; has {
+			t.Errorf("%v has requires, but the rune prints none", rec["name"])
+		}
+	}
+	// A weapon's rune was checked when it was etched.
+	doc = `{"name":"Longsword","stat_block":{"level":0}}`
+	if rec := apply("sword", "wou").Item.StatBlock.Runes[0]; rec["requires"] != nil {
+		t.Errorf("a weapon's rune has requires: %v", rec)
+	}
+}
