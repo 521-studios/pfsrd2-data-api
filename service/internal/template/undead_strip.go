@@ -3,6 +3,7 @@ package template
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -119,7 +120,8 @@ func rewriteList(parent map[string]any, key string, fn func([]any) []any) {
 func gslice(v any) []any { s, _ := v.([]any); return s }
 
 // applySelectionsThenStrip applies the chosen selections, then the undead
-// strip: last, so a chosen Mindless is already on the creature.
+// strip (a chosen Mindless must be on the creature by then), then makes the
+// Recall Knowledge line follow the types that leaves.
 func applySelectionsThenStrip(creature, working, statBlock map[string]any, chosen []SelectionChoice, byID map[string]selectRef, pool, sections []any, resolver SpellResolver, missing *[]MissingRemoval) ([]PatchGroup, []string, error) {
 	applied, ids, err := applySelections(working, statBlock, chosen, byID, pool, sections, resolver, missing)
 	if err != nil {
@@ -129,7 +131,11 @@ func applySelectionsThenStrip(creature, working, statBlock map[string]any, chose
 	if err != nil {
 		return nil, nil, err
 	}
-	return append(applied, strip...), ids, nil
+	knowledge, err := knowledgePatch(creature, working, statBlock)
+	if err != nil {
+		return nil, nil, err
+	}
+	return slices.Concat(applied, strip, knowledge), ids, nil
 }
 
 // undeadStripPatch runs stripUndead when the template made a living base

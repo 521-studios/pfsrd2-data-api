@@ -1,4 +1,4 @@
-// 521-engine commit ba49b56d28043cf991580baa3959e7f1ae4679f8
+// 521-engine commit 5958b5b05f1d90842b57302b50e393cbf13acb34
 // 521-engine for goja: go run . bundle <root> in 521-engine/goja wrote this; don't edit it by hand.
 'use strict';
 const { refsOf, build } = (() => {
@@ -61,6 +61,11 @@ const entryFor = (r) => r.entry ?? (r.sources ? r : { id: `own_${String(r.id).re
 const SKIP = Symbol('skip'); // a filter value that can't be read: not checked
 // A give's record (fc82.19 c): a ref the host fetches, or { json } written in the step itself, which isn't fetched.
 const inline = (r) => r !== null && typeof r === 'object' && 'json' in r && r.lab === undefined && !composed(r);
+// A record picked on a choice with `without` (fc82.66): less those effects, by target (or '<list>:<entry id>'), those choices, and the lines that say so. A Vindicator's deity doesn't train
+// its divine skill.
+// It's there only for the archetype, so it ends with it.
+const without = (record, w) => (w === undefined ? record : { ...record, ends_with_parent: true, effects: (record.effects ?? []).filter((e) => !w.effects.some((t) => (t.endsWith('.*') ? e.target.startsWith(t.slice(0, -1)) : t === e.target || t === `${e.target}:${e.entry?.id}`))),
+  choices: (record.choices ?? []).filter((c) => !w.choices.includes(c.id)), ...(record.not_encoded ? { not_encoded: record.not_encoded.filter((l) => !l.includes(w.lines)) } : {}) });
 const givenRef = (s) => (isRef(s.params?.record) && !inline(s.params.record) ? s.params.record : undefined);
 // Each mark's kind (fc82.19, 521-Architect): rule, a departure from the book a GM may approve (red until then); ask, a
 // pick that needs the GM's say on access; fault, something wrong with the records or the build; info, nothing broken.
@@ -97,7 +102,7 @@ function refsOf(root, steps, loadRecord = () => undefined) {
   const visit = (record, ref) => {
     if (record === null || typeof record !== 'object') return;
     if (isUser(record, ref) && !checkUserRecord(record).ok) return;
-    for (const g of record.grants ?? []) {
+    for (const g of [...(record.grants ?? []), ...(record.fixes ?? [])]) {
       if (refs.has(keyOf(g.ref))) continue;
       refs.set(keyOf(g.ref), g.ref);
       visit(loadRecord(g.ref), g.ref);
@@ -205,10 +210,13 @@ function build(root, steps, loadRecord, { registry, lists = {}, userCap = USER_C
     }
     for (const g of record.grants ?? []) {
       if ((g.level ?? 0) > level) continue;
+      // under (fc82.66): given only when the record is picked on that one (a deity's Deadly Simplicity, for a Vindicator).
+      if (g.under !== undefined && apps.get(from.parent)?.record.id !== g.under) continue;
       const gpath = `${path}/${g.id}`;
       const granted = fetch(g.ref);
       if (granted === null) mark('no_such_record', { app: gpath, ref: g.ref });
       if (!granted) continue;
+      if (typeof granted.waits === 'string') { mark('bad_record', { app: gpath, message: granted.waits }); continue; }
       // A granted user record is checked as a picked one is; one that fails is marked and not applied.
       if (isUser(granted, g.ref)) {
         const { ok, errors } = checkUserRecord(granted);
@@ -236,6 +244,8 @@ function build(root, steps, loadRecord, { registry, lists = {}, userCap = USER_C
   const whyOf = (s) => (typeof s.params?.why === 'string' ? s.params.why : undefined);
   // A user record that fails checkUserRecord waits with its errors: nothing of it loads.
   const userOk = (s, record, ref) => {
+    // A record the host merged for a grade it doesn't print says why (fc82.34), however it's brought.
+    if (typeof record.waits === 'string') return wait(s, record.waits), false;
     if (!isUser(record, ref)) return true;
     const { ok, errors } = checkUserRecord(record);
     if (!ok) wait(s, `not a valid user record: ${errors.join('; ')}`);
@@ -252,10 +262,15 @@ function build(root, steps, loadRecord, { registry, lists = {}, userCap = USER_C
       if (!ref) return wait(s, 'malformed step'), false;
       const record = fetch(ref);
       if (!record) return wait(s, record === null ? 'no such record' : 'not fetched'), false;
-      // A record the host merged for a grade it doesn't print says why (fc82.34).
-      if (typeof record.waits === 'string') return wait(s, record.waits), false;
       if (!userOk(s, record, ref)) return false;
-      return addApp(s.id, record, 1, undefined, { how: 'equipped', ref, why: whyOf(s) }) || capped();
+      // for (fc82.75): the application that wears it, one whose record says wears. Only a record with a companion block can be worn
+      // so. Without for, one is only carried: its {for} effects don't count, and its unworn line says so.
+      const wearer = s.params.for;
+      if (wearer === undefined) return addApp(s.id, record.companion ? { ...record, effects: (record.effects ?? []).filter((e) => !String(e.target).includes('{for}')), ...(record.unworn ? { not_encoded: [...(record.not_encoded ?? []), record.unworn] } : {}) } : record, 1, undefined, { how: 'equipped', ref, why: whyOf(s) }) || capped();
+      if (typeof wearer !== 'string' || wearer === '') return wait(s, 'malformed step'), false;
+      if (!record.companion) return wait(s, 'for is not supported yet for this item'), false;
+      if (apps.get(wearer)?.record.wears !== true) return wait(s, 'no such companion'), false;
+      return addApp(s.id, { ...record, effects: filled(record.effects ?? [], '{for}', wearer) }, 1, undefined, { how: 'equipped', ref, for: wearer, why: whyOf(s) }) || capped();
     }
     if (s.kind === 'give') {
       // { level?, why?, record }: a record put on the character without a slot. Its application is the step id.
@@ -304,7 +319,7 @@ function build(root, steps, loadRecord, { registry, lists = {}, userCap = USER_C
       const record = fetch(pick);
       if (!record) return wait(s, record === null ? 'no such record' : 'not fetched'), false;
       if (!userOk(s, record, pick)) return false;
-      return addApp(s.id, record, at, undefined, { how: 'picked', ref: pick, slot, via: choice, parent: path, why: whyOf(s) }) || capped();
+      return addApp(s.id, without(record, choice.without), at, undefined, { how: 'picked', ref: pick, slot, via: choice, parent: path, why: whyOf(s) }) || capped();
     }
     if (typeof pick.value !== 'string' || !NAME.test(pick.value)) return wait(s, 'not a valid name'), false;
     // An entry a pick adds takes the list's printed name, or its option's, if it has one (fc82.1).
@@ -345,6 +360,26 @@ function build(root, steps, loadRecord, { registry, lists = {}, userCap = USER_C
     picks.push({ step: s, slot, choice, app: path, value: pick.value, level: at, effects, ...(typeof named === 'string' ? { name: named } : {}) });
     return true;
   };
+  // fixes (fc82.66, class archetypes): { id, slot, ref } on a record picked on another: that one's choice at slot (its path from there,
+  // 'hunters-edge/edge') takes ref, unless a person answers it. Their own answer stays, and is marked if it's another record.
+  // One given without a slot is on the application with the choice it would answer (the class).
+  const homeOf = (path) => {
+    const { record, from } = apps.get(path);
+    return from.parent ?? (record.drops || record.fixes ? [...apps].filter(([, a]) => a.record.choices?.some((c) => c.from?.type === record.type)).map(([p]) => p).sort()[0] : undefined);
+  };
+  const settled = new Map(); // slot -> { app, by, ref }
+  const fix = () => [...apps].flatMap(([by, { record }]) => (record.fixes && homeOf(by) !== undefined ? record.fixes.map((f) => ({ by, f, slot: `${homeOf(by)}/${f.slot}` })) : [])).filter(({ by, f, slot }) => {
+    if (settled.has(slot)) return false;
+    const [path, id] = slotOf(slot);
+    const c = apps.get(path)?.record.choices?.find((x) => x.id === id);
+    if (!c || (c.level ?? 0) > level) return false;
+    const answered = on.some((s) => s.kind === 'choice' && s.params?.slot === slot);
+    const record = answered ? undefined : fetch(f.ref);
+    if (record === null) mark('no_such_record', { app: `${by}/${f.id}`, ref: f.ref });
+    if (!answered && record === undefined) return false;
+    settled.set(slot, { by, ref: f.ref, ...(record ? { app: `${by}/${f.id}` } : {}) });
+    return record ? addApp(`${by}/${f.id}`, record, Math.max(c.level ?? 0, apps.get(path).level), undefined, { how: 'granted', ref: f.ref, slot, via: choiceAt(path, c), parent: path, fixed: by }) : false;
+  }).length > 0;
   const superseded = (s) => s.kind === 'choice' && s.params?.slot === 'root/level' && levelSteps.includes(s) && s !== top;
   let waiting = on.filter((s) => !superseded(s));
   for (const s of on) if (!waiting.includes(s)) status.set(s.id, { status: 'applied' });
@@ -378,7 +413,7 @@ function build(root, steps, loadRecord, { registry, lists = {}, userCap = USER_C
     kept.push(s);
     return true;
   }).length > 0;
-  do pass(); while (answer());
+  do pass(); while (answer() || fix());
   // An answer that could never apply (a value no node takes) is the record's fault; one whose pick isn't made yet waits.
   const pending = new Map(); // slot -> answers still to come from the granting slot
   for (const { s, app, from } of promised) {
@@ -389,23 +424,26 @@ function build(root, steps, loadRecord, { registry, lists = {}, userCap = USER_C
 
   // repeated: every copy of a record past what its `repeatable` allows, in load order (level, then path): true is
   // any number, a number that many copies (fc82.39: "up to three times"), anything else one.
+  // same_as (fc82.63): two records that are one thing to a person, a feat's older and newer version, count as one.
+  const sameAs = (record) => record.same_as ?? record.id;
   // A record a grant gives with shown_while waits for the graph: hidden, the grant is no copy (fc82.54: a Warpriest's Deadly
   // Simplicity, when the favored weapon is martial).
-  const shy = new Set([...apps.values()].filter((a) => typeof a.from.via?.shown_while === 'string').map((a) => a.record.id));
+  const shy = new Set([...apps.values()].filter((a) => typeof a.from.via?.shown_while === 'string').map((a) => sameAs(a.record)));
   // Equipped items aren't counted: owning two daggers isn't a rules problem.
   // Nor are prepared spells, since one can fill two slots, or spells learned at a rank: Fear at 1st and at 3rd are two, and adds (below) marks the same one twice.
   const equipped = new Set(on.filter((s) => s.kind === 'equip').map((s) => s.id));
   const markCopies = (counts) => {
     const copies = new Map();
-    for (const [path, a] of [...apps].filter(([, a]) => counts(a)).sort(([p, a], [q, b]) => a.level - b.level || cmp(p, q))) {
-      if (!equipped.has(path) && a.from.via?.adds?.rank === undefined && !a.from.via?.prepares) copies.set(a.record.id, [...(copies.get(a.record.id) ?? []), path]);
+    for (const [path, a] of [...apps].filter(([p, a]) => counts(a) && !crossed.get(p)?.whole && !ended(p) && !dropped(p)).sort(([p, a], [q, b]) => a.level - b.level || cmp(p, q))) {
+      if (!equipped.has(path) && a.from.via?.adds?.rank === undefined && !a.from.via?.prepares) copies.set(sameAs(a.record), [...(copies.get(sameAs(a.record)) ?? []), path]);
     }
-    for (const [record, [first, ...rest]] of copies) {
-      const r = apps.get(first).record.repeatable;
-      for (const path of rest.slice(r === true ? Infinity : Number.isInteger(r) && r > 1 ? r - 1 : 0)) mark('repeated', { app: path, record, first });
+    for (const [first, ...rest] of copies.values()) {
+      // Of two versions, the one that allows more counts, whichever was taken first.
+      const allow = [first, ...rest].map((p) => apps.get(p).record.repeatable);
+      const r = allow.includes(true) || Math.max(1, ...allow.filter(Number.isInteger));
+      for (const path of rest.slice(r === true ? Infinity : r - 1)) mark('repeated', { app: path, record: apps.get(path).record.id, first });
     }
   };
-  markCopies((a) => !shy.has(a.record.id));
 
   // Crossed out (fc82.20, labs.md §5): an application that was granted, picked or given, whole or one line of its record.
   // The application stays, with its choices, answers and grants; only its own effects stop counting, before the user
@@ -434,8 +472,73 @@ function build(root, steps, loadRecord, { registry, lists = {}, userCap = USER_C
     crossings.push({ step: s.id, app, ...(line !== undefined ? { line, effects } : {}) });
     mark('crossed_out', { step: s.id, app, ...(effects ? { effects } : {}) });
   }
+  // ends_with_parent (fc82.76, fc82.80): a record that ends when what gave it is crossed out whole, or has itself ended: a companion with
+  // the feat it's all of, its type with the companion.
+  // What a class archetype fixes ends with the archetype (fc82.66).
+  const ended = (app) => {
+    const a = apps.get(app);
+    // What was given or picked on one that ends so goes with it, as a value picked there does.
+    const by = a?.from.fixed ?? (a?.record.ends_with_parent === true || (['granted', 'picked'].includes(a?.from.how) && apps.get(a.from.parent)?.record.ends_with_parent === true) ? a.from.parent : undefined);
+    if (by !== undefined) return crossed.get(by)?.whole === true || ended(by) || dropped(by);
+    // What an ended record gave, and what was picked on it, ends with it (a fixed dedication's Toughness). A person's cross-out of a record
+    // leaves what it gave, unless it's ends_with_parent.
+    return ['granted', 'picked'].includes(a?.from.how) && ended(a.from.parent);
+  };
+  // drops (fc82.66): the parts of what a record is picked on that it replaces: { grant } by the grant's id, or { effects } by their targets (a grant's, with both),
+  // with the part's name. A dropped grant, and what it grants, has no effects and no slots. It's a rule, not a cross-out, so nothing is
+  // marked. One that names nothing there does nothing (a Vindicator on another class, which is marked for that): a test checks each against its own class.
+  const droppedOf = new Map(); // app -> true, or the Set of its dropped effects
+  const replaced = []; // { by, app, name, effects? }
+  // { choice: '<id>' }, on the record or with grant on that grant: the slot isn't open. An answer someone gives it stays and is marked, but
+  // with gives: true it has no effects, since the archetype gives every option (Acrobatics and Athletics).
+  const closed = new Map(); // slot -> { reason, gives? }
+  // { at: '<slot>' }, as fixes write it: those of the record picked there (a patron's lesson), and of one given without a slot that
+  // the choice there is for.
+  const pickedAt = (slot) => {
+    const [path, id] = slotOf(slot);
+    const from = apps.get(path)?.record.choices?.find((c) => c.id === id)?.from;
+    const fits = (record) => typeof from?.type === 'string' && ['type', 'class', 'kind'].every((k) => from[k] === undefined || from[k] === record[k]);
+    return [...apps].filter(([, a]) => a.from.slot === slot || (a.from.how === 'given' && fits(a.record))).map(([p]) => p).sort(cmp);
+  };
+  const dropped = (app) => droppedOf.get(app) === true || (apps.get(app)?.from.how === 'granted' && apps.get(app).from.fixed === undefined && dropped(apps.get(app).from.parent));
+  for (const [by, { record }] of [...apps].sort(([p], [q]) => cmp(p, q))) {
+    const home = record.drops ? homeOf(by) : undefined;
+    if (home === undefined || crossed.get(by)?.whole || crossed.get(home)?.whole || ended(by)) continue;
+    for (const [d, app] of record.drops.flatMap((x) => (x.at !== undefined ? pickedAt(`${home}/${x.at}`) : [x.grant !== undefined ? `${home}/${x.grant}` : home]).map((app) => [x, app]))) {
+      if (!apps.has(app)) continue;
+      if (d.choice !== undefined) {
+        if (!apps.get(app).record.choices?.some((c) => c.id === d.choice)) continue;
+        closed.set(`${app}/${d.choice}`, { reason: `${record.name} replaces ${d.name}`, gives: d.gives === true });
+        replaced.push({ by, app, name: d.name });
+        continue;
+      }
+      if (d.effects === undefined) { droppedOf.set(app, true); replaced.push({ by, app, name: d.name }); continue; }
+      const effects = (apps.get(app).record.effects ?? []).flatMap((e, i) => (d.effects.includes(e.target) ? [i] : []));
+      if (!effects.length) continue;
+      if (droppedOf.get(app) !== true) droppedOf.set(app, new Set([...(droppedOf.get(app) ?? []), ...effects]));
+      replaced.push({ by, app, name: d.name, effects });
+    }
+  }
+  // instead: '<choice id>' on a grant (fc82.66: "You gain the Toughness general feat. If you already have this feat, you gain another"): with
+  // the same record there already, no later, the grant isn't given. Otherwise that choice of the granting record isn't open.
+  for (const [path, { record, level: at, from }] of [...apps].filter(([, a]) => a.from.how === 'granted' && a.from.via?.instead !== undefined).sort(([p], [q]) => cmp(p, q))) {
+    if (ended(path) || dropped(path)) continue;
+    const slot = `${from.parent}/${from.via.instead}`;
+    const had = [...apps].some(([p, a]) => p !== path && a.from.slot !== slot && sameAs(a.record) === sameAs(record) && a.level <= at && !crossed.get(p)?.whole && !ended(p) && !dropped(p));
+    if (had) droppedOf.set(path, true);
+    else closed.set(slot, { reason: `only if you already have ${record.name}` });
+  }
+  // once: true on a grant (fc82.95: "If you were already trained in Warfare Lore, you become trained in a Lore skill of your choice"): not
+  // given when the same record, with the same answers, came at an earlier level. One crossed out still counts, since its answers do.
+  for (const [path, { record, level: at, from }] of [...apps].filter(([, a]) => a.from.how === 'granted' && a.from.via?.once === true)) {
+    const same = ([p, a]) => p !== path && sameAs(a.record) === sameAs(record) && a.level < at && !ended(p) && !dropped(p)
+      && Object.entries(from.via.answers ?? {}).every(([cid, x]) => picks.some((k) => k.app === p && k.choice.id === cid && k.value === (isObj(x) ? x.value : x)));
+    if (!ended(path) && !dropped(path) && [...apps].some(same)) droppedOf.set(path, true);
+  }
+  markCopies((a) => !shy.has(sameAs(a.record))); // here, since a grant an archetype drops is no copy
   const crossedOut = (app, record) => {
-    const c = crossed.get(app);
+    const gone = droppedOf.get(app);
+    const c = ended(app) || dropped(app) ? { whole: true, lines: new Set() } : gone ? { ...crossed.get(app), lines: new Set([...gone, ...(crossed.get(app)?.lines ?? [])]) } : crossed.get(app);
     if (!c) return undefined;
     return new Set((record.effects ?? []).flatMap((e, i) => (c.lines.has(i) || (c.whole && !(typeof e?.target === 'string' && e.target.includes('{app}'))) ? [i] : [])));
   };
@@ -457,8 +560,10 @@ function build(root, steps, loadRecord, { registry, lists = {}, userCap = USER_C
     unlisted.set(app, [...new Set([...(unlisted.get(app) ?? []), `The host's ${c.list} list has no category for ${c.id}, so what depends on it isn't on the sheet`])]);
     return false;
   };
+  // if_on: ['<record id>', …] (fc82.66): the effect counts only with all of those records on the character, not crossed out; if_off, with none.
+  const onSheet = new Set([...apps].filter(([p]) => !crossed.get(p)?.whole && !ended(p) && !dropped(p)).map(([, a]) => a.record.id));
   const outOf = (app, record) => {
-    const gone = (record.effects ?? []).flatMap((e, i) => ((e?.unless !== undefined && swapped.has(`${app}/${e.unless}`)) || (e?.if_listed !== undefined && !listedAs(app, e.if_listed)) ? [i] : []));
+    const gone = (record.effects ?? []).flatMap((e, i) => ((e?.unless !== undefined && swapped.has(`${app}/${e.unless}`)) || (e?.if_listed !== undefined && !listedAs(app, e.if_listed)) || (e?.if_on !== undefined && !e.if_on.every((x) => onSheet.has(x))) || (e?.if_off !== undefined && e.if_off.some((x) => onSheet.has(x))) ? [i] : []));
     return gone.length ? new Set([...gone, ...(crossedOut(app, record) ?? [])]) : crossedOut(app, record);
   };
   // adds (fc82.42): a choice or grant that puts its record on a list, a spell in a spellbook; { list, rank } for one learned at a
@@ -466,7 +571,7 @@ function build(root, steps, loadRecord, { registry, lists = {}, userCap = USER_C
   // same id), or of one a record's own effect gives, is marked repeated and adds nothing: the first one's entry stays.
   const added = new Map(); // app -> its record with that entry
   const has = new Map(); // list and entry id -> the first app that adds it
-  const adding = [...apps].filter(([p, a]) => a.from.via?.adds !== undefined && !crossed.get(p)?.whole)
+  const adding = [...apps].filter(([p, a]) => a.from.via?.adds !== undefined && !crossed.get(p)?.whole && !ended(p) && !dropped(p))
     .sort(([p, a], [q, b]) => (a.from.via.daily === true) - (b.from.via.daily === true) || a.level - b.level || cmp(p, q)); // a day's pick after the lasting ones
   const addsTo = ({ adds }) => (adds === Object(adds) ? adds : { list: adds });
   const onto = new Set(adding.map(([, a]) => addsTo(a.from.via).list));
@@ -478,8 +583,9 @@ function build(root, steps, loadRecord, { registry, lists = {}, userCap = USER_C
     });
   }
   for (const [path, { record, from }] of adding) {
-    const { list, rank: at, unranked } = addsTo(from.via);
-    const e = entryFor(record);
+    const { list, rank: at, unranked, entry: more } = addsTo(from.via);
+    // entry: fields the choice puts on it (fc82.64: a warden spell's class and block); {id} in its id is the record's own.
+    const e = { ...entryFor(record), ...more, ...(typeof more?.id === 'string' ? { id: fill(more.id, '{id}', entryFor(record).id) } : {}) };
     // 'own': the spell's own rank; one with the trait unranked names (a cantrip) keeps its plain id.
     const rank = at !== 'own' ? at : [e.traits].flat().includes(unranked) ? undefined : e.level;
     const entry = { ...e, ...(rank === undefined ? {} : { id: `${e.id}_${rank}`, level: rank, own_level: e.level }), ref: from.ref };
@@ -493,8 +599,9 @@ function build(root, steps, loadRecord, { registry, lists = {}, userCap = USER_C
     ...[...apps].map(([path, { record, level: at, user }]) => ({ app: path, level: at, obj: added.get(path) ?? record, user, crossed: outOf(path, record) })),
     ...expansions.values(),
     ...picks.map((p) => ({ app: p.step.id, level: p.level, obj: { id: apps.get(p.app).record.id, effects: p.effects }, user: apps.get(p.app).user,
-      // Nobody can change a grant's answer, so it goes when what it answers is crossed out whole; a person's pick stays (fc82.39).
-      ...(p.step.grant !== undefined && crossed.get(p.app)?.whole ? { crossed: new Set(p.effects.map((_, i) => i)) } : {}) })),
+      // Nobody can change a grant's answer, so it goes when what it answers is crossed out whole; a person's pick stays (fc82.39),
+      // unless what it answers ends with its parent: that's all of one thing (fc82.60, a familiar's aquatic form). What has ended has no answers.
+      ...((p.step.grant !== undefined && crossed.get(p.app)?.whole) || dropped(p.app) || ended(p.app) || closed.get(p.slot)?.gives || (apps.get(p.app).record.ends_with_parent === true && crossed.get(p.app)?.whole) ? { crossed: new Set(p.effects.map((_, i) => i)) } : {}) })),
   ];
   // User effects across the build (doc 14 §7), under four caps: effects; effects that read (a from), whose chains and
   // cycles cost the most; effect-node pairs once wildcards are matched, counted without building them (521-Architect);
@@ -684,7 +791,7 @@ function build(root, steps, loadRecord, { registry, lists = {}, userCap = USER_C
   }
   // Every node resolves now, so whether a grant is hidden can be read (a homemade cycle on unarmed.fist would throw before).
   const hidden = ({ from: { via } }) => typeof via?.shown_while === 'string' && !(numbers.has(via.shown_while) && graph.resolve(via.shown_while) > 0);
-  markCopies((a) => shy.has(a.record.id) && !hidden(a));
+  markCopies((a) => shy.has(sameAs(a.record)) && !hidden(a));
   for (const [app, { path, effects }] of [...cycles].sort(([a], [b]) => cmp(a, b))) mark('cycle', { app, effects: [...effects].sort((a, b) => a - b), path });
   const values = graph.resolveAll();
 
@@ -710,7 +817,7 @@ function build(root, steps, loadRecord, { registry, lists = {}, userCap = USER_C
     const v = read({ slot }, c?.node);
     return v === undefined ? undefined : Math.max(c.min ?? 0, v + (c.plus ?? 0));
   })());
-  const slots = [...apps].flatMap(([path, { record }]) => (record.choices ?? []).filter((c) => (c.level ?? 0) <= level).map((c) => [`${path}/${c.id}`, choiceAt(path, c)]));
+  const slots = [...apps].filter(([path]) => !dropped(path) && !ended(path)).flatMap(([path, { record }]) => (record.choices ?? []).filter((c) => (c.level ?? 0) <= level).map((c) => [`${path}/${c.id}`, choiceAt(path, c)]));
   const pools = new Map(); // pool node -> applied steps across its choices
   const counts = new Map();
   // distinct: true is one slot's own; a string is a group, every choice with that string across the build (fc82.45:
@@ -732,7 +839,11 @@ function build(root, steps, loadRecord, { registry, lists = {}, userCap = USER_C
     // Print gives the answer, so it isn't checked against the list (a granted Lore on Assurance).
     for (const s of got) {
       if (s.grant !== undefined) continue;
-      const why = offList(c, s.params.pick, slot);
+      const by = settled.get(slot);
+      const must = by && !crossed.get(by.by)?.whole && !dropped(by.by);
+      const same = must && !('value' in s.params.pick) && entryOf(s.params.pick) === entryOf(by.ref);
+      const why = same ? undefined : offList(c, s.params.pick, slot) ?? (must ? { reason: `${apps.get(by.by).record.name} gives ${by.ref.name}` } : undefined)
+        ?? (closed.has(slot) ? { reason: closed.get(slot).reason } : undefined);
       if (why) mark('off_list', { step: s.id, slot, ...why });
     }
   }
@@ -751,7 +862,8 @@ function build(root, steps, loadRecord, { registry, lists = {}, userCap = USER_C
   // A value pick that gives only ranks something else already gives (fc82.44) is marked nothing_new, and stays applied:
   // the character would have the same without it. The newest pick is tried first, against what's left, so of two alike
   // one is marked, whatever the stored order. A rank gives nothing if the rank before its level, increases included, or
-  // another grant at its level is as high. A not_distinct pick has its mark already.
+  // another grant at its level is as high. A not_distinct pick has its mark already. An effect with tally: true only notes that
+  // the pick was made, so it isn't something the pick gives.
   const sourceOf = (p) => `${apps.get(p.app).record.id}@${p.step.id}`;
   const spare = new Set(picks.filter((p) => repeats.has(p.step.id)).map(sourceOf));
   const rankBefore = (lines, base, at) => [...new Set(lines.map((m) => m.level ?? 0))].filter((l) => l < at).sort((a, b) => a - b)
@@ -768,7 +880,7 @@ function build(root, steps, loadRecord, { registry, lists = {}, userCap = USER_C
     return rankLines.get(node);
   };
   for (const p of picks.filter((x) => x.step.grant === undefined && !repeats.has(x.step.id)).sort((a, b) => cmp(b.step.id, a.step.id))) {
-    const live = p.effects.filter((e) => inForce(e, p.level));
+    const live = p.effects.filter((e) => inForce(e, p.level) && e.tally !== true);
     if (!live.length || !live.every((e) => e.op === 'rank' && Object.hasOwn(values, e.target))) continue;
     const me = sourceOf(p);
     const by = new Set();
@@ -795,7 +907,7 @@ function build(root, steps, loadRecord, { registry, lists = {}, userCap = USER_C
   // nothing_new. over_rank: a choice's rank_levels is the lowest level its increases may reach a rank at ({ 3: 7, 4: 15 }).
   const stepOf = new Map(picks.map((p) => [sourceOf(p), p.step.id]));
   for (const p of picks.filter((x) => x.step.grant === undefined).sort((a, b) => cmp(a.step.id, b.step.id))) {
-    const live = p.effects.filter((e) => inForce(e, p.level));
+    const live = p.effects.filter((e) => inForce(e, p.level) && e.tally !== true);
     if (!live.some((e) => e.op === 'increase')) continue;
     const me = sourceOf(p);
     const by = new Set();
@@ -885,10 +997,12 @@ function build(root, steps, loadRecord, { registry, lists = {}, userCap = USER_C
           return { reason: `${c.access ? ASK : 'not in options'}${nothing ? '; it changes nothing' : ''}` };
         }
         // An option { id, when: { node, min?, max? } } is on the list while the node is within the inclusive range
-        // (fc82.6.1); access doesn't reach it. A missing node is bad_reference, and the when isn't checked.
+        // (fc82.6.1); the choice's access doesn't reach it. A missing node is bad_reference, and the when isn't checked.
         const w = typeof opt === 'object' ? opt.when : undefined;
         const at = w ? lasting(c, w.node, slot) : undefined;
         if (at !== undefined && ((w.min !== undefined && at < w.min) || (w.max !== undefined && at > w.max))) return { reason: typeof w.off === 'string' ? w.off : 'not in options' }; // off: the mark's words for a person
+        // An option's own access (fc82.59): an uncommon one is on the list and the GM's to allow, as a filter's access is.
+        if (opt.access) return { reason: `${ASK}: ${[opt.access].flat().join(', ')}`, ask: true };
       }
       // The choice's own when (fc82.45), its node filled with the pick: "a skill you're trained in".
       if (c.when) {
@@ -923,7 +1037,7 @@ function build(root, steps, loadRecord, { registry, lists = {}, userCap = USER_C
         const fails = Array.isArray(want) ? want.map((g) => filterFails(g, record, slot)) : undefined;
         if (fails?.every(Boolean)) {
           ask = fails.find((x) => x.ask);
-          if (!ask) return { reason: 'no filter in any holds' };
+          if (!ask) return { reason: fails[0]?.reason ?? 'no filter in any holds' }; // the first is the usual one
         }
       } else if (k === 'type') {
         const t = v(want);
@@ -949,9 +1063,10 @@ function build(root, steps, loadRecord, { registry, lists = {}, userCap = USER_C
         }
       } else if (k === 'not_on_list') {
         // { list, off }: that list has no entry for it from another choice, at any rank (Esoteric Polymath's spell of the day).
-        const id = entryFor(record).id;
+        // An entry may name the record itself, by its own id (fc82.66: the feats a class archetype disallows).
+        const ids = [entryFor(record).id, record.id];
         const there = graph.lists().includes(want?.list) ? graph.explain(want.list).resolved : read({ slot }, want?.list) ?? [];
-        const others = there.length ? there.filter((e) => String(e.id).replace(/_\d+$/, '') === id && e.sources.some((s) => apps.get(owner.get(s)?.app)?.from.slot !== slot)) : [];
+        const others = there.length ? there.filter((e) => ids.includes(String(e.id).replace(/_\d+$/, '')) && e.sources.some((s) => apps.get(owner.get(s)?.app)?.from.slot !== slot)) : [];
         if (others.length) return { reason: typeof want.off === 'string' ? want.off : `on list ${want.list}` };
       } else if (k === 'access') {
         continue; // last, below
@@ -962,6 +1077,15 @@ function build(root, steps, loadRecord, { registry, lists = {}, userCap = USER_C
         // empty: what to say while the list is empty, in the system's words.
         if (!ids.length) return { reason: typeof want.empty === 'string' ? want.empty : `${want.list} is empty` };
         if (!ids.some((t) => traits.includes(t))) return { reason: `has no trait of ${want.list}` };
+      } else if (k === 'no_trait') {
+        // { list, off? }: none of the record's traits is an entry of the list (fc82.66: an element outside your philosophy).
+        const held = graph.lists().includes(want?.list) ? graph.explain(want.list).resolved.map((e) => e.id) : read({ slot }, want?.list) ?? [];
+        const has = [held].flat().filter((t) => traits.includes(t));
+        if (has.length) return { reason: typeof want.off === 'string' ? want.off : `has traits ${has.join(', ')}` };
+      } else if (k === 'when') {
+        // { node, min?, max?, off? }: the filter holds only while the node is in that range, so a branch of any can wait on it (fc82.66).
+        const at = read({ slot }, want?.node);
+        if ((want?.min !== undefined && at < want.min) || (want?.max !== undefined && at > want.max)) return { reason: typeof want.off === 'string' ? want.off : `needs ${want.node}` };
       } else if (k === 'names') {
         // One of these printed names (fc82.38: "Assurance or Quick Repair", a background's feat choice).
         if (!Array.isArray(want) || !want.includes(record.name)) return { reason: `not ${Array.isArray(want) ? want.join(' or ') : 'a listed name'}` };
@@ -975,7 +1099,7 @@ function build(root, steps, loadRecord, { registry, lists = {}, userCap = USER_C
       } else if (k === 'level') {
         const l = record.level ?? 0;
         const [min, max] = [v(want?.min, true), v(want?.max, true)];
-        if ((min !== undefined && min !== SKIP && l < min) || (max !== undefined && max !== SKIP && l > max)) return { reason: `level ${l} is outside ${JSON.stringify(want)}` };
+        if ((min !== undefined && min !== SKIP && l < min) || (max !== undefined && max !== SKIP && l > max)) return { reason: `level ${l} is outside ${JSON.stringify({ ...(min === undefined || min === SKIP ? {} : { min }), ...(max === undefined || max === SKIP ? {} : { max }) })}` };
       } else return { reason: `unknown filter field ${k}` };
     }
     if (off !== undefined) return { reason: `${off}, ask your GM`, ask: true };
@@ -1036,10 +1160,11 @@ function build(root, steps, loadRecord, { registry, lists = {}, userCap = USER_C
   }
 
   // Open: each slot that exists with fewer answers than its count, and with some of its pool left.
+  const answeredBy = (slot) => { const f = settled.get(slot); return f?.app !== undefined && !ended(f.app) ? 1 : 0; };
   const open = [
     ...(top ? [] : ['root/level']),
     // An optional choice (fc82.6: alternate boosts, voluntary flaws) is never waiting on an answer.
-    ...slots.filter(([slot, c]) => slot !== 'root/level' && !c.optional && (answers.get(slot)?.length ?? 0) + (pending.get(slot) ?? 0) < (counts.get(slot) ?? 0)
+    ...slots.filter(([slot, c]) => slot !== 'root/level' && !c.optional && !closed.has(slot) && (answers.get(slot)?.length ?? 0) + (pending.get(slot) ?? 0) + answeredBy(slot) < (counts.get(slot) ?? 0)
       && (c.pool === undefined || (left.get(c.pool) ?? 0) > 0)).map(([slot]) => slot),
   ];
 
@@ -1050,7 +1175,9 @@ function build(root, steps, loadRecord, { registry, lists = {}, userCap = USER_C
     level,
     // user: a person's own record (doc 14 §7), whose json is theirs, not print's (fc82.31).
     applications: [...apps].map(([path, { record, level: at, from, user }]) => ({ path, record, level: at,
-      ...Object.fromEntries(Object.entries(from).filter(([, v]) => v !== undefined)), ...(user ? { user: true } : {}) })),
+      ...Object.fromEntries(Object.entries(from).filter(([, v]) => v !== undefined)), ...(user ? { user: true } : {}), ...(ended(path) || dropped(path) ? { ended: true } : {}) })), // ended: count it as crossed out (ends_with_parent, or dropped)
+    // What a class archetype replaced (drops), for a host to say so: { by, app, name, effects? }.
+    ...(replaced.length ? { replaced } : {}),
     // Each application's printed rules its record leaves out (doc 14 §6), for a host to show beside the character.
     not_encoded: [...apps].map(([path, { record }]) => ({ app: path, record: record.id, rules: [...(Array.isArray(record.not_encoded) ? record.not_encoded : []), ...(unlisted.get(path) ?? [])] })).filter((x) => x.rules.length),
     // One a grant answered (fc82.39) has the grant's path in place of a step.
@@ -1073,7 +1200,7 @@ return { refsOf, build };
 const { damageFormula, appendSegment, switchKey, DAG } = (() => {
 // Number nodes, damage nodes, typed modifiers, data-driven stacking, explain().
 // Modifier values are static (`value`), read another node (`from`), or come from a vetted
-// compute module (`compute`: a function of { graph, args }, where graph.resolve(name) reads a node and args are the
+// compute module (`compute`: a function of { graph, target, args }, where graph.resolve(name) reads a node and args are the
 // effect's own). A node with data.fold 'rank' is a proficiency rank (doc 14 §3): it takes only ops rank and increase,
 // folded level by level. A failed resolve throws an Error with a code: 'cycle' (path, and the source that reads each
 // next node), 'missing_node' (a node a modifier reads; by names that modifier) or 'unknown_node'. A loaded effect is
@@ -1132,6 +1259,7 @@ class DAG {
   #nodes = new Map();
   #modifiers = [];
   #rules = new Map();
+  #limits = new Map(); // bonus type -> { on, max?, reason }: where its bonuses count (fc82.75)
   #damage = new Map();
   #lists = new Set(); // list nodes (fc82.2): named entries, such as a character's languages, traits and senses
   #appends = [];
@@ -1340,7 +1468,7 @@ class DAG {
   // place when list `in` has an entry with id `has` ('or darkvision if your ancestry already has low-light vision').
   // situation: a label like against, for a place or a moment rather than a foe ('in forests'), printed as written with no
   // "vs." (fc82.19). It works as against does, and an effect has one or the other.
-  addModifier({ source, target, op = 'add', value, from, compute, module, args, bonus_type, where, against: vs, situation, level, effect, entry, instead, id, temporary }) {
+  addModifier({ source, target, op = 'add', value, from, compute, module, args, bonus_type, where, against: vs, situation, level, effect, entry, instead, id, temporary, specific }) {
     this.#changed();
     if (situation !== undefined && vs !== undefined) throw new Error(`modifier ${source} on ${target}: against or situation, not both`);
     const against = situation ?? vs;
@@ -1382,7 +1510,7 @@ class DAG {
     if (where !== undefined && !(isObject(where) && Object.values(where).every((v) => ['string', 'number', 'boolean'].includes(typeof v)))) {
       throw new Error(`modifier ${source} on ${target}: where must be an object of strings, numbers or booleans`);
     }
-    this.#push({ source, target, op, value, from, compute, module, args: args && frozen(copy(args)), bonus_type, where: copy(where), against, situation: situated, level, effect });
+    this.#push({ source, target, op, value, from, compute, module, args: args && frozen(copy(args)), bonus_type, where: copy(where), against, situation: situated, level, effect, ...(specific ? { specific: true } : {}) });
   }
 
   #addEntry({ source, target, op, value, from, compute, bonus_type, against, level, effect, entry, instead, where }) {
@@ -1579,9 +1707,12 @@ class DAG {
     const saved = whole
       ? [new Map(this.#nodes), [...this.#modifiers], new Map(this.#rules), new Map(this.#damage), [...this.#appends], new Set(this.#lists)]
       : [this.#modifiers.length, new Map(this.#rules), new Set(Object.keys(obj.nodes ?? {}).filter((n) => this.#nodes.has(n) || this.#lists.has(n)))];
+    const limits = this.#limits;
+    if (obj.limits !== undefined) this.#limits = new Map(limits);
     try {
       this.#load(obj, registry, app === undefined ? obj.id : `${obj.id}@${app}`, level, fill);
     } catch (err) {
+      this.#limits = limits;
       if (whole) [this.#nodes, this.#modifiers, this.#rules, this.#damage, this.#appends, this.#lists] = saved;
       else {
         for (const name of Object.keys(obj.nodes ?? {})) if (!saved[2].has(name)) this.#nodes.delete(name) || this.#lists.delete(name);
@@ -1603,6 +1734,13 @@ class DAG {
         throw new Error(`${obj.id}: stacking rule for ${type} conflicts with one already registered`);
       }
     }
+    for (const [type, limit] of Object.entries(obj.limits ?? {})) {
+      if (this.#limits.has(type)) throw new Error(`${obj.id}: a limit on ${type} is already registered`);
+      if (!isObject(limit) || !Array.isArray(limit.on) || !limit.on.every((t) => typeof t === 'string') || typeof limit.reason !== 'string' || (limit.max !== undefined && !(isObject(limit.max) && Object.values(limit.max).every(Number.isFinite)))) {
+        throw new Error(`${obj.id}: a limit on ${type} needs on (node names), a reason, and max (numbers by node) if any`);
+      }
+      this.#limits.set(type, limit);
+    }
     for (const [name, node] of Object.entries(obj.nodes ?? {})) {
       if (this.#nodes.has(name) || this.#lists.has(name)) throw new Error(`${obj.id}: node ${name} already exists`);
       this.addNode(name, node);
@@ -1618,7 +1756,7 @@ class DAG {
       // An append has no level: it adds a damage component, which no fold reads.
       const at = e.op === 'append' || (level === undefined && e.level === undefined) ? undefined : Math.max(level ?? 0, e.level ?? 0);
       const args = e.args === undefined ? undefined : JSON.parse(JSON.stringify(e.args), (k, v) => fill(v));
-      const m = { source, target: fill(e.target), op: e.op, value: e.value, from: fill(e.from), args, bonus_type: e.bonus_type, where: e.where, against: e.against, situation: e.situation, temporary: e.temporary, level: at, effect: e.op === 'append' ? undefined : i, ...(e.op === 'append' && e.id !== undefined ? { id: e.id } : {}) };
+      const m = { source, target: fill(e.target), op: e.op, value: e.value, from: fill(e.from), args, bonus_type: e.bonus_type, where: e.where, against: e.against, situation: e.situation, temporary: e.temporary, specific: e.specific, level: at, effect: e.op === 'append' ? undefined : i, ...(e.op === 'append' && e.id !== undefined ? { id: e.id } : {}) };
       if (e.entry !== undefined || e.instead !== undefined) Object.assign(m, { entry: e.entry, instead: e.instead && { ...e.instead, in: fill(e.instead.in) }, level: undefined });
       if (e.compute !== undefined) {
         if (!registry) throw new Error(`${obj.id}: compute needs a registry`);
@@ -1688,9 +1826,15 @@ class DAG {
       if (seen.has(n)) return;
       seen.add(n);
       if (this.#damage.has(n)) {
-        const { owner } = this.#damage.get(n);
-        for (const c of this.#explainDamage(n, memo).components) {
-          if (c.passthrough || c.absent) continue;
+        const { owner, keys } = this.#damage.get(n);
+        for (const [i, c] of this.#explainDamage(n, memo).components.entries()) {
+          if (c.passthrough) continue;
+          if (c.absent) {
+            // One a switch could bring (the Avenger's sneak attack against their prey) offers that switch and its own.
+            const { needs } = keys?.[i] ?? {};
+            if (needs === undefined || !(this.#explain(needs, memo).situational ?? []).some((x) => x.modifiers.some((m) => m.value !== 0))) continue;
+            visit(needs);
+          }
           add(c.source === undefined && owner !== undefined ? { ...c, source: owner } : c);
           for (const p of ['count', 'die', 'flat']) visit(c[p].node);
         }
@@ -1720,6 +1864,7 @@ class DAG {
     c.#nodes = new Map(this.#nodes);
     c.#modifiers = [...this.#modifiers];
     c.#rules = new Map(this.#rules);
+    c.#limits = new Map(this.#limits);
     c.#damage = new Map(this.#damage);
     c.#lists = new Set(this.#lists);
     c.#appends = [...this.#appends];
@@ -1806,7 +1951,7 @@ class DAG {
         else if (m.compute === undefined) entry.value = m.value;
         else {
           const reads = [];
-          const value = m.compute({ graph: { resolve: (n) => (reads.push(n), read(n)) }, ...(m.args ? { args: m.args } : {}) });
+          const value = m.compute({ target: name, graph: { resolve: (n) => (reads.push(n), read(n)) }, ...(m.args ? { args: m.args } : {}) });
           if (!Number.isFinite(value)) throw new Error(`compute for ${name} from ${m.source} returned ${value}, not a finite number`);
           Object.assign(entry, { value }, m.module === undefined ? {} : { module: m.module }, m.args ? { args: { ...m.args } } : {}, { reads });
         }
@@ -1816,6 +1961,7 @@ class DAG {
         if (m.where !== undefined) entry.where = copy(m.where);
         if (m.against !== undefined) entry.against = m.against;
         if (m.situation) entry.situation = true;
+        if (m.specific) entry.specific = true;
         return entry;
       })
       // Canonical order: explain() output, stacking ties and fractional sums don't depend on insertion order.
@@ -1831,7 +1977,7 @@ class DAG {
     // A rank op that reached a plain node (by wildcard, or added before the node) is listed, kept: false.
     const misplaced = all.filter((m) => RANK_OPS.includes(m.op)).map((m) => ({ ...m, kept: false, reason: `${m.op}: ${name} is not a rank node` }));
     const lines = all.filter((m) => !RANK_OPS.includes(m.op));
-    const { modifiers, resolved } = this.#total(node, lines.filter((m) => counts(m, memo)), added);
+    const { modifiers, resolved } = this.#total(name, node, lines.filter((m) => counts(m, memo)), added);
     modifiers.push(...misplaced, ...strays);
     const result = { node: name, base: node.base, modifiers, resolved };
     if (node.pointer !== undefined) result.pointer = node.pointer;
@@ -1856,7 +2002,7 @@ class DAG {
     const keys = [...groups.keys()].sort();
     if (keys.length) result.situational = keys.map((k) => {
       const { against, situation } = lines[groups.get(k)[0]];
-      return { against, ...(situation ? { situation: true } : {}), ...this.#total(node, merged(groups.get(k)), added) };
+      return { against, ...(situation ? { situation: true } : {}), ...this.#total(name, node, merged(groups.get(k)), added) };
     });
     memo.set(name, result);
     return result;
@@ -1967,14 +2113,22 @@ class DAG {
 
   // The node's value from these modifier lines: the last set, stacking, then data.min's floor. Marks each line kept or
   // not, on a copy.
-  #total(node, lines, added) {
+  #total(name, node, lines, added) {
     const modifiers = lines.map((m) => ({ ...m, ...(m.where ? { where: { ...m.where } } : {}), ...(m.reads ? { reads: [...m.reads] } : {}), kept: true }));
     const sets = lines.filter((m) => m.op === 'set');
     const lastSet = sets.length ? modifiers[lines.indexOf(sets.reduce((a, b) => (added.get(b) > added.get(a) ? b : a)))] : undefined;
     for (const m of modifiers) {
       if (m.op === 'set' && m !== lastSet) Object.assign(m, { kept: false, reason: `set: ${lastSet.source} was set later` });
     }
-    this.#stack(modifiers.filter((m) => m.op !== 'set'));
+    // A limited type's bonuses count only on its nodes, up to a max; an effect that's specific, print naming the case, is exempt.
+    if (this.#limits.size) for (const m of modifiers) {
+      const limit = m.op === 'set' || m.specific || !(m.value > 0) ? undefined : this.#limits.get(m.bonus_type);
+      if (!limit) continue;
+      const max = limit.max?.[name];
+      if (!limit.on.some((t) => matches(t, name))) Object.assign(m, { kept: false, reason: limit.reason });
+      else if (max !== undefined && m.value > max) Object.assign(m, { value: max, limited_from: m.value, reason: limit.reason });
+    }
+    this.#stack(modifiers.filter((m) => m.op !== 'set' && m.kept));
 
     const start = lastSet ? lastSet.value : node.base;
     const counted = (m) => m.kept && m.op !== 'set';
@@ -2299,6 +2453,7 @@ function checkUserRecord(given, { typed = [] } = {}) {
     shaped(c, CHOICE_SHAPES, `choices/${i}: `, bad);
     if (c.effects !== undefined && !Array.isArray(c.effects)) return bad(`choices/${i}: effects must be a list`);
     if (Array.isArray(c.options) && c.options.some((o) => isObject(o) && 'effects' in o)) return bad(`choices/${i}: an option can't carry effects; use the choice's`);
+    if (Array.isArray(c.options) && c.options.some((o) => isObject(o) && o.access !== undefined && !(Array.isArray(o.access) && o.access.length && o.access.every(str)))) return bad(`choices/${i}: an option's access must be a list of words`);
     (c.effects ?? []).forEach((e, j) => effect(e, `choices/${i}/effects/${j}`));
     choiceEffects += c.effects?.length ?? 0;
   });
@@ -2327,7 +2482,7 @@ function checkUserRecord(given, { typed = [] } = {}) {
 
 return { USER_CAPS, checkUserRecord };
 })();
-const { tagItems, untagItems, RARITIES, raisedNote, shieldStats, itemRunes, propertyRunes, propertyRuneEntries, baseRune, strikeTraits, strikeLabel, modeKind, strikeKind, gearEntry, gearKind, proseSpan, damageWordsSpan, moveItem, applyStep } = (() => {
+const { tagItems, untagItems, RARITIES, raisedNote, shieldStats, ownDamage, runeEntries, itemRunes, propertyRunes, propertyRuneEntries, baseRune, strikeTraits, strikeLabel, modeKind, strikeKind, gearEntry, gearKind, proseSpan, damageWordsSpan, moveItem, applyStep } = (() => {
 // Monster Lab steps on a pfsrd2 creature document (521-architect monster-lab.md §1-2).
 // Targets are JSON Pointers in which a list item is written @<lab_id>, never by index.
 // applyStep never changes its input and never throws for a step it can't apply.
@@ -2505,13 +2660,16 @@ const isArmorGear = (g) => (g.links ?? []).some((l) => l?.['game-obj'] === 'Armo
 // Runes. A printed gear entry names them ('+2 greater striking warhammer'); its Strike names only the base
 // weapon, maybe after a property rune's word ('holy warhammer'). A composed item (data API /items/apply) carries
 // potency and resilient as item bonuses, striking as dice_count, and property runes in stat_block.runes.
-const TIER = { '': 1, greater: 2, major: 3 };
+const TIER = { '': 1, greater: 2, major: 3, mythic: 4 };
 function gearRunes(name) {
   let rest = lower(name).trim();
   const take = (re) => { const m = rest.match(re); if (m) rest = rest.slice(m[0].length); return m; };
   const potency = take(/^\+(\d+)\s+/);
-  const striking = take(/^(?:(greater|major)\s+)?striking\s+/);
-  const resilient = take(/^(?:(greater|major)\s+)?resilient\s+/);
+  // Print also puts property runes first ('+2 fire resistant resilient hide'), so after a potency they're read anywhere before a
+  // 'with'. What follows the last of them is the base.
+  const read = (rune) => (potency ? new RegExp(`(?:^|\\s)(?:(greater|major|mythic)\\s+)?${rune}\\s+`) : new RegExp(`^(?:(greater|major|mythic)\\s+)?${rune}\\s+`)).exec(rest.split(/\s+with\s/)[0]);
+  const [striking, resilient] = [read('striking'), read('resilient')];
+  rest = rest.slice(Math.max(0, ...[striking, resilient].map((m) => (m ? m.index + m[0].length : 0))));
   return { base: rest.replace(/\s+with\s+\d+\s+\S+$/, ''), potency: potency ? Number(potency[1]) : 0, dice: striking ? 1 + TIER[striking[1] ?? ''] : 1, resilient: resilient ? TIER[resilient[1] ?? ''] : 0 };
 }
 // A Strike wields a gear weapon when one name ends with the other ('holy warhammer', 'composite shortbow'),
@@ -2522,11 +2680,15 @@ const wields = (weapon, base) => {
 };
 const itemBonus = (mods, subtype) =>
   Math.max(0, ...(Array.isArray(mods) ? mods : []).filter((m) => m?.bonus_type === 'item' && m.subtype === subtype && Number.isFinite(m.bonus_value)).map((m) => m.bonus_value));
+// A mode's own damage, without what a property rune's published effect added (fc82.81): each such entry has rune, the rune's
+// name in lower case without its grade.
+const ownDamage = (mode) => (Array.isArray(mode?.damage) ? mode.damage : []).filter((d) => typeof d?.rune !== 'string');
+const runeEntries = (mode) => (Array.isArray(mode?.damage) ? mode.damage : []).filter((d) => typeof d?.rune === 'string');
 function itemRunes(item) {
   const sb = item.stat_block;
   if (sb.subtype !== 'shield' && sb.offense?.weapon_modes?.length) {
     const mode = sb.offense.weapon_modes.find(isObject) ?? {};
-    const dice = mode.damage?.[0]?.dice_count;
+    const dice = ownDamage(mode)[0]?.dice_count;
     return { potency: itemBonus(mode.modifiers, 'attack'), dice: Number.isInteger(dice) && dice > 0 ? dice : 1, resilient: 0 };
   }
   // Not a weapon: armor or a shield, or a character's plain gear (a backpack), which has no defense.
@@ -2536,19 +2698,104 @@ const GRADES = 'lesser|moderate|greater|major|true';
 // A composed item's property runes (data API /items/apply records them in stat_block.runes), lowercased.
 // The catalog names a grade after the rune ('Flaming (Greater)'); printed gear puts it first ('greater flaming').
 const runeWords = (r) => lower(r.name).trim().replace(new RegExp(`^(.+) \\((${GRADES})\\)$`), '$2 $1');
-const propertyRunes = (item) => (Array.isArray(item.stat_block.runes) ? item.stat_block.runes : [])
-  .filter((r) => r?.form === 'property' && typeof r.name === 'string').map(runeWords);
-// The same runes with what the crafter chose (data API item apply's choices, bd 3lz7g), each { name, choices? } (fc82.28).
+const propertyRunes = (item) => propertyRuneEntries(item).map((r) => r.name);
+// The same runes with what the crafter chose (data API item apply's choices, bd 3lz7g) and the rune's own edition, which an item
+// composed before 2027 lacks: each { name, choices?, edition? } (fc82.28).
 const propertyRuneEntries = (item) => (Array.isArray(item.stat_block.runes) ? item.stat_block.runes : [])
   .filter((r) => r?.form === 'property' && typeof r.name === 'string')
-  .map((r) => ({ name: lower(r.name).trim().replace(new RegExp(`^(.+) \\((${GRADES})\\)$`), '$2 $1'), ...(isObject(r.choices) ? { choices: r.choices } : {}) }));
+  .map((r) => ({ name: runeWords(r), ...(isObject(r.choices) ? { choices: r.choices } : {}), ...(typeof r.edition === 'string' ? { edition: r.edition } : {}) }));
 const baseRune = (name) => name.replace(new RegExp(`^(?:${GRADES}) `), '');
-// Own keys only, so a rune named 'constructor' adds nothing. A rune and its greater form count once.
-const runeDamage = (runes, edition) => {
+// Own keys only, so a rune named 'constructor' adds nothing. A rune and its greater form count once. A mode's rune entry
+// counts only where the table doesn't have its rune already.
+const runeDamage = (item, mode, edition) => {
   const table = edition === 'legacy' ? LEGACY_PROPERTY_RUNE_DAMAGE : PROPERTY_RUNE_DAMAGE;
-  return [...new Set(runes.map(baseRune))].filter((r) => Object.prototype.hasOwnProperty.call(table, r)).map((r) => table[r]);
+  const tabled = [...new Set(propertyRunes(item).map(baseRune))].filter((r) => Object.prototype.hasOwnProperty.call(table, r));
+  return [...tabled.map((r) => table[r]), ...runeEntries(mode).filter((d) => !tabled.includes(d.rune) && typeof d.formula === 'string').map(({ rune: _, dice_count: _c, die_size: _s, ...d }) => copy(d))];
 };
-const tier = (n, word) => (n > 0 ? `${['', '', 'greater ', 'major '][n] ?? ''}${word} ` : '');
+const tier = (n, word) => (n > 0 ? `${['', '', 'greater ', 'major ', 'mythic '][n] ?? ''}${word} ` : '');
+
+// The resistances an armor's runes give (xg2kh), each { type, value }: energy-resistant and energy-absorbing give 5, or 10 when
+// greater, to the type chosen when the rune was made. One with none chosen gives nothing.
+const runeResist = (kind, greater, type) => {
+  const t = lower(type).trim();
+  return Object.hasOwn(ARMOR_RESISTANCE_RUNES, kind) && RESISTANCES.includes(t) ? [{ type: t, value: ARMOR_RESISTANCE_RUNES[kind][greater ? 'greater' : 'value'] }] : [];
+};
+const itemResists = (item) => propertyRuneEntries(item).flatMap(({ name, choices }) => runeResist(baseRune(name), baseRune(name) !== name, choices?.damage_type));
+// A printed line's name has the type ('+1 cold-resistant leather armor', '+2 greater fire resistant hide', 'lightning-resistant').
+const printedResists = (line) => [...lower(line.name).matchAll(/(?:^|\s)(greater\s+)?(acid|cold|electricity|lightning|fire)[- ]resistant(?=\s)/g)]
+  .flatMap(([, greater, type]) => runeResist('energy-resistant', greater, type === 'lightning' ? 'electricity' : type));
+// An equipped line's has the rune, and its data what was chosen for each.
+// ponytail: one with no type chosen beside one with it can't be told apart, so neither counts when such a suit becomes the counted one.
+const lineResists = (line) => {
+  const names = [...lower(line.name).matchAll(/(?:^|\s)(greater\s+)?(energy-(?:resistant|absorbing))(?=\s)/g)];
+  const types = listOr(line.runes).map((r) => r?.choices?.damage_type).filter((t) => t !== undefined);
+  return [...printedResists(line), ...(names.length === types.length ? names.flatMap(([, greater, kind], i) => runeResist(kind, greater, types[i])) : [])];
+};
+// Only the highest of two resistances applies (Player Core p. 408), never the sum. The row a rune's resistance is on says so in
+// armor, { value, was? } (521-Architect): was is the creature's own number, none on a row the armor added, and the row's value
+// is the higher. A row with words of its own ('except silver') is another resistance.
+const plainResist = (r, type) => isObject(r) && lower(r.name) === type && Number.isFinite(r.value) && !listOr(r.modifiers).length;
+const withArmor = ({ value, was }) => Math.max(value, was ?? 0);
+function addResists(sb, resists) {
+  const pool = sb.defense?.hitpoints?.[0];
+  if (!isObject(pool) || !Array.isArray(pool.resistances ?? [])) return;
+  liftResists(sb); // what a suit whose gear line was removed by hand left
+  for (const type of new Set(resists.map((r) => r.type))) {
+    const value = Math.max(...resists.filter((r) => r.type === type).map((r) => r.value));
+    const rows = (pool.resistances ??= []);
+    const row = rows.find((r) => plainResist(r, type));
+    if (row) {
+      row.armor = { value, was: row.value };
+      row.value = withArmor(row.armor);
+      continue;
+    }
+    const next = rows.findIndex((r) => lower(r?.name) > type);
+    rows.splice(next < 0 ? rows.length : next, 0, { armor: { value }, name: type, subtype: 'resistance', type: 'stat_block_section', value });
+  }
+}
+// Takes the armor's part off each row that has one, and returns what puts it back: each { at, type, value, row? }, row when it's
+// off the list. A number the mark doesn't give was changed since: it's the GM's, and stays. The rows still (each { type, value },
+// a printed suit's) come off the list whole.
+function liftResists(sb, still = []) {
+  const rows = sb?.defense?.hitpoints?.[0]?.resistances;
+  if (!Array.isArray(rows)) return [];
+  const lifted = [];
+  const kept = rows.filter((row, at) => {
+    const type = lower(row?.name);
+    if (!isObject(row?.armor)) {
+      if (!still.some((r) => r.type === type && plainResist(row, type) && r.value === row.value)) return true;
+      lifted.push({ at, type, row });
+      return false;
+    }
+    const { value, was } = row.armor;
+    if (row.value !== withArmor(row.armor)) { delete row.armor; return true; }
+    if (was === undefined) { lifted.push({ at, type, row }); return false; }
+    lifted.push({ at, type, value });
+    row.value = was;
+    delete row.armor;
+    return true;
+  });
+  rows.splice(0, rows.length, ...kept);
+  return lifted;
+}
+function putBackResists(sb, lifted) {
+  const rows = sb.defense?.hitpoints?.[0]?.resistances;
+  for (const { at, value, row } of lifted) {
+    if (row) { rows.splice(at, 0, row); continue; }
+    rows[at].armor = { value, was: rows[at].value };
+    rows[at].value = withArmor(rows[at].armor);
+  }
+}
+// Armor off. A printed suit's resistance has no mark, and is taken as the armor's when it's the number the rune gives, as on six
+// of the seven such creatures that print one; the step's notes say so.
+function dropResists(sb, printed) {
+  const pool = sb.defense?.hitpoints?.[0];
+  if (!Array.isArray(pool?.resistances) || !pool.resistances.length) return [];
+  const marked = new Set(liftResists(sb).map((l) => l.type));
+  const gone = liftResists(sb, printed.filter((r) => !marked.has(r.type)));
+  if (!pool.resistances.length) delete pool.resistances;
+  return gone.map(({ row }) => row);
+}
 
 // Armor's check penalty (on Str and Dex skills) and Speed penalty. Meeting its Strength value drops the check penalty
 // and takes 5 feet off the Speed penalty.
@@ -2572,6 +2819,8 @@ function countedSuit(suits, dex) {
   const adds = (s) => armorAc(s.item, dex) + s.runes.potency;
   return pool.reduce((best, s) => (!best || adds(s) > adds(best) || (adds(s) === adds(best) && s.at < best.at) ? s : best), undefined);
 }
+const suitRunes = (line) => ({ ...gearRunes(line.name), resists: lineResists(line), printed: printedResists(line) });
+const newRunes = (item) => ({ ...itemRunes(item), resists: itemResists(item) });
 // The armor still in the gear, each with its catalog entry from worn (by lab id), which the caller resolves. The step
 // took the entry at slot out of the gear.
 function otherSuits(out, worn, kind, slot) {
@@ -2582,7 +2831,7 @@ function otherSuits(out, worn, kind, slot) {
     if (!isObject(item) || !isObject(item.stat_block?.defense?.ac_bonus)) {
       return { status: 'failed', reason: `the creature also wears ${entry.name}, and its AC counts one suit: ${kind} needs its catalog entry, in worn under ${entry.lab_id}` };
     }
-    suits.push({ item, runes: gearRunes(entry.name), at: i >= slot ? i + 1 : i });
+    suits.push({ item, runes: suitRunes(entry), at: i >= slot ? i + 1 : i });
   }
   return suits;
 }
@@ -2590,7 +2839,13 @@ function otherSuits(out, worn, kind, slot) {
 function changeSuit(out, was, now, source) {
   if (was === now) return { doc: out, status: 'applied' };
   const off = was ? wear(out, was.item, was.runes, -1, source) : { doc: out, status: 'applied' };
-  return off.status === 'applied' && now ? wear(off.doc, now.item, now.runes, 1, source) : off;
+  if (off.status !== 'applied') return off;
+  const on = now ? wear(off.doc, now.item, now.runes, 1, source) : off;
+  if (on.status !== 'applied') return on;
+  // Not one the new suit gives back, or that the creature has as high anyway (vw1ud).
+  const left = listOr(on.doc.stat_block.defense?.hitpoints?.[0]?.resistances);
+  const notes = (off.gone ?? []).filter((x) => !left.some((r) => plainResist(r, lower(x.name)) && r.value >= x.value)).map((x) => `${x.name} resistance ${x.value} came off with the armor`);
+  return { doc: on.doc, status: 'applied', ...(notes.length ? { notes } : {}) };
 }
 
 // sign 1 puts armor on, -1 takes it off.
@@ -2615,7 +2870,9 @@ function wear(out, item, runes, sign, source) {
   // A penalty can't take a Speed below 5 feet. Unequip gives the whole penalty back: printed Speeds already have the floor.
   (doc.stat_block.offense?.speed?.movement ?? []).forEach((m, i) =>
     move(`/stat_block/offense/speed/movement/${i}/value`, sign > 0 ? Math.max(speed, Math.min(0, 5 - m?.value)) : -speed));
-  return { doc, status: 'applied' };
+  if (sign > 0) addResists(doc.stat_block, runes.resists);
+  const gone = sign > 0 ? [] : dropResists(doc.stat_block, runes.printed);
+  return { doc, status: 'applied', ...(gone.length ? { gone } : {}) };
 }
 
 // A template's damage on a Strike: a bare signed number with no damage type ('+2' notes 'Elite'). No printed Strike
@@ -2629,7 +2886,7 @@ const weaponGear = (g) => !g.links?.length || g.links.some((l) => l?.['game-obj'
 // (pf2e/character.js), so a character's Strike and a Monster Lab creature's read the same.
 // Reload (yf4yg, 521-Architect), after Range as print writes it: the number for 'action' or no unit, else the value and
 // unit ('1 minute', a Backpack Ballista's). A character's from 1 (#151); a creature's from 0 (zero), as most printed bows have it.
-function strikeTraits(item, mode, kind, { zero = false } = {}) {
+function strikeTraits(item, mode, kind, { zero = false, far = false } = {}) {
   // A printed Strike never lists its weapon's rarity (none of the 9,140 in pfsrd2-data does).
   const traits = mode.own_traits ? [] : copy(item.stat_block.traits ?? []).filter((t) => !RARITIES.includes(lower(t?.name)));
   for (const t of Array.isArray(mode.traits) ? mode.traits : []) if (!traits.some((x) => lower(x?.name) === lower(t?.name))) traits.push(copy(t));
@@ -2643,7 +2900,9 @@ function strikeTraits(item, mode, kind, { zero = false } = {}) {
   // A weapon entry writes a distance '20 ft.'; a printed Strike writes '20 feet' (760 of the 773 thrown, volley
   // and scatter values in pfsrd2-data).
   for (const t of traits) if (typeof t?.value === 'string') t.value = t.value.replace(/\b(\d+) ft\./g, '$1 feet');
-  if (kind === 'ranged' && Number.isFinite(mode.range?.range)) traits.push({ name: 'Range', value: `increment ${mode.range.range} feet` });
+  // far: Far Shot's doubled range increment (fc82.64), Range's or Thrown's own distance.
+  if (far) for (const t of traits) if (lower(t?.name) === 'thrown' && typeof t.value === 'string') t.value = t.value.replace(/\d+/, (n) => String(2 * n));
+  if (kind === 'ranged' && Number.isFinite(mode.range?.range)) traits.push({ name: 'Range', value: `increment ${mode.range.range * (far ? 2 : 1)} feet` });
   const r = mode.reload;
   if (kind === 'ranged' && Number.isInteger(r?.value) && r.value >= (zero ? 0 : 1)) {
     traits.push({ name: 'Reload', value: r.unit === undefined || r.unit === null || r.unit === 'action' ? String(r.value) : `${r.value} ${r.unit}` });
@@ -2691,7 +2950,8 @@ function equipWeapon(out, item, replaces) {
     const better = (x, y) => { const [a, b] = [rank(x), rank(y)]; const i = a.findIndex((v, k) => v !== b[k]); return i >= 0 ? a[i] > b[i] : JSON.stringify(x.attack) < JSON.stringify(y.attack); };
     const ref = pool.reduce((a, b) => (better(b, a) ? b : a)).attack;
     const [, count, , refFlat = 0] = ref.damage[0].formula.match(DICE);
-    const die = Number.isInteger(mode.damage?.[0]?.die_size) ? mode.damage[0].die_size : (mode.damage?.[0]?.formula ?? '').match(DICE)?.[2];
+    const [main] = ownDamage(mode);
+    const die = Number.isInteger(main?.die_size) ? main.die_size : (main?.formula ?? '').match(DICE)?.[2];
     if (!die) return { reason: `${item.name} has no damage dice`, broken: true };
     const traits = strikeTraits(item, mode, kind, { zero: true });
     const str = Number.isInteger(sb.statistics?.str) ? sb.statistics.str : 0;
@@ -2713,8 +2973,8 @@ function equipWeapon(out, item, replaces) {
           attack_type: kind,
           bonus: { bonuses: [first, first - step, first - 2 * step], subtype: 'attack_bonus', type: 'stat_block_section' },
           damage: [
-            { damage_type: mode.damage[0].damage_type, formula: `${dice}d${die}${flat ? (flat > 0 ? '+' : '') + flat : ''}`, subtype: 'attack_damage', type: 'stat_block_section' },
-            ...runeDamage(propertyRunes(item), out.edition).map((d) => ({ ...d, subtype: 'attack_damage', type: 'stat_block_section' })),
+            { damage_type: main.damage_type, formula: `${dice}d${die}${flat ? (flat > 0 ? '+' : '') + flat : ''}`, subtype: 'attack_damage', type: 'stat_block_section' },
+            ...runeDamage(item, mode, out.edition).map((d) => ({ ...d, subtype: 'attack_damage', type: 'stat_block_section' })),
             // Templates applied before the equip (Elite's +2): the new Strike inherits them from its base, as it does the attack bonus.
             ...ref.damage.slice(1).filter(templateDamage).map(copy),
           ],
@@ -2760,12 +3020,32 @@ function dropLinkedStrikes(out, entry) {
   offense.offensive_actions = offense.offensive_actions.filter(({ attack: a }) => !a || !linked.some((w) => wields(a.weapon, w)) || held(a.weapon));
 }
 
-// A gear line as print writes one (h1hn.64, 521-Architect): potency, striking, resilient, property runes, the material
-// (without its grade, once), then the item. Links: each striking, resilient and property rune, then the material, by the
+// A gear line as print writes one (h1hn.64, 521-Architect): potency, striking, resilient or reinforcing, property runes, the material
+// (without its grade, once), then the item. Links: each striking, resilient, reinforcing and property rune, then the material, by the
 // words in the line and only with their own aonid (the data API's apply route, bd he5ov); potency isn't linked; the item
 // last, by its base name, which dropLinkedStrikes and Monster Lab's rune box read.
 const linkTo = (x, name) => ({ alt: name, aonid: x.aonid, 'game-obj': x['game-obj'], name, type: 'link' });
 const ownLink = (x, name) => (isObject(x) && x.aonid !== undefined && x.aonid !== null && typeof x['game-obj'] === 'string' && name ? [linkTo(x, name)] : []);
+// The line's data beside its name (pxjpz, PFSRD2-Parser-ow0r's shape), from the ids on the catalog entry and on what the
+// data API applied to it. A person's own item has no game-id, so no data. A rune or material with no ids makes both unknown,
+// which pending says. A rune's grade is its level, given also for a rune with only one: the item doesn't say which those are.
+// Every rune and material is equipment: the data API leaves out game-obj on one with no aonid.
+const idsOf = (x, type) => {
+  const entry_type = type ?? lower(x?.['game-obj'] ?? '');
+  return isGameId(x?.['game-id']) && GEAR_TYPES.includes(entry_type) ? { game_id: x['game-id'], ...(isEntryId(x['entry-id']) ? { entry_id: x['entry-id'] } : {}), entry_type } : undefined;
+};
+const gearData = (item) => {
+  if (!idsOf(item)) return {};
+  // A grade's own name (graded, records.js), as published gear names it.
+  const variants = item.stat_block.variants;
+  const ids = { ...idsOf(item), qty: 1, ...(Array.isArray(variants) && variants.some((v) => v?.name === item.name) ? { variant: item.name } : {}) };
+  const { material, runes: etched } = item.stat_block;
+  const runes = (isBomb(item) || !Array.isArray(etched) ? [] : etched).map((r) => idsOf(r, 'equipment') && { ...idsOf(r, 'equipment'), ...(Number.isSafeInteger(r.level) ? { grade: r.level } : {}),
+    ...(isObject(r.choices) && Object.keys(r.choices).length ? { choices: copy(r.choices) } : {}) }); // what was chosen for it (4fnk6)
+  const made = isObject(material) ? idsOf(material, 'equipment') && { ...idsOf(material, 'equipment'), ...(['low', 'standard', 'high'].includes(material.grade) ? { grade: material.grade } : {}) } : null;
+  if (runes.includes(undefined) || made === undefined) return { ...ids, pending: 'rune' };
+  return { ...ids, ...(runes.length ? { runes } : {}), ...(made ? { material: made } : {}) };
+};
 const gearEntry = (item) => {
   // A bomb takes no runes (GM Core p. 244): its grade's dice aren't striking.
   const bomb = isBomb(item);
@@ -2774,16 +3054,21 @@ const gearEntry = (item) => {
   const sb = item.stat_block;
   const material = typeof sb.material?.name === 'string' && sb.material.name.trim() && !` ${base} `.includes(` ${lower(sb.material.name).trim()} `) ? lower(sb.material.name).trim() : '';
   const [striking, resilience] = [tier(dice - 1, 'striking').trim(), tier(resilient, 'resilient').trim()];
-  const name = [potency ? `+${potency}` : '', striking, resilience, ...propertyRunes(item), material, base].filter(Boolean).join(' ');
   const runes = bomb || !Array.isArray(sb.runes) ? [] : sb.runes.filter(isObject);
+  // 'Reinforcing Rune (Supreme)' on a shield is 'supreme reinforcing', as print has it.
+  const reinforcing = runes.find((r) => r.slot === 'reinforcing');
+  const grade = /\((\w+)\)$/.exec(lower(reinforcing?.name ?? '').trim())?.[1];
+  const reinforced = reinforcing ? [grade, 'reinforcing'].filter(Boolean).join(' ') : '';
+  const name = [potency ? `+${potency}` : '', striking, resilience, reinforced, ...propertyRunes(item), material, base].filter(Boolean).join(' ');
   const links = [
     ...runes.filter((r) => r.slot === 'striking').flatMap((r) => ownLink(r, striking)),
     ...runes.filter((r) => r.slot === 'resilient').flatMap((r) => ownLink(r, resilience)),
+    ...(reinforcing ? ownLink(reinforcing, reinforced) : []),
     ...runes.filter((r) => r.form === 'property' && typeof r.name === 'string').flatMap((r) => ownLink(r, runeWords(r))),
     ...(material ? ownLink(sb.material, material) : []),
     linkTo(item, base),
   ];
-  return { links, name, subtype: 'item', type: 'stat_block_section' };
+  return { links, name, subtype: 'item', type: 'stat_block_section', ...gearData(item) };
 };
 
 const gearKind = (item) => {
@@ -2827,6 +3112,7 @@ function gearStep(doc, step, source) {
     if (already) return { status: 'waiting', reason: `the creature already has ${already.name}; take it off first, or swap it with replaces` };
     let start = out;
     let slot;
+    let notes;
     if (replaces !== undefined && kind !== 'weapon') {
       const at = locate(out, `/stat_block/gear/@${replaces}`);
       if (at.status) return at;
@@ -2837,15 +3123,16 @@ function gearStep(doc, step, source) {
         const others = otherSuits(out, wornItems, 'equip', slot);
         if (!Array.isArray(others)) return others;
         const dex = Number.isInteger(out.stat_block.statistics?.dex) ? out.stat_block.statistics.dex : 0;
-        const was = countedSuit([{ item: replaced, runes: gearRunes(old.name), at: slot }, ...others], dex);
-        const now = countedSuit([{ item, runes: itemRunes(item), at: slot }, ...others], dex);
+        const was = countedSuit([{ item: replaced, runes: suitRunes(old), at: slot }, ...others], dex);
+        const now = countedSuit([{ item, runes: newRunes(item), at: slot }, ...others], dex);
         const swapped = changeSuit(out, was, now, source);
         if (swapped.status !== 'applied') return swapped;
         start = swapped.doc;
+        notes = swapped.notes;
       }
     }
     const done = kind === 'weapon' ? equipWeapon(start, item, replaces) : kind === 'shield' ? equipShield(start, item)
-      : slot !== undefined ? { doc: start, status: 'applied' } : wear(start, item, itemRunes(item), 1, source);
+      : slot !== undefined ? { doc: start, status: 'applied', ...(notes ? { notes } : {}) } : wear(start, item, newRunes(item), 1, source);
     if (done.status !== 'applied') return done;
     const entry = gearEntry(item);
     if (kind === 'shield' && shieldStats(item).length) entry.modifiers = shieldStats(item);
@@ -2864,7 +3151,7 @@ function gearStep(doc, step, source) {
     const others = otherSuits(out, wornItems, 'unequip', at.key);
     if (!Array.isArray(others)) return others;
     const dex = Number.isInteger(out.stat_block.statistics?.dex) ? out.stat_block.statistics.dex : 0;
-    const off = { item, runes, at: at.key };
+    const off = { item, runes: suitRunes(entry), at: at.key };
     const was = countedSuit([off, ...others], dex);
     return changeSuit(out, was, was === off ? countedSuit(others, dex) : was, source);
   }
@@ -2914,16 +3201,62 @@ const hitsIn = (ability, needle, fields = prose(ability)) =>
   fields.flatMap((field) => wholeAt(valueAt(ability, field), needle).map((start) => ({ field, start, end: start + needle.length })));
 const swapAt = (s, hits, to) => hits.reduceRight((acc, h) => acc.slice(0, h.start) + to + acc.slice(h.end), s);
 
+// Every DC an ability stores: its saves and its checks (1n2za), and those of its degrees of success, each { entry, degree? }.
+const dcEntries = (ability) => [ability, ...listOr(ability.degree_effects).filter(isObject)]
+  .flatMap((x) => [...listOr(x.saving_throw), ...listOr(x.checks)].filter((e) => Number.isFinite(e?.dc)).map((entry) => ({ entry, ...(x === ability ? {} : { degree: x.degree }) })));
+// Each "DC n" in fields that a stored DC has, as { field, start, end, all, owner }: all the entries with that DC, and the one
+// the words are about. Two of one number are told apart by the words each was printed with, the longest winning: in
+// "DC 33, … Escape DC 33" the second is "Escape DC 33"'s. No owner if they can't be. was: entry -> its { dc, text } before a change.
+function dcMentions(ability, fields, was = new Map()) {
+  const entries = dcEntries(ability).map((e) => ({ dc: e.entry.dc, text: e.entry.text, ...was.get(e.entry), ...e }));
+  // The words may have emphasis the entry's text lacks: "*Escape* DC 33".
+  const spans = (e, s) => (typeof e.text !== 'string' || !e.text.trim() ? [] : [...s.matchAll(new RegExp(e.text.trim().split(/\s+/).map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('\\*{0,2}\\s+\\*{0,2}'), 'g'))].map((m) => [m.index, m.index + m[0].length]));
+  return [...new Set(entries.map((e) => e.dc))].flatMap((dc) => {
+    const same = entries.filter((e) => e.dc === dc);
+    return hitsIn(ability, `DC ${dc}`, fields).map((h) => {
+      // A degree's own DC is in that degree's words, when it has any.
+      const all = same.filter((e) => e.degree === undefined || e.degree === h.field || typeof ability[e.degree] !== 'string');
+      if (!all.length) return { ...h, all: [] }; // a DC that isn't stored
+      const told = all.map((e) => ({ e, own: e.degree === h.field, length: Math.max(-1, ...spans(e, valueAt(ability, h.field)).filter(([a, b]) => a <= h.start && b >= h.end).map(([a, b]) => b - a)) }))
+        .filter((x) => x.length > 0).sort((a, b) => b.length - a.length || b.own - a.own);
+      const [x, y] = told;
+      // One whose words are nowhere could be the one meant.
+      const lost = all.some((e) => !fields.some((f) => typeof valueAt(ability, f) === 'string' && spans(e, valueAt(ability, f)).length));
+      const owner = all.length === 1 ? all[0] : lost || !x || (y && y.length === x.length && y.own === x.own) ? undefined : x.e;
+      return { ...h, all: all.map((e) => e.entry), owner: owner?.entry };
+    });
+  });
+}
+// The ability's words follow its changed DCs, all at once, so none is changed twice. A mention goes to its owner's new DC, or to the
+// one every entry it could be now has. was as in dcMentions. Nothing moves while a stored DC isn't in the words at all: they are
+// stale, and whose number a match is can't be told.
+function followDcs(ability, was) {
+  const fields = prose(ability);
+  if (dcEntries(ability).some(({ entry }) => hitsIn(ability, `DC ${was.get(entry)?.dc ?? entry.dc}`, fields).length === 0)) return;
+  const swaps = dcMentions(ability, fields, was).flatMap(({ all, owner, ...h }) => {
+    const to = new Set(all.map((e) => e.dc)).size === 1 ? all[0].dc : owner?.dc; // none: whose it is isn't known
+    return to === undefined ? [] : [{ ...h, to: `DC ${to}` }];
+  }).sort((a, b) => b.start - a.start);
+  for (const h of swaps) {
+    const path = h.field.split('/');
+    const holder = path.length > 1 ? valueAt(ability, path.slice(0, -1).join('/')) : ability;
+    holder[path.at(-1)] = swapAt(holder[path.at(-1)], [h], h.to);
+  }
+}
+
 // Where an ability's sentence states one of its saves' DC ('DC 41') or damage entries' formula ('13d10'), for the Lab
-// to make clickable. null unless that is said exactly once in text and effect together, and no other entry of the
-// same list shares it. A save's DC skips an 'Escape DC n' (Engulf: 'DC 33, … Escape DC 33').
+// to make clickable, or a check's. null unless that is said exactly once in text and effect together, and no other entry
+// shares it, or its own words tell it apart. A save's DC skips an 'Escape DC n' (Engulf: 'DC 33, … Escape DC 33').
 function proseSpan(ability, entry) {
   const needle = needleOf(entry);
-  const list = Number.isFinite(entry?.dc) ? ability?.saving_throw : ability?.damage;
-  if (!isObject(ability) || needle === undefined || !Array.isArray(list)) return null;
-  if (list.filter((e) => needleOf(e) === needle).length > 1) return null;
-  const hits = hitsIn(ability, needle, SENTENCE)
-    .filter((h) => !/Escape $/i.test(valueAt(ability, h.field).slice(0, h.start)));
+  if (!isObject(ability) || needle === undefined) return null;
+  if (Number.isFinite(entry.dc)) {
+    const mine = dcMentions(ability, SENTENCE).filter((h) => h.owner === entry && (entry.subtype === 'action_check' || !/Escape\*{0,2} $/i.test(valueAt(ability, h.field).slice(0, h.start))));
+    return mine.length === 1 ? (({ field, start, end }) => ({ field, start, end }))(mine[0]) : null;
+  }
+  const list = ability.damage;
+  if (!Array.isArray(list) || list.filter((e) => needleOf(e) === needle).length > 1) return null;
+  const hits = hitsIn(ability, needle, SENTENCE);
   return hits.length === 1 ? hits[0] : null;
 }
 
@@ -2946,10 +3279,12 @@ function damageWordsSpan(ability, entry, list = ability?.damage) {
 // unless another entry has the old or the new number, or the prose no longer states another entry's (it is stale,
 // and whose number a match is can't be told). A DC said twice changes both; damage only where it is said once, since a
 // second '1d4' is often something else ('for 1d4 rounds').
-function follow(doc, pointer, was) {
+// A level move has many DCs to follow, so it calls followDcs itself, once an ability: dcs false leaves the ability's words to it.
+const DC_LISTS = ['saving_throw', 'checks'];
+function follow(doc, pointer, was, { dcs = true } = {}) {
   const keys = pointer.split('/').slice(1).map((k) => k.replaceAll('~1', '/').replaceAll('~0', '~'));
   const up = (n) => keys.slice(0, -n).reduce((v, k) => v?.[k], doc);
-  const [entry, field, list, ability] = [up(1), keys.at(-1), keys.at(-3), up(3)];
+  const [entry, field, list, ability] = [up(1), keys.at(-1), keys.at(-3), keys.at(-5) === 'degree_effects' ? up(5) : up(3)];
   const now = entry?.[field];
   const reword = (obj, hits, to) => {
     for (const f of new Set(hits.map((h) => h.field))) {
@@ -2971,17 +3306,19 @@ function follow(doc, pointer, was) {
   if (!isObject(entry) || now === was || typeof now !== typeof was) return;
   const own = (f, from) => wholeAt(entry[f], from).map((start) => ({ field: f, start, end: start + from.length }));
   if (field === 'value' && entry.subtype === 'speed') reword(entry, own('name', `${was} feet`), `${now} feet`);
-  if (pointer === '/stat_block/defense/ac/value' && Array.isArray(entry.modifiers)) {
-    entry.modifiers = entry.modifiers.map((m) => { const r = typeof m?.name === 'string' && m.name.match(RAISED); return r ? { ...m, name: `${Number(r[1]) + now - was} with shield raised` } : m; });
+  if (pointer === '/stat_block/defense/ac/value') moveAcNotes(entry, now - was);
+  if (field === 'dc' && (DC_LISTS.includes(list) || keys.at(-2) === 'saving_throw')) {
+    const before = { dc: was, text: entry.text };
+    reword(entry, own('text', `DC ${was}`), `DC ${now}`);
+    if (dcs && DC_LISTS.includes(list) && isObject(ability) && ability.subtype === 'ability' && Number.isFinite(was) && Number.isFinite(now)) followDcs(ability, new Map([[entry, before]]));
+    return;
   }
-  if (field === 'dc' && (list === 'saving_throw' || keys.at(-2) === 'saving_throw')) reword(entry, own('text', `DC ${was}`), `DC ${now}`);
   if (!isObject(ability) || ability.subtype !== 'ability' || !Array.isArray(ability[list])) return;
   const [from, to] = [needleOf({ [field]: was }), needleOf({ [field]: now })];
   if (from === undefined || to === undefined) return;
   const others = ability[list].filter((e) => e !== entry && needleOf(e) !== undefined);
   if (others.some((e) => needleOf(e) === from || needleOf(e) === to || hitsIn(ability, needleOf(e)).length === 0)) return;
   const hits = hitsIn(ability, from);
-  if (field === 'dc' && list === 'saving_throw') reword(ability, hits, `DC ${now}`);
   if (field === 'formula' && list === 'damage' && hits.length === 1) reword(ability, hits, now);
 }
 
@@ -3010,9 +3347,13 @@ function levelNumbers(sb) {
   });
   add('/stat_block/senses/perception/value', 'perception', sb.senses?.perception?.value);
   listOr(sb.statistics?.skills).forEach((s, i) => add(`/stat_block/statistics/skills/${i}/value`, 'skill', s?.value));
-  const abilityDcs = (ability, at) => (Array.isArray(ability?.saving_throw) ? ability.saving_throw : [])
+  const dcsOf = (x, at) => DC_LISTS.forEach((list) => listOr(x?.[list])
     // A flat check's DC doesn't scale with level (h1hn.27); a GM can still change it by hand.
-    .forEach((st, j) => st?.save_type !== 'Flat Check' && add(`${at}/saving_throw/${j}/dc`, 'spell_dc', st?.dc));
+    .forEach((st, j) => st?.save_type !== 'Flat Check' && add(`${at}/${list}/${j}/dc`, 'spell_dc', st?.dc)));
+  const abilityDcs = (ability, at) => {
+    dcsOf(ability, at);
+    listOr(ability?.degree_effects).forEach((d, i) => dcsOf(d, `${at}/degree_effects/${i}`));
+  };
   for (const k of ['automatic_abilities', 'reactive_abilities']) listOr(d[k]).forEach((a, i) => abilityDcs(a, `/stat_block/defense/${k}/${i}`));
   listOr(sb.interaction_abilities).forEach((a, i) => abilityDcs(a, `/stat_block/interaction_abilities/${i}`));
   listOr(sb.offense?.offensive_actions).forEach((action, i) => {
@@ -3041,12 +3382,18 @@ function levelStep(doc, { by, mode }) {
   if (!Number.isSafeInteger(type?.level)) return fail('the creature has no level to change');
   const [from, to] = [type.level, type.level + by];
   type.level = to;
+  // A rune's resistance is the armor's, not the creature's level's: only the creature's own number moves.
+  const lifted = liftResists(out.stat_block, listOr(out.stat_block.gear).filter((g) => isObject(g) && isArmorGear(g)).flatMap(printedResists));
+  const done = () => {
+    putBackResists(out.stat_block, lifted);
+    return { doc: out, status: 'applied' };
+  };
   moveLevelValues(out.stat_block, from, to);
-  if (mode === 'keep') return { doc: out, status: 'applied' };
+  if (mode === 'keep') return done();
   for (const l of [from, to]) if (l < -1 || l > 24) return fail(`the GM Core tables run from level -1 to 24, so level ${l} can't move its numbers; keep them instead`);
   moveNumbers(out, from, to);
   moveKnowledgeDcs(out.stat_block, from, to);
-  return { doc: out, status: 'applied' };
+  return done();
 }
 
 // A Strike's damage moved between levels where the Strike damage table prints different dice counts (or where
@@ -3085,6 +3432,7 @@ const isWeapon = (name) => {
 // the table prints at the new level (reshapeDamage).
 function moveNumbers(doc, from, to) {
   const moved = [];
+  const dcs = new Map(); // an ability -> its changed DCs, each entry's { dc, text } before
   for (const [pointer, table, value] of levelNumbers(doc.stat_block)) {
     const t = TABLES[table];
     const col = t.columns.indexOf(rate(table, from, value));
@@ -3111,11 +3459,17 @@ function moveNumbers(doc, from, to) {
     if (delta === 0 && table !== 'resistance') now = was;
     // A number the rule moved to the same value is still handled: moveItem doesn't list it as left (monster-lab).
     if (now !== was) {
+      const before = { dc: was, text: parent.text };
       parent[key] = now;
-      follow(doc, pointer, was);
+      follow(doc, pointer, was, { dcs: false });
+      if (key === 'dc' && DC_LISTS.includes(keys.at(-3))) {
+        const ability = keys.slice(0, keys.at(-5) === 'degree_effects' ? -5 : -3).reduce((v, k) => v[k], doc);
+        if (ability.subtype === 'ability') dcs.set(ability, (dcs.get(ability) ?? new Map()).set(parent, before));
+      }
     }
     moved.push({ pointer, from: was, to: now });
   }
+  for (const [ability, was] of dcs) followDcs(ability, was);
   return moved;
 }
 
@@ -3144,6 +3498,7 @@ const NOT_WORDS = new Set(['game-id', 'entry-id', 'game_id', 'entry_id', 'aonid'
 function moveItem(section, item, fromLevel, toLevel) {
   if (!isObject(item)) return { item, moved: [], left: [] };
   const out = { item: untagItems(item), moved: [], left: [] };
+  if (out.item.subtype === 'resistance') delete out.item.armor; // it leaves its creature's armor behind
   if (fromLevel === toLevel) return out;
   const keys = String(section).split('/').slice(1);
   if (keys[0] !== 'stat_block' || keys.some((k) => k.startsWith('@'))) return out;
@@ -3280,8 +3635,10 @@ function trainingStep(doc, { skill, rank }) {
 // rarity the uncommon, rare or unique trait (else Common) and alignment the alignment traits joined by spaces.
 // After a step changes the traits, the fields follow. With no size trait left, size stays as it was.
 const TRAITS = /^\/stat_block\/creature_type\/traits(\/|$)/;
-function syncCreatureType(doc) {
+// was: the document before the step, whose types the Recall Knowledge line had (b7db9); id tags an entry it gains.
+function syncCreatureType(doc, was, id) {
   const ct = doc.stat_block.creature_type;
+  if (was) moveKnowledgeTypes(was.stat_block, doc.stat_block, doc.edition, (entry) => tagItems([entry], id)[0]);
   const named = (...classes) => listOr(ct.traits).filter((t) => isObject(t) && typeof t.name === 'string' && (t.classes ?? []).some((c) => classes.includes(c))).map((t) => t.name);
   const [size] = named('size');
   if (size !== undefined) ct.size = size;
@@ -3373,7 +3730,7 @@ function reworkAgile(attack, had) {
 }
 
 // remove: takes out the list item at target (@<lab_id>), and a trait's name from creature_types.
-function removeStep(doc, { target }) {
+function removeStep(doc, { target }, id) {
   const out = copy(doc);
   const at = locate(out, target);
   if (at.status) return at;
@@ -3391,7 +3748,7 @@ function removeStep(doc, { target }) {
   const [gone] = parent.splice(key, 1);
   if (strike?.[2] === 'traits') reworkAgile(valueAt(out, strike[1].slice(1)), had);
   dropCreatureType(out, pointer, gone);
-  if (TRAITS.test(pointer)) syncCreatureType(out);
+  if (TRAITS.test(pointer)) syncCreatureType(out, doc, id);
   return { doc: out, status: 'applied' };
 }
 
@@ -3535,8 +3892,53 @@ function addStep(doc, { section, item, replaces }, id) {
   else if (strike?.[2] === 'damage') list.splice(strikeDamageSlot(list, item), 0, added);
   else list.push(added);
   if (strike?.[2] === 'traits') reworkAgile(valueAt(out, strike[1].slice(1)), had);
-  if (TRAITS.test(at.pointer)) syncCreatureType(out);
+  if (TRAITS.test(at.pointer)) syncCreatureType(out, doc, id);
   return { doc: out, status: 'applied' };
+}
+
+// What a rename says of its gear line's data (mchxw, 521-Architect): params.gear on a set of the line's name. Why it isn't
+// usable, or undefined. Steps come from people, so every shape is checked; a rune and a material may carry fields besides these.
+const GEAR_NAME = /^\/stat_block\/gear\/\d+\/name$/;
+const GEAR_IDS = ['game_id', 'entry_id', 'entry_type'];
+const isGameId = (v) => typeof v === 'string' && /^[0-9a-f]{32}$/.test(v);
+const isEntryId = (v) => typeof v === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(v);
+const GEAR_TYPES = ['armor', 'equipment', 'shields', 'weapons'];
+const badPart = (x, grade) => !isObject(x) || !isGameId(x.game_id) || !GEAR_TYPES.includes(x.entry_type) || (x.entry_id !== undefined && !isEntryId(x.entry_id)) || (x.grade !== undefined && !grade(x.grade)) || JSON.stringify(x).length > 1000;
+// A rune's choices, as pfsrd2-data-api's ParseChoices takes them: { damage_type: 'fire' }. Sizes are in UTF-8 bytes.
+const bytes = (s) => [...s].reduce((n, c) => { const p = c.codePointAt(0); return n + (p < 0x80 ? 1 : p < 0x800 ? 2 : p < 0x10000 ? 3 : 4); }, 0);
+const isWord = (s) => typeof s === 'string' && s.trim() !== '' && bytes(s) <= 100;
+const isAnswer = (v) => (Array.isArray(v) ? v.length >= 1 && v.length <= 20 && v.every(isWord) : isWord(v));
+const isChoices = (c) => isObject(c) && Object.keys(c).length >= 1 && Object.keys(c).length <= 8 && Object.entries(c).every(([k, v]) => isWord(k) && isAnswer(v));
+const badRune = (r) => {
+  if (!isObject(r) || r.choices === undefined) return badPart(r, Number.isSafeInteger);
+  const { choices, ...rest } = r;
+  return !isChoices(choices) || badPart(rest, Number.isSafeInteger);
+};
+function badGear(gear) {
+  if (!isObject(gear)) return 'gear must be an object';
+  const { runes, material, variant, game_id, entry_id, entry_type, ...rest } = gear;
+  if (Object.keys(rest).length) return `gear has unknown keys: ${Object.keys(rest).join(', ').slice(0, 100)}`;
+  if (runes !== undefined && (!Array.isArray(runes) || runes.length > 20 || runes.some(badRune))) return 'gear.runes must be a list of at most 20 runes, each with a game_id, an entry_type and, if any, a whole-number grade and choices (1 to 8, each answered by text or a list of 1 to 20)';
+  if (material !== undefined && material !== null && (material.choices !== undefined || badPart(material, (g) => ['low', 'standard', 'high'].includes(g)))) return 'gear.material must be null or have a game_id, an entry_type and, if any, a grade of low, standard or high';
+  if (variant !== undefined && variant !== null && (typeof variant !== 'string' || variant === '' || variant.length > 200)) return 'gear.variant must be null or a name';
+  if (GEAR_IDS.some((k) => gear[k] !== undefined) && !(isGameId(game_id) && isEntryId(entry_id) && GEAR_TYPES.includes(entry_type))) return 'gear.game_id, entry_id and entry_type go together, each a valid id or type';
+  return undefined;
+}
+// A renamed line with a game_id: gear is its data now, null taking a key off. Without gear (each rune step saved before it) the
+// name's runes and material are unknown, which pending says. A line with no game_id has no such data to keep true.
+function renameGear(line, gear, renamed) {
+  if (line.game_id === undefined || (gear === undefined && !renamed)) return;
+  if (gear === undefined) {
+    delete line.runes;
+    delete line.material;
+    line.pending = 'rune';
+    return;
+  }
+  delete line.pending;
+  for (const [k, v] of Object.entries(gear)) {
+    if (v === null) delete line[k];
+    else if (v !== undefined) line[k] = copy(v);
+  }
 }
 
 function applyStep(doc, step) {
@@ -3548,7 +3950,7 @@ function applyStep(doc, step) {
   if (step.kind === 'roadmap') return roadmapStep(doc, isObject(step.params) ? step.params : {});
   if (step.kind === 'training') return trainingStep(doc, isObject(step.params) ? step.params : {});
   if (step.kind === 'set' && step.params?.target === '/stat_block/creature_type/alignment') return alignmentStep(doc, step.params, step.id);
-  if (step.kind === 'remove') return removeStep(doc, isObject(step.params) ? step.params : {});
+  if (step.kind === 'remove') return removeStep(doc, isObject(step.params) ? step.params : {}, step.id);
   if (step.kind === 'add') return addStep(doc, isObject(step.params) ? step.params : {}, step.id);
   if (step.kind !== 'bonus' && step.kind !== 'set') return fail(`unknown step kind ${step.kind}`);
   const params = step.params ?? {};
@@ -3560,7 +3962,7 @@ function applyStep(doc, step) {
   const source = `lab:${step.id}`;
   const done = (result) => {
     follow(result, pointer, current);
-    if (TRAITS.test(pointer)) syncCreatureType(result);
+    if (TRAITS.test(pointer)) syncCreatureType(result, doc, step.id);
     return { doc: result, status: 'applied' };
   };
 
@@ -3588,8 +3990,14 @@ function applyStep(doc, step) {
     return done(out);
   }
 
-  const { value } = params;
+  const { value, gear } = params;
   if (value === undefined) return fail('set needs a value');
+  const named = GEAR_NAME.test(pointer);
+  if (named && typeof value !== 'string') return fail("a gear line's name is text");
+  if (gear !== undefined) {
+    const bad = named ? badGear(gear) : "gear goes with a gear line's name";
+    if (bad) return fail(bad);
+  }
   if (typeof current === 'number') {
     if (!Number.isFinite(value)) return fail(`${params.target} is a number; set it to a number`);
     // As a delta, so the value lands as typed and what it is built on (an attribute) still moves it later.
@@ -3602,10 +4010,11 @@ function applyStep(doc, step) {
   } else {
     parent[key] = copy(value);
   }
+  if (named) renameGear(parent, gear, value !== current);
   return done(out);
 }
 
-return { tagItems, untagItems, RARITIES, raisedNote, shieldStats, itemRunes, propertyRunes, propertyRuneEntries, baseRune, strikeTraits, strikeLabel, modeKind, strikeKind, gearEntry, gearKind, proseSpan, damageWordsSpan, moveItem, applyStep };
+return { tagItems, untagItems, RARITIES, raisedNote, shieldStats, ownDamage, runeEntries, itemRunes, propertyRunes, propertyRuneEntries, baseRune, strikeTraits, strikeLabel, modeKind, strikeKind, gearEntry, gearKind, proseSpan, damageWordsSpan, moveItem, applyStep };
 })();
 const { armorRules } = (() => {
 // Armor from print (fc82.15): a published armor's rules, as pf2e/strikes.js gives a weapon's Strikes. Uses modules.js's exports only inside the function: goja bundles pf2e/*.js in name order.
@@ -3613,7 +4022,7 @@ const { armorRules } = (() => {
 
 
 
-const CATEGORIES = ['unarmored', 'light', 'medium', 'heavy'];
+const CATEGORIES = ['unarmored', 'light', 'medium', 'heavy', 'barding']; // barding: a companion's (pf2e/barding.js)
 const SPEED_NODES = () => ['speed', ...SPEEDS.map((t) => `speed.${t}`)];
 const RARITIES = ['common', 'uncommon', 'rare', 'unique'];
 // Armor traits whose rules aren't built yet (Player Core and Treasure Vault), in a line each. Flexible and noisy are
@@ -3736,6 +4145,43 @@ function armorRules(published) {
 
 return { armorRules };
 })();
+const { BARDING, bardingRules, bardingRecord } = (() => {
+// Barding on an animal companion (fc82.75; Player Core p. 206 and Table 6-18): "Barding uses the same rules as armor", so its
+// numbers go through armorRules. pfsrd2-data has them only inside a markdown table, so they're here until it has fields;
+// a test compares the two. Strength is printed as a modifier.
+
+
+const BARDING = {
+  light: { ac: 1, cap: 5, check: -1, speed: -5, strength: 3 },
+  heavy: { ac: 3, cap: 3, check: -3, speed: -10, strength: 5 },
+};
+
+// A barding's rules, for the companion: weight is light or heavy.
+function bardingRules(weight) {
+  const b = BARDING[weight];
+  const { effects, not_encoded } = armorRules({ stat_block: { statistics: { category: 'Barding', strength_requirement: { remastered_value: b.strength } },
+    defense: { ac_bonus: { bonus_value: b.ac }, dex_cap: { bonus_cap: b.cap }, check_penalty: { bonus_value: b.check }, speed_penalty: { bonus_value: b.speed } } } });
+  return { effects, not_encoded };
+}
+
+// What an overlay's barding field gives the record. { weight }, or { by_grade }: a grade's name to its { weight?, effects? }, or
+// 'printed', whose grades name their weight and size, "Barding (Light; Small or Medium)". effects: the item's own.
+// folds: worn as a saddle until its form is picked. Its companion block is what the companion gets; companion.js reads armor
+// (counted for one barding only), fits (the sizes it's for) and folds. Its own effects count on the owner's side, for the companion {for} names.
+function bardingRecord(b, variant) {
+  const printed = b.by_grade === 'printed' ? /\((light|heavy); ([^)]+)\)$/i.exec(variant ?? '') : undefined;
+  const grade = b.by_grade === undefined ? {} : printed ? { weight: printed[1].toLowerCase() } : b.by_grade[variant];
+  const weight = b.weight ?? grade?.weight;
+  const { effects, not_encoded } = grade && weight ? bardingRules(weight) : { effects: [], not_encoded: [] };
+  return {
+    companion: { armor: effects, effects: [...(b.effects ?? []), ...(grade?.effects ?? [])], ...(printed ? { fits: printed[2].split(' or ').map((s) => s.trim()) } : {}), ...(b.folds ? { folds: true } : {}) },
+    effects: [...(b.folds ? [] : [{ target: 'companions.{for}.barding', value: 1 }]), ...(b.invested ? [{ target: 'companions.{for}.invested', value: 1 }] : [])],
+    not_encoded: grade ? not_encoded : ['Choose a grade: no numbers until one is named'],
+  };
+}
+
+return { BARDING, bardingRules, bardingRecord };
+})();
 const { isBomb, bombVariant, bombDamage, bombMode } = (() => {
 // Alchemical bombs (fc82.34, 521-Architect's design on the bead): "Bombs are martial thrown weapons with a range
 // increment of 20 feet" (GM Core p. 244; Core Rulebook p. 544). A bomb prints each grade's numbers only in its variant's
@@ -3830,6 +4276,8 @@ const { SIZE_AT, characterDocument, play, gaining } = (() => {
 
 
 
+
+
 // The vetted modules a character's condition lines use (fc82.29 part 2): play() loads conditions without the host's
 // registry. Made on first use: in goja's bundle the modules may not be defined yet when this file is.
 let conditionModules;
@@ -3913,7 +4361,8 @@ function characterDocument(result, opts) {
 // The writer, from the build's graph (the document) or from a view with switches on (play()'s drawn, fc82.21). Which
 // Strikes, gear and feats there are always comes from the build's own graph: a switch never adds or removes one. drawn
 // lists every damage component, keyed ones too, never as notes; components gives each Strike component's place.
-function write(result, { name, license } = {}, graph, drawn) {
+// writeCompanion writes a companion's sheet (pf2e/companion.js).
+function write(result, { name, license } = {}, graph, drawn, writeCompanion = characterDocument) {
   const { applications, picks } = result;
   const has = new Set(graph.names());
   const value = (n) => (has.has(n) ? graph.resolve(n) : 0);
@@ -4010,7 +4459,7 @@ function write(result, { name, license } = {}, graph, drawn) {
 
   const crossedOut = new Set((result.crossed ?? []).filter((c) => c.line === undefined).map((c) => c.app));
   // The favored weapon (fc82.54): the rank, and the names print gives.
-  const favored = [...new Set(applications.filter((a) => a.record.type === 'deity' && !crossedOut.has(a.path)).flatMap((a) => a.record.json?.deity?.devotee_benefits?.favored_weapon ?? []).map((w) => w?.name).filter((n) => typeof n === 'string'))];
+  const favored = [...new Set(applications.filter((a) => a.record.type === 'deity' && !a.ended && !crossedOut.has(a.path)).flatMap((a) => a.record.json?.deity?.devotee_benefits?.favored_weapon ?? []).map((w) => w?.name).filter((n) => typeof n === 'string'))];
   if (favored.length && graph.resolve('rank.weapons.favored') > 0) proficiencies.favored_weapon = { rank: graph.resolve('rank.weapons.favored'), weapons: favored };
 
   const key = picks.filter((p) => p.slot.endsWith('/key-attribute')).sort((a, b) => cmp(a.step, b.step))[0];
@@ -4030,18 +4479,24 @@ function write(result, { name, license } = {}, graph, drawn) {
   };
   // A grant shown only while a node is above 0 (Warpriest's Deadly Simplicity, fc82.54).
   const hidden = (a) => typeof a.via?.shown_while === 'string' && (has.has(a.via.shown_while) ? graph.resolve(a.via.shown_while) : 0) <= 0;
-  const feats = applications.filter((a) => a.record.type === 'feat' && !hidden(a))
-    .map((a) => ({ level: a.level, kind: KINDS.includes(a.via?.feat_kind) ? a.via.feat_kind : 'bonus', slot: a.slot, feat: refOf(a), ...picked(a), ...(a.via?.daily === true ? { daily: true } : {}), path: a.path }))
+  // A legacy option with no remastered version, which a remastered character may use (fc82.66, Devon): marked, so a host can show it and filter on it.
+  const legacy = (a) => (a.record.legacy === true ? { legacy: true } : {});
+  const feats = applications.filter((a) => a.record.type === 'feat' && !hidden(a) && !a.ended)
+    .map((a) => ({ level: a.level, kind: KINDS.includes(a.via?.feat_kind) ? a.via.feat_kind : 'bonus', slot: a.slot, feat: refOf(a), ...legacy(a), ...picked(a), ...(a.via?.daily === true ? { daily: true } : {}), path: a.path }))
     .sort((a, b) => a.level - b.level || KINDS.indexOf(a.kind) - KINDS.indexOf(b.kind) || cmp(a.slot ?? '', b.slot ?? '') || cmp(a.path, b.path));
-  const features = applications.filter((a) => a.record.type === 'class_feature')
+  const features = applications.filter((a) => a.record.type === 'class_feature' && !a.ended)
     .map((a) => ({ level: a.level, slot: a.slot, name: a.record.name, path: a.path }))
     .sort((a, b) => a.level - b.level || cmp(a.slot ?? '', b.slot ?? '') || cmp(a.path, b.path)); // a given one has no slot: first
   // A class's subclass (fc82.41: the Rogue's racket), with what its own choices hold.
-  const subclasses = applications.filter((a) => a.record.type === 'subclass')
+  const subclasses = applications.filter((a) => a.record.type === 'subclass' && !a.ended)
     .map((a) => ({ level: a.level, ...(a.slot !== undefined ? { slot: a.slot } : {}), kind: a.record.kind, subclass: refOf(a), ...picked(a), path: a.path }))
     .sort((a, b) => a.level - b.level || cmp(a.slot ?? '', b.slot ?? '') || cmp(a.path, b.path));
+  // A class archetype (fc82.66), and the parts of the class it replaces, by name.
+  // Of two, the smallest step id's, which is the one that isn't over the count.
+  const archetype = applications.filter((a) => a.record.type === 'archetype').sort((a, b) => cmp(a.slot ?? '~', b.slot ?? '~') || cmp(a.path, b.path))[0];
+  const replaced = [...new Set((result.replaced ?? []).filter((x) => x.by === archetype?.path).map((x) => x.name))];
   // The deity a class's Deity feature holds (fc82.54), written as a subclass is.
-  const deities = applications.filter((a) => a.record.type === 'deity')
+  const deities = applications.filter((a) => a.record.type === 'deity' && !a.ended)
     .map((a) => ({ level: a.level, ...(a.slot !== undefined ? { slot: a.slot } : {}), deity: refOf(a), ...picked(a), path: a.path }))
     .sort((a, b) => a.level - b.level || cmp(a.slot ?? '', b.slot ?? '') || cmp(a.path, b.path));
   // A class's learned spells (the Wizard's spellbook), cantrips first, then by rank and name. One a person's own effect adds
@@ -4052,7 +4507,8 @@ function write(result, { name, license } = {}, graph, drawn) {
   // Its ref is its pick's, never one a person's own effect wrote.
   const adders = new Map(applications.filter((a) => a.via?.adds !== undefined).map((a) => [`${a.record.id}@${a.path}`, a]));
   // One no pick gave (a muse's spell) has its AoN id instead.
-  const learnedRef = (e, list) => { const a = e.sources.map((s) => adders.get(s)).find((x) => (x?.via.adds?.list ?? x?.via.adds) === list); return a ? { ref: refOf(a) } : Number.isInteger(e.aonid) ? { aonid: e.aonid } : {}; };
+  const adderOf = (e, list) => e.sources.map((s) => adders.get(s)).find((x) => (x?.via.adds?.list ?? x?.via.adds) === list);
+  const learnedRef = (e, list) => { const a = adderOf(e, list); return a ? { ref: refOf(a) } : Number.isInteger(e.aonid) ? { aonid: e.aonid } : {}; };
   // The signature spells: entries the picks of a signature choice name.
   const signed = new Set(picks.filter((p) => p.choice.signature === true).map((p) => `${p.choice.from?.list}\u0000${p.value}`));
   const learnedOf = (node) => (result.held?.[`${node}.learned`] ?? []).filter(readable)
@@ -4081,6 +4537,7 @@ function write(result, { name, license } = {}, graph, drawn) {
     return [{ node, class: a.record.name, ...(tradition ? { tradition } : {}), ...(type ? { type } : {}), rank: graph.resolve(`rank.${node}`),
       ...(attribute ? { attribute, attack: graph.resolve(`${node}.attack`), dc: graph.resolve(`${node}.dc`) } : {}),
       ...(has.has(`${node}.cantrips`) ? { cantrips: graph.resolve(`${node}.cantrips`), slots } : {}),
+      ...(has.has(`${node}.collection`) && graph.resolve(`${node}.collection`) > 0 ? { collection: graph.resolve(`${node}.collection`) } : {}),
       ...fontOf(node, slots),
       ...((l) => (l.length ? { learned: l } : {}))(learnedOf(node).map((e) => ({ name: e.name, rank: e.level, ...(Number.isInteger(e.own_level) && e.own_level > 0 && e.own_level !== e.level ? { own_rank: e.own_level } : {}), ...(isCantrip(e) ? { cantrip: true } : {}), ...(signed.has(`${node}.learned\u0000${e.id}`) ? { signature: true } : {}), ...learnedRef(e, `${node}.learned`) }))) }];
   });
@@ -4095,6 +4552,7 @@ function write(result, { name, license } = {}, graph, drawn) {
     feats: feats.map(({ path, ...f }) => f),
     class_features: features.map(({ path, ...f }) => f),
     ...(subclasses.length ? { subclasses: subclasses.map(({ path, ...s }) => s) } : {}),
+    ...(archetype ? { class_archetype: { archetype: refOf(archetype), ...legacy(archetype), ...(archetype.slot !== undefined ? { slot: archetype.slot } : {}), ...(replaced.length ? { replaced } : {}) } } : {}),
     ...(deities.length ? { deities: deities.map(({ path, ...x }) => x) } : {}),
     ...(spellcasting.length ? { spellcasting: spellcasting.map(({ node, ...s }) => s) } : {}),
     // Everything put on the character without a slot (fc82.19 c): by level, then step id. A given feat or class feature
@@ -4115,8 +4573,12 @@ function write(result, { name, license } = {}, graph, drawn) {
       return { step: c.step, app: c.app, ...(why !== undefined ? { why } : {}), ...(typeof label === 'string' ? { name: label } : {}), ...(c.line !== undefined ? { line: c.line } : {}) };
     }) } : {}),
   };
-  const familiar = familiarSection({ result, graph, value, live: applications.filter((a) => !crossedOut.has(a.path) && !hidden(a)), picked, spellcasting, section, title, place });
-  if (familiar) character.familiar = familiar;
+  const creature = { result, graph, value, live: applications.filter((a) => !crossedOut.has(a.path) && !a.ended && !hidden(a)), picked, spellcasting, section, title, place };
+  for (const kind of ['familiar', 'pet']) { const x = familiarSection(creature, kind); if (x) character[kind] = x; }
+  const snares = snaresSection({ result, value, crossed: crossedOut, learnedRef, adderOf, skipped, place, cmp });
+  if (snares) character.snares = snares;
+  const companions = companionSection(result, writeCompanion, place, skipped);
+  if (companions) character.companions = companions;
   const featApps = feats.map((f) => f.path);
   const featureApps = features.map((f) => f.path);
 
@@ -4129,6 +4591,9 @@ function write(result, { name, license } = {}, graph, drawn) {
   if (sb.offense.speed.movement.length > 1 && sb.offense.speed.movement[0].value <= 0) sb.offense.speed.movement.shift();
   const resistances = RESISTANCES.filter((r) => value(`resistances.${r}`) > 0).map((r) => section('resistance', { name: r, value: value(`resistances.${r}`) }));
   if (resistances.length) sb.defense.hitpoints[0].resistances = resistances;
+  // The Warrior of Legend's cursed weakness (fc82.66), the one record that declares any.
+  const weaknesses = RESISTANCES.filter((r) => graph.hasNode(`weaknesses.${r}`) && value(`weaknesses.${r}`) > 0).map((r) => section('weakness', { name: r, value: value(`weaknesses.${r}`) }));
+  if (weaknesses.length) sb.defense.hitpoints[0].weaknesses = weaknesses;
   // Chain and wood armor specialization (fc82.18, Core Rulebook p. 275, Treasure Vault p. 9): an ability with its number,
   // named for the armor when an armor's line counts in the node, and for the effect when only a given bonus does.
   const armorApps = new Set(applications.filter((a) => a.how === 'equipped' && a.record.json?.stat_block && gearKind(a.record.json) === 'armor').map((a) => a.path));
@@ -4155,12 +4620,14 @@ function write(result, { name, license } = {}, graph, drawn) {
   // (strikes: { <id>: { mode, kind } }). The printed parts come from the published record, the numbers from its
   // nodes (doc 14 §1).
   const byPath = (a, b) => cmp(a.path, b.path);
-  const equipped = applications.filter((a) => a.how === 'equipped' && a.record.json?.stat_block).sort(byPath);
+  const equipped = applications.filter((a) => a.how === 'equipped' && a.record.json?.stat_block && a.for === undefined).sort(byPath); // one worn by a companion is in its gear
   for (const a of equipped) {
     const entry = gearEntry(a.record.json);
     if (gearKind(a.record.json) === 'shield' && shieldStats(a.record.json).length) entry.modifiers = shieldStats(a.record.json);
     sb.gear.push(entry);
   }
+  // "Double your weapons' range increments": an unarmed attack isn't a weapon.
+  const far = (item, mode) => value('weapons.far_shot') > 0 && String(mode.category ?? item.stat_block?.statistics?.category).toLowerCase() !== 'unarmed';
   for (const a of applications.filter((x) => x.record.strikes).sort(byPath)) {
     // A grant shown only while a node is above 0 and nothing else applies its record (the root's Fist, which an
     // animal attack replaces, or a picked Fist repeats).
@@ -4170,6 +4637,7 @@ function write(result, { name, license } = {}, graph, drawn) {
       const mode = strikeMode(item, s);
       // A mistake in the overlay, not in the build: say so.
       if (!mode) throw new Error(`${a.record.id}: Strike ${id} uses weapon mode ${JSON.stringify(s?.mode)}, which ${item?.name ?? 'its published record'} lacks`);
+      if (typeof s.shown_while === 'string' && !(value(s.shown_while) > 0)) continue;
       const at = strikeKind(mode, s);
       const n = `strikes.${a.path}.${id}`;
       const label = strikeLabel(at);
@@ -4221,7 +4689,7 @@ function write(result, { name, license } = {}, graph, drawn) {
               ...Object.fromEntries(Object.entries(rest).filter(([k]) => !STRIKE_DATA.includes(k) && k !== 'rune')), ...(notes.length ? { notes: notes.join(', ') } : {}), formula, damage_type: type });
           }),
           // Reload from 1 (fc82.32, yf4yg): strikeTraits writes it, with its unit.
-          traits: strikeTraits(item, mode, at),
+          traits: strikeTraits(item, mode, at, { far: far(item, mode) }),
         }),
       }));
       place(where, { app: a.path });
@@ -4269,7 +4737,7 @@ function write(result, { name, license } = {}, graph, drawn) {
     for (const e of (result.held?.[`${node}.learned`] ?? []).filter((x) => !readable(x))) skipped.push({ list: `${node}.learned`, id: e.id, why: 'no name, or no rank from 1 to 10' });
     const book = new Map((learned ? learnedOf(node) : []).map((e) => [e.id, e]));
     const ranks = new Map(); // rank, 0 for cantrips -> entry -> how many
-    for (const p of picks.filter((x) => x.choice.prepares && !x.choice.prepares.font && `spellcasting.${x.choice.prepares.class}` === node)) {
+    for (const p of picks.filter((x) => x.choice.prepares && !x.choice.prepares.font && !x.choice.prepares.collection && `spellcasting.${x.choice.prepares.class}` === node)) {
       const e = book.get(p.value);
       if (!e) { skipped.push({ list: `${node}.learned`, id: p.value, why: 'prepared, but not learned' }); continue; }
       const r = p.choice.prepares.cantrips ? 0 : p.choice.prepares.rank;
@@ -4277,7 +4745,7 @@ function write(result, { name, license } = {}, graph, drawn) {
       ranks.get(r).set(e, (ranks.get(r).get(e) ?? 0) + 1);
     }
     const prepared = new Map(); // one spell in two slots is one row
-    for (const a of pickedSpells.filter((x) => `spellcasting.${x.via.prepares.class}` === node)) {
+    for (const a of pickedSpells.filter((x) => !x.via.prepares.collection && `spellcasting.${x.via.prepares.class}` === node)) {
       const r = a.via.prepares.cantrips ? 0 : a.via.prepares.rank;
       const e = prepared.get(a.record.entry.id) ?? a.record.entry;
       prepared.set(e.id, e);
@@ -4291,28 +4759,37 @@ function write(result, { name, license } = {}, graph, drawn) {
       if (!ranks.has(font.rank)) ranks.set(font.rank, new Map());
       ranks.get(font.rank).set({ ...e }, n);
     }
-    const kind = type === 'spontaneous' ? 'Spontaneous Spells' : 'Prepared Spells';
+    // A flexible spellcaster's collection (fc82.66), a block of its own beside what is still prepared: at each rank with slots below 10th, every
+    // spell of it that can be cast there, since any can be heightened. Its slots are counted as a spontaneous caster's are.
+    const collected = new Map([...picks.filter((p) => p.choice.prepares?.collection && `spellcasting.${p.choice.prepares.class}` === node).map((p) => {
+      if (!book.has(p.value)) skipped.push({ list: `${node}.learned`, id: p.value, why: 'in the collection, but not learned' });
+      return book.get(p.value);
+    }), ...pickedSpells.filter((x) => x.via.prepares.collection && `spellcasting.${x.via.prepares.class}` === node).map((a) => a.record.entry)].filter(Boolean).map((e) => [e.id, e]));
+    const collection = new Map(Object.keys(slots ?? {}).map(Number).filter((r) => r < 10)
+      .map((r) => [r, new Map([...collected.values()].filter((e) => e.level <= r).map((e) => [e, 1]))]).filter(([, es]) => es.size));
     if (type === 'spontaneous') for (const e of book.values()) {
       const r = isCantrip(e) ? 0 : e.level;
       if (!ranks.has(r)) ranks.set(r, new Map());
       ranks.get(r).set(e, 1);
     }
-    if (!ranks.size) continue;
-    const name = `${tradition ? `${title(tradition)} ` : ''}${kind}`;
-    const where = `/stat_block/offense/offensive_actions/${sb.offense.offensive_actions.length}/spells`;
-    if (dc !== undefined) {
-      place(`${where}/saving_throw/dc`, { node: `${node}.dc` });
-      place(`${where}/spell_attack`, { node: `${node}.attack` });
+    for (const [kind, at, counted] of [[type === 'spontaneous' ? 'Spontaneous Spells' : 'Prepared Spells', ranks, type === 'spontaneous'], ['Spell Collection', collection, true]]) {
+      if (!at.size) continue;
+      const name = `${tradition ? `${title(tradition)} ` : ''}${kind}`;
+      const where = `/stat_block/offense/offensive_actions/${sb.offense.offensive_actions.length}/spells`;
+      if (dc !== undefined) {
+        place(`${where}/saving_throw/dc`, { node: `${node}.dc` });
+        place(`${where}/spell_attack`, { node: `${node}.attack` });
+      }
+      sb.offense.offensive_actions.push(section('offensive_action', { name, offensive_action_type: 'spells', spells: section('spells', {
+        name, ...(dc !== undefined ? { saving_throw: section('save_dc', { dc, text: `DC ${dc}` }), spell_attack: attack } : {}), ...(tradition ? { spell_tradition: title(tradition) } : {}), spell_type: kind,
+        spell_list: [...at].sort(([a], [b]) => b - a).map(([r, es]) => section('spell_list', { ...(r ? {} : { cantrips: true }), level: r || rank, level_text: r ? ordinal(r) : `(${ordinal(rank)})`,
+          spells: [...es].sort(([a], [b]) => cmp(a.name, b.name) || cmp(a.id, b.id)).map(([e, count], i, all) => {
+            const n = counted && r && i === all.length - 1 ? slots?.[r] : undefined;
+            const spell = Number.isInteger(e.aonid) ? e.name.toLowerCase() : e.name; // print's are lower case
+            return section('spell', { name: spell, ...(n ? { count_text: `${n} slot${n === 1 ? '' : 's'}` } : { count, ...(count > 1 ? { count_text: `×${count}` } : {}) }), ...(Number.isInteger(e.aonid) ? { links: [{ alt: spell, aonid: e.aonid, 'game-obj': 'Spells', name: spell, type: 'link' }] } : {}) });
+          }) })),
+      }) }));
     }
-    sb.offense.offensive_actions.push(section('offensive_action', { name, offensive_action_type: 'spells', spells: section('spells', {
-      name, ...(dc !== undefined ? { saving_throw: section('save_dc', { dc, text: `DC ${dc}` }), spell_attack: attack } : {}), ...(tradition ? { spell_tradition: title(tradition) } : {}), spell_type: kind,
-      spell_list: [...ranks].sort(([a], [b]) => b - a).map(([r, es]) => section('spell_list', { ...(r ? {} : { cantrips: true }), level: r || rank, level_text: r ? ordinal(r) : `(${ordinal(rank)})`,
-        spells: [...es].sort(([a], [b]) => cmp(a.name, b.name) || cmp(a.id, b.id)).map(([e, count], i, all) => {
-          const n = type === 'spontaneous' && r && i === all.length - 1 ? slots?.[r] : undefined;
-          const spell = Number.isInteger(e.aonid) ? e.name.toLowerCase() : e.name; // print's are lower case
-          return section('spell', { name: spell, ...(n ? { count_text: `${n} slot${n === 1 ? '' : 's'}` } : { count, ...(count > 1 ? { count_text: `×${count}` } : {}) }), ...(Number.isInteger(e.aonid) ? { links: [{ alt: spell, aonid: e.aonid, 'game-obj': 'Spells', name: spell, type: 'link' }] } : {}) });
-        }) })),
-    }) }));
   }
 
   // Focus spells (fc82.42): the spells.focus list, { id, name, aonid, class, block }, one block for each class and name of
@@ -4342,7 +4819,7 @@ function write(result, { name, license } = {}, graph, drawn) {
       ...(tradition ? { spell_tradition: title(tradition) } : {}), spell_type: FOCUS_BLOCKS.includes(name) ? name : 'Focus Spells',
       spell_list: [false, true].map((cantrips) => [cantrips, spells.filter((e) => (e.cantrip === true) === cantrips).sort((a, b) => cmp(a.name, b.name))]).filter(([, es]) => es.length)
         .map(([cantrips, es]) => section('spell_list', { ...(cantrips ? { cantrips } : {}), level: rank, level_text: cantrips ? `(${ordinal(rank)})` : ordinal(rank), spells: es.map((e) => section('spell', {
-          name: e.name, count: 1, links: [{ alt: e.name, aonid: e.aonid, 'game-obj': 'Spells', name: e.name, type: 'link' }],
+          name: e.name.toLowerCase(), count: 1, links: [{ alt: e.name.toLowerCase(), aonid: e.aonid, 'game-obj': 'Spells', name: e.name.toLowerCase(), type: 'link' }],
         })) })),
     }) }));
   }
@@ -4401,14 +4878,14 @@ function write(result, { name, license } = {}, graph, drawn) {
 
   // Automatic abilities (fc82.14, 521-Architect): rules that change no number, on the sheet where a printed creature has
   // them. Each { id, name } with a link (aonid, game_obj), its text, or printed: true, the text of the printed ability of
-  // that name on the record that adds it, or a class feature's own. on: 'hitpoints' puts it on the Hit Points line (void healing). After chain and
+  // that name on the record that adds it, a class feature's own, or a class archetype's section. on: 'hitpoints' puts it on the Hit Points line (void healing). After chain and
   // wood's abilities, whose paths keep their indexes. A bad entry is skipped and reported.
   const autos = { hitpoints: [], defense: [] };
   const seen = new Set();
   for (const e of result.held?.['abilities.automatic'] ?? []) {
     const link = e.aonid !== undefined || e.game_obj !== undefined;
     const from = e.printed === true ? (e.sources ?? []).map((src) => applications.find((a) => a.path === src.slice(src.lastIndexOf('@') + 1)))
-      .map((a) => a && [...(bodyOf(a)?.abilities ?? []), ...(a.record.type === 'class_feature' ? [bodyOf(a)] : [])].find((x) => x?.name === e.name && typeof x.text === 'string')).find(Boolean) : undefined;
+      .map((a) => a && [...(bodyOf(a)?.abilities ?? []), ...(a.record.type === 'class_feature' ? [bodyOf(a)] : a.record.type === 'archetype' ? bodyOf(a)?.sections ?? [] : [])].find((x) => x?.name === e.name && typeof x.text === 'string')).find(Boolean) : undefined;
     const why = unnamed(e) ? 'no name' : ![undefined, 'hitpoints'].includes(e.on) ? 'no known place'
       : link && !LINKED.includes(e.game_obj) ? 'no known game_obj' : link && !Number.isInteger(e.aonid) ? 'no aonid'
         : e.printed === true && !from ? 'no printed ability' : !link && !from && (typeof e.text !== 'string' || !e.text.trim()) ? 'no text' : undefined;
@@ -4459,6 +4936,7 @@ function write(result, { name, license } = {}, graph, drawn) {
   }
   sb.offense.speed.movement.forEach((m, i) => place(`/stat_block/offense/speed/movement/${i}/value`, { node: m.movement_type === 'walk' ? 'speed' : `speed.${m.movement_type}` }));
   (sb.defense.hitpoints[0].resistances ?? []).forEach((r, i) => place(`/stat_block/defense/hitpoints/0/resistances/${i}/value`, { node: `resistances.${r.name}` }));
+  (sb.defense.hitpoints[0].weaknesses ?? []).forEach((r, i) => place(`/stat_block/defense/hitpoints/0/weaknesses/${i}/value`, { node: `weaknesses.${r.name}` }));
   critical.forEach(([n, a]) => place(`/stat_block/defense/automatic_abilities/${sb.defense.automatic_abilities.indexOf(a)}/value`, { node: n }));
   const ranks = (o, pointer, node) => Object.entries(o).forEach(([k, v]) => (typeof v === 'object' ? ranks(v, `${pointer}/${k}`, `${node}.${k}`) : has.has(`${node}.${k}`) && place(`${pointer}/${k}`, { node: `${node}.${k}` })));
   ranks(doc.character.proficiencies, '/character/proficiencies', 'rank');
@@ -4468,8 +4946,8 @@ function write(result, { name, license } = {}, graph, drawn) {
   listed('/character/feats', featApps);
   listed('/character/given', givenApps.map((a) => a.path));
   listed('/character/class_features', featureApps);
-  spellcasting.forEach(({ node, slots }, i) => {
-    for (const k of ['attack', 'dc', 'cantrips']) if (has.has(`${node}.${k}`)) place(`/character/spellcasting/${i}/${k}`, { node: `${node}.${k}` });
+  spellcasting.forEach(({ node, slots, collection }, i) => {
+    for (const k of ['attack', 'dc', 'cantrips', ...(collection ? ['collection'] : [])]) if (has.has(`${node}.${k}`)) place(`/character/spellcasting/${i}/${k}`, { node: `${node}.${k}` });
     place(`/character/spellcasting/${i}/rank`, { node: `rank.${node}` });
     for (const r of Object.keys(slots ?? {})) place(`/character/spellcasting/${i}/slots/${r}`, { node: `${node}.slots.${r}` });
     const from = new Map((result.held?.[`${node}.learned`] ?? []).map((e) => [e.id, [...new Set(e.sources.map((s) => s.slice(s.lastIndexOf('@') + 1)))].sort()]));
@@ -4510,7 +4988,7 @@ function write(result, { name, license } = {}, graph, drawn) {
   if (marked.size) {
     const damageParts = new Map(); // a damage node's parts, once each
     for (const [pointer, p] of Object.entries(paths)) {
-      if (!numbers.has(p.node)) continue;
+      if (p.companion !== undefined || !numbers.has(p.node)) continue; // a companion's node is in its own graph
       let parts;
       if (component.has(pointer)) {
         if (!damageParts.has(p.node)) damageParts.set(p.node, graph.parts(p.node));
@@ -4534,7 +5012,7 @@ function write(result, { name, license } = {}, graph, drawn) {
   for (const m of (result.marks ?? []).filter((x) => x.code === 'off_book' && numbers.has(x.node))) {
     const parts = graph.parts(m.node).filter(({ source }) => source.slice(source.lastIndexOf('@') + 1) === m.app);
     if (!parts.length) continue;
-    for (const p of Object.values(paths).filter((x) => x.node === m.node)) {
+    for (const p of Object.values(paths).filter((x) => x.node === m.node && x.companion === undefined)) {
       p.rule = [...(p.rule ?? []).filter((x) => !(x.apps.length === 1 && x.apps[0] === m.app)), ...parts.map(({ value }) => ({ apps: [m.app], ...(value !== undefined ? { value } : {}) }))];
     }
   }
@@ -4544,6 +5022,9 @@ function write(result, { name, license } = {}, graph, drawn) {
   return { json: doc, paths: Object.fromEntries(Object.entries(paths).sort(([a], [b]) => cmp(a, b))), components, skipped };
 }
 
+// An entry of switches.situations as a key; and whether it's the one switch an owner and its companion share, since it's the same prey.
+const entryKey = (k) => switchKey(k.against !== undefined ? { against: k.against } : { situation: k.situation });
+const isShared = (k) => typeof k?.against === 'string' && k.against.trim().toLowerCase() === HUNTED_PREY;
 // The sheet for play (fc82.21, 521-Architect's design on the bead): play(result, { on, off }) -> { drawn, paths, switches }.
 // on: switches to count, { against: label } or { situation: label }; off: damage types to switch off on every Strike.
 // drawn has the document's shape, written by the same writer from a view, so texts made from numbers follow; it is
@@ -4558,11 +5039,15 @@ function write(result, { name, license } = {}, graph, drawn) {
 // as passed (gaining() is for the moment one is gained) to a copy of the graph, never build()'s. A condition's line in
 // parts says condition: <key>; it is neither a switch nor a rule break. Off-guard { against } is a switch like any other.
 // An unknown name throws.
-function play(result, { on: given = [], off = [], conditions = [], name, license } = {}) {
+// companions (fc82.73): each companion's own { on, off, conditions }, in character.companions' order, and switches.companions is
+// each one's switches. "your hunted prey" is shared: the owner's on counts on both, and it's offered here if either reads it; in a
+// companion's own on it's ignored.
+function play(result, { on: given = [], off = [], conditions = [], companions = [], name, license } = {}) {
   if (!Array.isArray(given) || !Array.isArray(off) || !off.every((t) => typeof t === 'string')) throw new Error('play takes on: [switches] and off: [damage types]');
   if (!Array.isArray(conditions) || !conditions.every((c) => c !== null && typeof c === 'object' && typeof c.name === 'string')) {
     throw new Error('play takes conditions: [{ name, value?, ...options }]');
   }
+  if (!Array.isArray(companions) || !companions.every((c) => c !== null && typeof c === 'object' && !Array.isArray(c) && ['on', 'off', 'conditions'].every((k) => c[k] === undefined || Array.isArray(c[k])))) throw new Error('play takes companions: [{ on, off, conditions }]');
   const loaded = [];
   const listed = new Set();
   for (const { name: cname, value, ...options } of conditions) {
@@ -4582,7 +5067,13 @@ function play(result, { on: given = [], off = [], conditions = [], name, license
   const now = loaded.length ? base.copy() : base;
   for (const o of loaded) now.load(o, CONDITION_MODULES());
   const view = now.view(on);
-  const { json: drawn, paths, components } = write(result, { name, license }, view, true);
+  const theirs = []; // each companion's switches
+  const { json: drawn, paths, components } = write(result, { name, license }, view, true, (own, opts, i) => {
+    const mine = companions[i] ?? {};
+    const sheet = play(own, { ...opts, off: mine.off, conditions: mine.conditions, on: [...(mine.on ?? []).filter((k) => !isShared(k)), ...on.filter(isShared)] });
+    theirs[i] = sheet.switches;
+    return { json: sheet.drawn, paths: sheet.paths };
+  });
   const offTypes = new Set(off);
   // A condition's line worth 0 (a finesse attack's that the other attribute escapes) isn't a reason.
   const keyed = (x) => x.against !== undefined || x.situation !== undefined || (bySource.has(x.source) && x.value !== 0);
@@ -4595,7 +5086,7 @@ function play(result, { on: given = [], off = [], conditions = [], name, license
   // Numbers by node: a Speed's row can appear only in the view, so its default is the node's.
   const numbers = new Set(base.names());
   for (const p of Object.values(paths)) {
-    if (!numbers.has(p.node)) continue;
+    if (p.companion !== undefined || !numbers.has(p.node)) continue;
     const was = base.resolve(p.node);
     if (view.resolve(p.node) !== was) p.play = { from: was, parts: view.parts(p.node).filter(keyed).map(line) };
   }
@@ -4607,11 +5098,17 @@ function play(result, { on: given = [], off = [], conditions = [], name, license
   }
   // The situations whose lines reach a number or Strike on this sheet, or a Speed or resistance it could show.
   // A crossed-out Strike offers none (fc82.20).
-  const sheet = new Set(Object.values(paths).filter((p) => p.crossed === undefined).map((p) => p.node).filter((n) => n !== undefined));
+  const sheet = new Set(Object.values(paths).filter((p) => p.crossed === undefined && p.companion === undefined).map((p) => p.node).filter((n) => n !== undefined));
   // The land Speed too: its row is left out at 0 when another Speed shows (521-Architect on #134).
   for (const n of numbers) if (n === 'speed' || n.startsWith('speed.') || n.startsWith('resistances.')) sheet.add(n);
   const passed = new Set(on.map(switchKey));
-  const situations = now.switches([...sheet]).map(({ sources, ...k }) => ({ ...k, on: passed.has(switchKey(k)), sources }));
+  const found = now.switches([...sheet]);
+  for (const { sources, on: _, ...k } of theirs.flatMap((s) => s.situations).filter(isShared)) {
+    const same = found.find((f) => entryKey(f) === entryKey(k));
+    if (same) same.sources = [...new Set([...same.sources, ...sources])].sort();
+    else found.push({ ...k, sources });
+  }
+  const situations = found.sort((a, b) => cmp(entryKey(a), entryKey(b))).map(({ sources, ...k }) => ({ ...k, on: passed.has(switchKey(k)), sources }));
   const offered = new Set(situations.map(({ sources, on: _, ...k }) => switchKey(k)));
   const types = [...new Set(components.filter(({ pointer }) => paths[pointer].crossed === undefined).map(({ c }) => c.type))].sort();
   // Each once: by switch, then by type.
@@ -4619,7 +5116,8 @@ function play(result, { on: given = [], off = [], conditions = [], name, license
   for (const k of on) if (!offered.has(switchKey(k)) && !unusedKeys.has(switchKey(k))) unusedKeys.set(switchKey(k), k);
   const unused = [...unusedKeys.values(), ...new Set(off.filter((t) => !types.includes(t)))].map((x) => (typeof x === 'string' ? { type: x } : { ...x }))
     .sort((a, b) => cmp(JSON.stringify(a), JSON.stringify(b)));
-  return { drawn, paths, switches: { situations, damage_types: types.map((type) => ({ type, on: !offTypes.has(type) })), unused } };
+  return { drawn, paths, switches: { situations, damage_types: types.map((type) => ({ type, on: !offTypes.has(type) })), unused,
+    ...(theirs.length ? { companions: theirs.map((s) => ({ ...s, situations: s.situations.filter((k) => !isShared(k)), unused: s.unused.filter((k) => !isShared(k)) })) } : {}) } };
 }
 
 // The value a character gains a condition at (fc82.29, 521-Architect): the value printed, plus the condition_gained.<key>
@@ -4636,6 +5134,323 @@ function gaining(result, name, value) {
 }
 
 return { SIZE_AT, characterDocument, play, gaining };
+})();
+const { STAGES, atStage, companionType, companionBuilds, companionSection } = (() => {
+// Animal companions (fc82.56; 521-Architect's docs/architecture/companions-snares-archetypes.md §2). A record's companion block
+// ({ nodes, effects, damage, grants }) is for the companion, not its owner: the owner's build carries it, and a second build
+// here applies the blocks, each under its owner application's path, so a part keeps the place it came from. What's wrong with
+// a part (red, blue, crossed out) is the owner's to say: this build's own marks aren't used.
+
+
+
+
+
+
+
+
+const cmp = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+const list = (x) => (Array.isArray(x) ? x : []);
+const id = (s) => String(s).toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+const SIZES = ['Tiny', 'Small', 'Medium', 'Large', 'Huge', 'Gargantuan'];
+const STAGES = [undefined, 'young', 'mature', 'nimble', 'savage', 'unseen', 'genie-touched', 'indomitable', 'specialized'];
+
+// Its type's words at its stage (521-Architect §2): of two values printed, the one that applies. The type's record has the full text.
+const AT_STAGE = [
+  // "1d8 slashing damage (2d8 for a mature shark or 3d8 for a specialized companion)"
+  [/(\d+d\d+)( \w+ damage) \((\d+d\d+) for a mature [\w -]+ or (\d+d\d+) for a specialized companion\)/g, (o) => (_, a, words, b, c) => `${o.specialized ? c : o.mature ? b : a}${words}`],
+  // "2d6 bludgeoning (3d6 for a specialized companion) damage"
+  [/(\d+d\d+)([^().]*?) \((\d+d\d+) for a specialized companion\)/g, (o) => (_, a, words, b) => `${o.specialized ? b : a}${words}`],
+  // "1d4 poison damage or 2d4 poison damage if the scorpion is a specialized companion"
+  [/(\d+d\d+ \w+ damage) or (\d+d\d+ \w+ damage) if the [\w ]+ is a specialized companion/g, (o) => (_, a, b) => (o.specialized ? b : a)],
+  // "takes 1d8 slashing damage from the bear. If your bear is nimble or savage, the slashing damage increases to 2d8."
+  [/\d+d\d+( (?:persistent )?\w+ damage)\b([^]*?) If your [\w ]+ is nimble or savage, the\1 increases to (\d+d\d+)\./g, (o) => (all, kind, words, b) => (o.advanced ? `${b}${kind}${words}` : all.replace(/ If your [\w ]+ is nimble or savage, [^.]*\.$/, ''))],
+  // "deals 12 bludgeoning damage … If the snake is a specialized animal companion, increase this damage to 20."
+  [/\b\d+( \w+ damage)\b([^]*?) If the [\w ]+ is a specialized animal companion, increase this damage to (\d+)\./g, (o) => (all, kind, words, b) => (o.specialized ? `${b}${kind}${words}` : all.replace(/ If the [\w ]+ is a specialized [^.]*\.$/, ''))],
+];
+const atStage = (text, o) => (typeof text !== 'string' ? text : AT_STAGE.reduce((t, [re, to]) => t.replace(re, to(o)), text));
+
+// A printed attack as a weapon record of its own, so its Strike is built as every other's. ponytail: print gives a companion's
+// attack no weapon group; brawling, as other unarmed attacks, until something reads it.
+// more: dice its Special gives this attack, and how many more once it's specialized (the scorpion's stinger, fc82.77).
+const MORE_DICE = /^(?:The|Your) [\w ]+['’]s ([\w ]+) attack deals an additional (\d+)d(\d+) (\w+) damage or (\d+)d\3 \4 damage if the [\w ]+ is a specialized companion\.?$/i;
+// "The wyvern's stinger attack deals additional poison damage equal to 1 + 1 per weapon damage die."
+const PER_WEAPON_DIE = /^The [\w ]+['’]s ([\w ]+) attack deals additional (\w+) damage equal to (\d+) \+ 1 per weapon damage die\.$/;
+// "The fiery leopard's natural attacks deal 1 fire damage (...). This damage increases to 1d4 when the fiery leopard becomes a nimble or savage animal companion."
+const ALL_ATTACKS = /natural attacks deal (\d+) (\w+) damage\b[^.]*\. This damage increases to (\d+)d(\d+) when the [\w ]+ becomes a nimble or savage animal companion\.$/;
+// "Your cat deals 1d4 extra precision damage against off-guard targets."
+const PRECISION = /^Your [\w ]+ deals (\d+)d(\d+) extra precision damage against (?:off-guard|flat-footed) targets\.$/;
+// An attack's printed "plus" with no number of its own (the roc's Grab, the giant wasp's poison), which its Strike's damage keeps.
+const plusOf = (c, a) => (list(c.special).some((s) => [MORE_DICE, PER_WEAPON_DIE].some((re) => re.exec(s?.text ?? '')?.[1] === a.weapon)) ? [] : list(a.damage).filter((d) => typeof d?.effect === 'string'));
+function attackRecord(a, i, more, perDie) {
+  const mode = { name: a.weapon, subtype: a.attack_type, traits: list(a.traits), weapon_group: { name: 'Brawling' }, ...(a.range ? { range: a.range } : {}),
+    // "doesn't apply the ghost's Strength modifier"
+    ...(list(a.damage).some((d) => /doesn['’]t apply [^.]*Strength modifier/.test(d?.notes ?? '')) ? { no_strength: true } : {}),
+    damage: list(a.damage).map((d) => { const m = /^(\d+)d(\d+)$/.exec(d?.formula ?? ''); return m ? { ...d, dice_count: Number(m[1]), die_size: Number(m[2]) } : d; }) };
+  if (more) mode.damage = [...mode.damage.filter((d) => d.dice_count), { damage_type: more[4], formula: `${more[2]}d${more[3]}`, dice_count: Number(more[2]), die_size: Number(more[3]) }];
+  if (perDie) mode.damage = [...mode.damage.filter((d) => d.dice_count), { damage_type: perDie[2], formula: perDie[3] }];
+  const json = { name: a.weapon, type: 'weapon', stat_block: { traits: [], statistics: { category: 'Unarmed' }, offense: { weapon_modes: [mode] } } };
+  const { not_encoded: _, ...rules } = strikeRules(json, { [a.attack_type]: { mode: a.attack_type } });
+  if (more) rules.effects.push({ target: `strikes.{app}.${a.attack_type}.damage.${mode.damage.length - 1}.count`, compute: WHEN_NODE, args: { node: 'companion.specialized', value: more[5] - more[2] } });
+  if (perDie) rules.effects.push({ target: `strikes.{app}.${a.attack_type}.damage.${mode.damage.length - 1}.flat`, from: `strikes.{app}.${a.attack_type}.damage.0.count` });
+  return { id: `pf2e:companion:attack-${i}`, name: a.weapon, type: 'weapon', json, ...rules };
+}
+
+// Focus spells of the owner's that act on the companion (fc82.79; Player Core p. 383), by name, whatever gave them: { text,
+// effects? } at the spell's rank, "half your level rounded up".
+const status = (target, value, name, more = {}) => ({ target, value, bonus_type: 'status', situation: `with ${name}`, ...more });
+const SPELLS = {
+  'heal companion': (rank) => ({ text: `1 action, touch: ${rank}d10 Hit Points. 2 actions, 30 feet: ${rank}d10+${8 * rank} Hit Points.` }),
+  'magic hide': () => ({ text: '+1 status bonus to AC for 1 minute.', effects: [status('ac', 1, 'Magic Hide')] }),
+  // The Advanced Player's Guide's (aonid 768) always makes it Huge. No switch if every size it could be is too big already.
+  'enlarge companion': (rank, { aonid, sizes }) => {
+    const [size, damage, reach] = rank >= 4 || aonid === 768 ? ['Huge', 4, '10 feet (15 feet if it started out Tiny)'] : ['Large', 2, '5 feet (10 feet if it started out Tiny)'];
+    return { text: `For 1 minute it's ${size}: clumsy 1, its reach increases by ${reach}, and +${damage} status bonus to melee damage. No effect if it's already ${size} or larger.`,
+      effects: sizes.every((s) => SIZES.indexOf(s) >= SIZES.indexOf(size)) ? [] : [status('strikes.*.*.damage.0.flat', damage, 'Enlarge Companion', { where: { kind: 'melee', main: true } })] };
+  },
+};
+
+// The sizes a companion of this type could be: the one picked, or each printed. "If your companion is Medium or smaller, it grows by one size."
+const sizesOf = (c, chosen, grows) => list(c.sizes).filter((s, _, all) => chosen === undefined || !all.some((x) => x.toLowerCase() === chosen) || s.toLowerCase() === chosen).map((s) => {
+  let n = SIZES.indexOf(s);
+  for (let k = grows; k > 0 && n >= 0 && n <= 2; k--) n++;
+  return SIZES[n] ?? s;
+});
+
+// The companion a unique one is based on (the Fiery Leopard), by the link's AoN id: the type grants it, and what the type doesn't print is its base's.
+const BASES = { 4: { name: 'Cat', entry_id: 'de7e3332-909a-404c-b3ad-7ac8a7962483', game_id: 'd3be0e1ee6871e9df71ceb47a29ae823', version: '1.0', book: 'Core Rulebook', page: 215 } };
+const NUMBERS = ['str', 'dex', 'con', 'int', 'wis', 'cha', 'hit_points'];
+
+// What its traits give (Book of the Dead p. 37, Rage of Elements p. 39): immunities, beside the record's own, each once.
+const TRAIT_IMMUNITIES = { undead: ['death effects', 'disease', 'poison'], mindless: ['mental'], elemental: ['bleed', 'paralyzed', 'poison', 'sleep'] };
+const hasTrait = (c, t) => list(c.traits).some((x) => id(x?.name) === t);
+const each = (rows) => rows.filter((x, i) => rows.findIndex((y) => id(y.name) === id(x.name)) === i);
+const immunitiesOf = (c) => each([...list(c.immunities), ...Object.entries(TRAIT_IMMUNITIES).flatMap(([t, names]) => (hasTrait(c, t) ? names.map((name) => ({ type: 'stat_block_section', subtype: 'immunity', name })) : []))]);
+// "The only skills in which a mindless companion is trained are Acrobatics and Athletics, and it can't become trained in other skills", whatever
+// would train it; nor does a specialization raise its Intelligence.
+const mindful = (e) => !/^rank\.skills\.(?!acrobatics$|athletics$)/.test(e.target) && e.target !== 'attributes.int';
+// A record's lists with only entries that can be read: one with no words or number is left out, not shown as undefined.
+const ROWS = { immunities: (x) => typeof x.name === 'string', weaknesses: (x) => typeof x.name === 'string' && Number.isFinite(x.level_value ? x.level_value.times : x.value), special: (x) => typeof x.text === 'string', skills: (x) => typeof x.name === 'string' };
+ROWS.resistances = ROWS.weaknesses;
+const tidy = (c) => ({ ...c, ...Object.fromEntries(Object.entries(ROWS).filter(([k]) => c[k] !== undefined).map(([k, ok]) => [k, list(c[k]).filter((x) => x !== null && typeof x === 'object' && ok(x))])) });
+// The Fiery Leopard is its base and what it prints itself: { json's animal_companion, joined }.
+const joined = (own, base) => (!base ? own : { ...base, ...own, traits: each([...list(base.traits), ...list(own.traits)]), special: [...list(base.special), ...list(own.special)] });
+
+// A published animal_companion's rules (PFSRD2-Parser-remx): its sizes a choice of the owner's, the rest for the companion.
+function companionType(published) {
+  const c = tidy(published.animal_companion ?? {});
+  const add = (target, name, more = {}) => ({ target, op: 'add', entry: { id: id(name), name, ...more } });
+  const skills = list(c.skills).map((s) => id(s?.name));
+  const sizes = list(c.sizes).map((s) => s.toLowerCase());
+  const base = c.base_companion ? BASES[c.base_companion.aonid] : undefined;
+  const mindless = hasTrait(c, 'mindless');
+  const all = list(c.special).map((s) => ALL_ATTACKS.exec(s?.text ?? '')).find(Boolean);
+  const precision = list(c.special).map((s) => PRECISION.exec(s?.text ?? '')).find(Boolean);
+  const order = /^You are a member of the (\w+) order\.?$/i.exec(c.access ?? '')?.[1];
+  return {
+    // Its owner's picks read it: an Ambusher can't be mindless.
+    nodes: mindless ? { 'companions.mindless': { base: 0 } } : {}, effects: mindless ? [{ target: 'companions.mindless', value: 1 }] : [],
+    ...(base ? { grants: [{ id: 'base', level: 1, ref: base }] } : {}),
+    choices: sizes.length > 1 ? [{ id: 'size', level: 1, options: sizes }] : [],
+    not_encoded: [...skills.filter((s) => !Object.hasOwn(SKILL_ATTRIBUTES, s)).map((s) => `Its skill ${s} isn't on the sheet`),
+      ...(!base && !NUMBERS.every((k) => Number.isInteger(c[k])) ? [`${published.name}: its attributes and Hit Points aren't printed, so it has no sheet`] : [])],
+    ...(order ? { entry: { id: id(order), name: order } } : {}),
+    companion: {
+      effects: [
+        ...['str', 'dex', 'con', 'int', 'wis', 'cha'].filter((a) => Number.isInteger(c[a])).map((a) => ({ target: `attributes.${a}`, value: c[a] })),
+        // "Ancestry Hit Points from its type, plus 6 plus its Constitution modifier for each level you have."
+        ...(Number.isInteger(c.hit_points) ? [{ target: 'hp_max', value: c.hit_points }, { target: 'hp_max', compute: CLASS_HP, args: { hp: 6 } }] : []),
+        ...list(c.speed?.movement).filter((m) => Number.isFinite(m?.value)).map((m) => ({ target: m.movement_type === 'walk' ? 'speed' : `speed.${m.movement_type}`, value: m.value, bonus_type: 'speed' })),
+        ...(list(c.speed?.movement).some((m) => m?.movement_type === 'swim' && m.value > 0) ? [{ target: 'companion.swims', value: 1 }, { target: 'companion.no_swim', value: -1 }] : []),
+        ...skills.filter((s) => Object.hasOwn(SKILL_ATTRIBUTES, s)).map((s) => ({ target: `rank.skills.${s}`, op: 'rank', value: 1 })),
+        ...list(c.traits).map((t) => add('traits', t.name)),
+        // "The companion has negative healing": the ability's name in its own edition, once.
+        ...(hasTrait(c, 'undead') || list(c.automatic_abilities).some((a) => /^(void|negative) healing$/i.test(a?.name)) ? [{ target: 'abilities.automatic', op: 'add',
+          entry: { id: 'void_healing', ...(published.edition === 'legacy' ? { name: 'negative healing', aonid: 42 } : { name: 'void healing', aonid: 83 }), game_obj: 'MonsterAbilities', on: 'hitpoints' } }] : []),
+        // "Resistances fire (equal to the water elemental's level)".
+        ...list(c.resistances).filter((x) => RESISTANCES.includes(id(x?.name))).map((x) => ({ target: `resistances.${id(x.name)}`, ...(x.level_value ? { from: 'level' } : { value: x.value }), bonus_type: 'resistance' })),
+        ...(precision ? [{ target: 'strikes.*.*.damage', op: 'append', value: { count: Number(precision[1]), die: Number(precision[2]), type: 'precision' }, against: OFF_GUARD }] : []),
+        ...(all ? [{ target: 'strikes.*.*.damage', op: 'append', value: { count: 0, die: Number(all[4]), flat: Number(all[1]), type: all[2] } },
+          { target: `strikes.*.*.damage.${published['entry-id']}@{app}.count`, compute: WHEN_NODE, args: { node: 'companion.advanced', value: Number(all[3]) } },
+          { target: `strikes.*.*.damage.${published['entry-id']}@{app}.flat`, compute: WHEN_NODE, args: { node: 'companion.advanced', value: -all[1] } }] : []),
+        // The bat's: "the bat can use hearing as a precise sense within this range", on the range, with precise its link.
+        ...list(c.senses).map((s) => [s, s.modifiers?.[0]?.name ?? s.range?.modifiers?.[0]?.links?.[0]?.name]).map(([s, acuity]) => add('senses', s.name, { ...(acuity ? { acuity } : {}), ...(Number.isFinite(s.range?.range) ? { range: s.range.range } : {}) })),
+      ],
+      grants: list(c.attacks).map((a, i) => attackRecord(a, i, ...[MORE_DICE, PER_WEAPON_DIE].map((re) => list(c.special).map((s) => re.exec(s?.text ?? '')).find((m) => m?.[1] === a.weapon)))).map((part, i) => ({ id: `attack-${i}`, ref: { id: part.id, part } })),
+    },
+  };
+}
+
+// Made on first use: the goja bundle loads the records after this file.
+let registry, root;
+const start = () => {
+  if (root) return;
+  registry = new Registry();
+  for (const [hash, fn] of Object.entries(MODULES)) registry.addModule(hash, fn);
+  const [character, own] = ['character', 'companion'].map((r) => OVERLAYS.find((o) => o.id === `pf2e:rules:${r}`));
+  root = { ...character, ...own, stacking: { ...character.stacking, ...own.stacking }, nodes: { ...character.nodes, ...own.nodes }, effects: [...character.effects, ...own.effects],
+    choices: character.choices.filter((c) => c.id === 'level'), grants: [] };
+};
+const built = new WeakMap();
+// The companions of a build, each { base, type (applications of the owner's), advancements (nimble, Ambusher: theirs too), abilities ({ app, name, text }: what your feats and spells do for it), lacks (lines for its notes), hunts (it shares Hunt Prey and the edge), worn (its barding), result (its own build) }: result.graph explains
+// a companion's numbers. One with no type picked yet isn't listed. Kept with the owner's result, so a second call costs nothing.
+function companionBuilds(result) {
+  if (!built.has(result)) built.set(result, make(result));
+  return built.get(result);
+}
+const pickOf = (result, slot) => result.picks.filter((p) => p.slot === slot).sort((a, b) => cmp(a.step ?? '', b.step ?? ''))[0];
+// Nimble is one stage in either edition.
+const sameAs = (a) => (a.record.type === 'companion_advancement' ? a.record.name : a.record.id);
+const isEdge = (a) => /^hunter.?s edge$/i.test(a.record.json?.subclass?.kind ?? '');
+function make(result) {
+  const crossed = new Set((result.crossed ?? []).filter((c) => c.line === undefined).map((c) => c.app));
+  const live = result.applications.filter((a) => !crossed.has(a.path) && !a.ended);
+  const bases = live.filter((a) => a.record.id === 'pf2e:companion').sort((a, b) => a.level - b.level || cmp(a.path, b.path));
+  const under = (a, base) => a.path.startsWith(`${base.path}/`) || a.slot?.startsWith(`${base.path}/`);
+  // A homemade type has no companion block (checkUserRecord refuses one), so nothing to build.
+  // What a rule mark names, and what came from it: as character.js colors a number.
+  const marked = (result.marks ?? []).filter((m) => m.kind === 'rule' && m.code !== 'crossed_out' && m.code !== 'off_book').flatMap((m) => [m.app, m.step, ...(m.apps ?? [])]).filter((x) => x !== undefined);
+  const parentOf = new Map(result.applications.map((a) => [a.path, a.parent]));
+  const ruled = new Set(live.map((a) => a.path).filter((p) => { for (let at = p, n = 0; at !== undefined && n < 64; at = parentOf.get(at), n++) if (marked.includes(at)) return true; return false; }));
+  const typed = bases.map((base) => ({ base, type: live.filter((a) => a.slot === `${base.path}/type` && !a.user && a.record.companion && a.record.json?.animal_companion).sort((a, b) => cmp(a.path, b.path))[0] })).filter((x) => x.type)
+    // The Fiery Leopard's Cat, which its type grants.
+    .map((x) => ({ ...x, from: live.find((a) => a.parent === x.type.path && a.record.type === 'animal_companion' && a.record.json?.animal_companion) }))
+    .map((x) => ({ ...x, c: joined(tidy(x.type.record.json.animal_companion), x.from && tidy(x.from.record.json.animal_companion)) }))
+    .filter((x) => NUMBERS.every((k) => Number.isInteger(x.c[k])));
+  return typed.map(({ base, type, from, c }, i) => {
+    // ponytail: a stage goes to the first companion. A second is marked today; Beastmaster needs a choice of which.
+    // Two feats that give one stage give it once: the one with no red mark, if there is one.
+    const parts = live.filter((a) => a.record.companion && a.how !== 'equipped' && (a === type || a === from || (a.record.type !== 'animal_companion' && (under(a, base) || (i === 0 && !bases.some((b) => under(a, b)))))))
+      .map((a, n) => [a, n]).sort(([a, m], [b, n]) => ruled.has(a.path) - ruled.has(b.path) || m - n)
+      .filter(([a], n, all) => all.findIndex(([b]) => sameAs(b) === sameAs(a)) === n).sort(([, m], [, n]) => m - n).map(([a]) => a);
+    // says: the feat's own words are for the companion too, on its sheet.
+    const abilities = parts.filter((a) => a.record.companion.says && typeof a.record.json?.feat?.text === 'string' && a.record.json.feat.text)
+      .map((a) => ({ app: a.path, name: a.record.json.feat.name ?? a.record.json.name, text: a.record.json.feat.text }));
+    const sizes = sizesOf(c, pickOf(result, `${(from ?? type).path}/size`)?.value, parts.flatMap((a) => a.record.companion.effects).filter((e) => e.target === 'companion.grows').reduce((n, e) => n + e.value, 0));
+    // One with no aonid is a person's own, which only shares the name.
+    for (const e of result.graph.lists().includes('spells.focus') ? result.graph.resolve('spells.focus') : []) {
+      const spell = Number.isInteger(e.aonid) && Object.hasOwn(SPELLS, String(e.name).toLowerCase()) ? SPELLS[String(e.name).toLowerCase()](Math.ceil(result.level / 2), { aonid: e.aonid, sizes }) : undefined;
+      if (!spell) continue;
+      const a = live.find((x) => e.sources.some((s) => s === `${x.record.id}@${x.path}`));
+      abilities.push({ ...(a ? { app: a.path } : {}), name: e.name.replace(/(^| )[a-z]/g, (c) => c.toUpperCase()), text: spell.text });
+      if (a && spell.effects?.length) parts.push({ ...a, path: `${a.path}/${id(e.name)}`, record: { id: a.record.id, name: e.name, companion: { effects: spell.effects } } });
+    }
+    const advancements = parts.filter((a) => a.record.type === 'companion_advancement');
+    // A pick's own part for the companion (the Racer's Speed). A Speed it doesn't have gains nothing, and a line says so.
+    const has = new Set([type, from].flatMap((a) => list(a?.record.companion.effects)).map((e) => e.target));
+    const lacks = [];
+    parts.forEach((a, n) => {
+      const more = Object.entries(a.record.companion.picks ?? {}).flatMap(([slot, by]) => list(by[pickOf(result, `${a.path}/${slot}`)?.value]));
+      more.push(...advancements.flatMap((x) => list(a.record.companion.beside?.[String(x.record.name).toLowerCase()])));
+      const fits = (e) => !/^speed(\.|$)/.test(e.target) || has.has(e.target);
+      const [ok, no] = [more.filter(fits), more.filter((e) => !fits(e))];
+      lacks.push(...no.map((e) => `${a.record.name ?? a.record.json?.name}: your companion has no ${e.target.split('.')[1] ?? 'land'} Speed`));
+      if (ok.length) parts[n] = { ...a, record: { ...a.record, companion: { ...a.record.companion, effects: [...a.record.companion.effects, ...ok] } } };
+    });
+    // Animal Companion's Ranger line: Hunt Prey and the edge themselves, less what only Masterful Hunter or the Vindicator gives.
+    const hunts = live.find((a) => a.path === base.parent)?.record.companion_hunts === true;
+    if (hunts) {
+      parts.push(...live.filter((a) => !a.user && (a.record.id === 'pf2e:class-feature:ranger:hunt-prey' || isEdge(a)))
+        .map((a) => ({ ...a, record: { ...a.record, companion: { effects: list(a.record.effects).filter((e) => e.part === undefined) } } })));
+    }
+    // The barding it wears (pf2e/barding.js). One that folds counts only unfolded, and "If the mount is already wearing barding,
+    // this has no effect."
+    const worn = live.filter((a) => a.for === base.path).sort((a, b) => cmp(a.path, b.path));
+    // Only one is its armor: the first, and a second is marked (over_max). What magic ones do besides still counts.
+    const solid = worn.filter((a) => !a.record.companion.folds && a.record.companion.armor.length);
+    const armor = solid[0] ?? worn.find((a) => a.record.companion.folds && pickOf(result, `${a.path}/form`)?.value === 'barding');
+    parts.push(...worn.map((a) => ({ ...a, record: { ...a.record, companion: { effects: [...(a === armor ? a.record.companion.armor : []), ...a.record.companion.effects] } } })));
+    if (hasTrait(c, 'mindless')) parts.forEach((a, n) => { parts[n] = { ...a, record: { ...a.record, companion: { ...a.record.companion, effects: a.record.companion.effects.filter((e) => mindful(e) || ((a === type || a === from) && e.target === 'attributes.int')) } } }; });
+    start();
+    // "Increase its proficiency rank in Stealth to expert": counted after Mature's step up, even if both came at one level.
+    const isMature = (a) => a.record.id === 'pf2e:companion:mature';
+    const before = (a) => Math.max(1, Math.min(a.level, result.level - 1));
+    const grew = parts.filter(isMature).map(before)[0] ?? 0;
+    const levelOf = (a) => (isMature(a) ? before(a) : Math.max(1, a.level, a.record.type === 'companion_advancement' ? Math.min(grew + 1, result.level) : 0));
+    const steps = [{ kind: 'choice', id: 'level', v: 1, params: { slot: 'root/level', pick: { number: result.level } } },
+      ...parts.map((a) => ({ kind: 'give', id: a.path, v: 1, params: { level: levelOf(a), record: { id: a.record.id, part: { ...a.record.companion, id: a.record.id, name: a.record.name ?? a.record.json?.name, type: 'companion' } } } }))];
+    return { base, type, c, sizeAt: `${(from ?? type).path}/size`, hunts, worn, advancements, abilities, lacks, result: build(root, steps, (ref) => ref.part ?? null, { registry }) };
+  });
+}
+
+// character.companions. write(its build, { name }, its index) gives { json, paths }: characterDocument, or play()'s.
+function companionSection(result, write, place, skipped) {
+  const dressed = new Set(companionBuilds(result).flatMap((c) => c.worn.map((a) => a.path)));
+  for (const a of result.applications) if (a.for !== undefined && !dressed.has(a.path)) skipped.push({ list: 'companions', id: a.path, why: 'barding for a companion that has no type yet, or is crossed out' });
+  for (const a of result.applications) if (a.user && a.record.type === 'animal_companion') skipped.push({ list: 'companions', id: a.path, why: 'a homemade companion type' });
+  for (const a of result.applications) if (!a.user && a.slot?.endsWith('/type') && a.record.type === 'animal_companion' && !companionBuilds(result).some((c) => c.type === a) && !(result.crossed ?? []).some((c) => a.path === c.app || a.path.startsWith(`${c.app}/`)) && list(a.record.not_encoded).some((l) => l.endsWith('so it has no sheet'))) skipped.push({ list: 'companions', id: a.path, why: "a type whose attributes and Hit Points aren't printed" });
+  for (const a of result.applications) if (a.user && a.via?.from?.type === 'companion_advancement') skipped.push({ list: 'companions', id: a.path, why: 'a homemade companion advancement' });
+  // ponytail: a homemade edge is the owner's only, until a homemade record can say what its companion gets.
+  for (const a of result.applications) if (a.user && a.slot?.endsWith('/hunters-edge/edge') && companionBuilds(result).some((c) => c.hunts)) skipped.push({ list: 'companions', id: a.path, why: "a homemade hunter's edge, for the companion" });
+  const rows = companionBuilds(result).map(({ base, type, c, sizeAt, worn, advancements, abilities, lacks, result: own }, i) => {
+    const at = `/character/companions/${i}`;
+    const pick = (slot) => pickOf(result, slot);
+    const said = pick(`${base.path}/name`)?.name;
+    const name = typeof said === 'string' && said.trim() ? said : c.name;
+    const { json: { stat_block }, paths } = write(own, { name }, i);
+    const chosen = pick(sizeAt)?.value;
+    const grown = sizesOf(c, chosen, own.graph.resolve('companion.grows'));
+    stat_block.creature_type.size = [...new Set(grown)].join(' or ');
+    stat_block.creature_type.rarity = list(c.traits).map((t) => t.name).find((t) => ['Uncommon', 'Rare', 'Unique'].includes(t)) ?? 'Common';
+    stat_block.sources = type.record.json.sources ?? [];
+    stat_block.gear = worn.map((a) => gearEntry(a.record.json));
+    worn.forEach((a, j) => place(`${at}/stat_block/gear/${j}`, { app: a.path }));
+    // Print gives no rule for barding of another size: its numbers stay, and a line says so.
+    const misfits = worn.filter((a) => a.record.companion.fits && !grown.some((s) => a.record.companion.fits.includes(s))).map((a) => `${a.record.name}: your companion is ${[...new Set(grown)].join(' or ')}`);
+    const stage = own.graph.resolve('companion.stage');
+    const o = { mature: stage >= STAGES.indexOf('mature'), advanced: stage > STAGES.indexOf('mature'), specialized: stage === STAGES.indexOf('specialized') };
+    // "It learns the advanced maneuver for its type", nimble or savage.
+    const learned = advancements.filter((a) => a.record.kind === 'advanced');
+    if (learned.length && typeof c.advanced_maneuver?.name === 'string') {
+      const { text, name: maneuver } = c.advanced_maneuver;
+      place(`${at}/stat_block/offense/offensive_actions/${stat_block.offense.offensive_actions.length}`, { app: learned.map((a) => a.path) });
+      stat_block.offense.offensive_actions.push({ type: 'stat_block_section', subtype: 'offensive_action', offensive_action_type: 'ability', name: maneuver,
+        ability: { ...c.advanced_maneuver, ability_type: 'offensive', ...(typeof text === 'string' ? { text: atStage(text, o) } : {}) } });
+    }
+    // What the type and its advancement print that has no number of its own in the graph.
+    const hp = stat_block.defense.hitpoints[0];
+    const immunities = immunitiesOf(c);
+    if (immunities.length) hp.immunities = immunities;
+    if (list(c.weaknesses).length) hp.weaknesses = c.weaknesses.map(({ level_value, ...w }) => ({ ...w, ...(level_value ? { value: level_value.times * result.level } : {}) }));
+    const more = advancements.flatMap((a) => list(a.record.companion.resistances));
+    if (more.length) hp.resistances = [...list(hp.resistances), ...more];
+    for (const s of list(c.skills).filter((x) => list(x.modifiers).length)) {
+      const row = stat_block.statistics.skills.find((x) => x.name === s.name);
+      if (row) row.modifiers = [...list(row.modifiers), ...s.modifiers];
+    }
+    const strikes = stat_block.offense.offensive_actions.filter((x) => x.attack);
+    for (const a of list(c.attacks)) for (const x of strikes) if (x.attack.weapon === String(a.weapon).toLowerCase()) x.attack.damage.push(...plusOf(c, a));
+    // Genie-Touched's "attacks ... gain the genie's elemental trait".
+    for (const a of advancements) {
+      const kind = list(a.record.json.companion_advancement.choices).find((x) => x.name === pick(`${a.path}/genie`)?.value);
+      for (const t of list(kind?.traits)) for (const x of strikes) if (!list(x.attack.traits).some((y) => y.name === t.name)) x.attack.traits = [...list(x.attack.traits), t];
+    }
+    abilities.forEach((a, j) => { if (a.app !== undefined) place(`${at}/abilities/${j}`, { app: [a.app] }); });
+    advancements.forEach((a, j) => place(`${at}/advancements/${j}`, { app: [a.path] }));
+    const notes = [...misfits, ...lacks,
+      ...(hasTrait(c, 'undead') ? ['At 0 Hit Points it falls unconscious and is dying, unlike most undead'] : []),
+      ...(hasTrait(c, 'mindless') && o.mature ? ["It's mindless: without a command it can only repeat its last one, and what trains it in a skill other than Acrobatics or Athletics, or raises its Intelligence, doesn't count"] : [])];
+    // node is in the companion's graph, companionBuilds(result)[companion].result.graph.
+    for (const [p, x] of Object.entries(paths)) if (p.startsWith('/stat_block')) place(`${at}${p}`, { ...x, companion: i });
+    place(at, { app: [base.path] });
+    place(`${at}/type`, { app: [type.path] });
+    // "At 14th level, a wyvern replaces this with the mount ability".
+    const special = list(c.special).filter((s) => !(Number(/\bAt (\d+)th level, an? [\w ]+ replaces this with the mount ability/.exec(s.text)?.[1]) <= result.level))
+      .map((s) => `${s.name ? `${s.name}${list(s.traits).length ? ` (${s.traits.map((t) => t.name.toLowerCase()).join(', ')})` : ''}: ` : ''}${atStage(s.text, o)}`);
+    return {
+      name, type: type.ref, stage: STAGES[stage],
+      ...(advancements.length ? { advancements: advancements.map((a) => ({ ref: a.ref, name: a.record.json.name, kind: a.record.kind, text: a.record.json.companion_advancement.text })) } : {}),
+      ...(abilities.length ? { abilities: abilities.map(({ app, ...x }) => x) } : {}),
+      ...(c.mount && result.level >= (c.mount.level ?? 0) ? { mount: true } : {}),
+      ...(typeof c.support_benefit?.text === 'string' ? { support_benefit: atStage(c.support_benefit.text, o) } : {}),
+      ...(special.length ? { special } : {}),
+      ...(notes.length ? { notes } : {}),
+      stat_block,
+    };
+  });
+  return rows.length ? rows : undefined;
+}
+
+return { STAGES, atStage, companionType, companionBuilds, companionSection };
 })();
 const { CHECKS_AND_DCS, condition, conditionInfo, VALUED_CONDITIONS, removeCondition } = (() => {
 // Remastered conditions (Player Core) as game objects. Effects name generic nodes, never document paths,
@@ -5221,62 +6036,70 @@ const version = (v) => (Number.isInteger(v) ? v.toFixed(1) : String(v));
 return { badSelection, replacedSelects, deityPick };
 })();
 const { familiarSection } = (() => {
-// The character document's character.familiar (bd_521Studios-jylja; Player Core pp. 212 and 259), its parts in the creature
+// The character document's character.familiar, and character.pet (kind 'pet': the Pet feat's), (bd_521Studios-jylja; Player Core pp. 212 and 259), its parts in the creature
 // shapes. It isn't a stat block: it "doesn't have or use its own attribute modifiers". write() (character.js) hands over what it uses.
 const cmp = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 
-function familiarSection({ result, graph, value, live, picked, spellcasting, section, title, place }) {
+function familiarSection({ result, graph, value, live, picked, spellcasting, section, title, place }, kind = 'familiar') {
   // Two sources are one familiar.
-  const bases = live.filter((a) => a.record.id === 'pf2e:familiar').sort((a, b) => a.level - b.level || cmp(a.path, b.path));
+  const bases = live.filter((a) => a.record.id === `pf2e:${kind}`).sort((a, b) => a.level - b.level || cmp(a.path, b.path));
   const base = bases[0];
   if (!base) return undefined;
-  const at = '/character/familiar';
-  const held = (list) => (result.held?.[`familiar.${list}`] ?? []).filter((e) => typeof e.id === 'string').map((e) => ({ ...e, name: typeof e.name === 'string' && e.name.trim() ? e.name : title(e.id) }));
+  const at = `/character/${kind}`;
+  const held = (list) => (result.held?.[`${kind}.${list}`] ?? []).filter((e) => typeof e.id === 'string').map((e) => ({ ...e, name: typeof e.name === 'string' && e.name.trim() ? e.name : title(e.id) }));
   const level = value('level');
   // "Your spellcasting attribute modifier + your level instead of 3 + your level if it's higher": the class's that gives it.
   const byPath = new Map(result.applications.map((a) => [a.path, a]));
   let giver = base;
   while (giver && giver.record.type !== 'class') giver = byPath.get(giver.parent ?? giver.slot?.slice(0, giver.slot.lastIndexOf('/')));
-  const { attribute } = spellcasting.find((c) => c.class === giver?.record.name) ?? spellcasting[0] ?? {};
+  // A pet "uses 3 + your level", whatever you cast with.
+  const { attribute } = kind === 'pet' ? {} : spellcasting.find((c) => c.class === giver?.record.name) ?? spellcasting[0] ?? {};
   const casting = attribute ? value(`attributes.${attribute}`) : 0;
   const keen = level + Math.max(3, casting);
   // "Equal to yours before applying circumstance or status bonuses or penalties": by type, a switched-on one's too.
   const yours = (n) => graph.explain(n).modifiers.filter((m) => m.kept !== false && ['circumstance', 'status'].includes(m.bonus_type)).reduce((v, m) => v - m.value, value(n));
 
-  const speeds = Object.fromEntries(['land', 'swim', 'climb', 'fly', 'burrow'].map((s) => [s, value(`familiar.speed.${s}`)]));
-  if (value('familiar.amphibious') > 0) speeds.land = speeds.swim = Math.max(speeds.land, speeds.swim);
+  const speeds = Object.fromEntries(['land', 'swim', 'climb', 'fly', 'burrow'].map((s) => [s, value(`${kind}.speed.${s}`)]));
+  if (value(`${kind}.amphibious`) > 0) speeds.land = speeds.swim = Math.max(speeds.land, speeds.swim);
   const movement = Object.entries(speeds).filter(([, v]) => v > 0).map(([s, v]) => section('speed', { movement_type: s === 'land' ? 'walk' : s, name: `${s === 'land' ? '' : `${s} `}${v} feet`, value: v }));
   const senses = held('senses').filter((e, _, all) => e.id !== 'low_light_vision' || !all.some((x) => x.id === 'darkvision')).map((e) => section('ability', { name: e.name, ability_type: 'special_sense',
     ...(typeof e.acuity === 'string' ? { modifiers: [section('modifier', { name: e.acuity })] } : {}), ...(Number.isFinite(e.range) ? { range: section('range', { range: e.range, text: `${e.range} feet`, unit: 'feet' }) } : {}) }));
-  const resists = value('familiar.major_resistance') > 0 ? level : Math.max(1, Math.floor(level / 2));
-  const resistances = held('resistances').map((e) => section('resistance', { name: e.name, value: resists }));
+  const half = Math.floor(level / 2);
+  const resists = Math.max(1, half, value(`${kind}.greater_resistance`) > 0 ? 3 + half : 0, value(`${kind}.major_resistance`) > 0 ? level : 0);
+  // half: a resistance of its own, not by the Resistance ability (a nosoi's).
+  const resistances = held('resistances').map((e) => section('resistance', { name: e.name, value: e.half ? half : resists })).filter((r, i, all) => r.value > 0 && !all.some((x, j) => x.name === r.name && (x.value > r.value || (x.value === r.value && j < i))));
+  const weaknesses = held('weaknesses').map((e) => section('weakness', { name: e.name, value: level }));
   const immunities = held('immunities').map((e) => section('immunity', { name: e.name })).sort((a, b) => cmp(a.name, b.name));
-  const languages = held('languages').map((e) => section('language', { name: e.name }));
+  // A pipefox speaks all of yours, and one more.
+  const spoken = [...(value(`${kind}.all_languages`) > 0 ? (result.held?.languages ?? []).map((e) => e.name ?? title(e.id)) : []), ...held('languages').map((e) => e.name)];
+  const languages = [...new Set(spoken)].map((name) => section('language', { name }));
   const skills = [['Acrobatics', keen], ['Stealth', keen], ...held('skills').map((e) => [e.name, level + casting])].sort(([a], [b]) => cmp(a, b)).map(([name, v]) => section('skill', { name, value: v }));
 
   // A lasting pick (Leshy Familiar's plant or fungus) is one it always has.
   const abilities = [
     ...held('fixed').filter((e) => typeof e.text === 'string').map((e) => ({ row: { name: e.name, kind: 'fixed', text: e.text }, app: (e.sources ?? []).map((s) => s.slice(s.lastIndexOf('@') + 1)) })),
-    ...live.filter((a) => a.record.type === 'familiar_ability').map((a) => ({ row: { name: a.record.name, kind: a.how === 'picked' && a.via?.daily !== true ? 'fixed' : a.record.kind, ...(a.record.text ? { text: a.record.text } : {}),
+    ...(kind === 'pet' ? [] : live).filter((a) => a.record.type === 'familiar_ability').map((a) => ({ row: { name: a.record.name, kind: a.how === 'granted' || (a.how === 'picked' && a.via?.daily !== true) ? 'fixed' : a.record.kind, ...(a.record.text ? { text: a.record.text } : {}),
       ...(Number.isInteger(a.record.aonid) ? { aonid: a.record.aonid } : {}), ...(a.record.source ? { source: a.record.source } : {}), ...picked(a) }, app: [a.path] }))
       .sort((a, b) => cmp(a.row.name, b.row.name) || cmp(a.app[0], b.app[0])),
   ];
   abilities.forEach((x, i) => place(`${at}/abilities/${i}`, { app: x.app }));
   place(at, { app: [base.path] });
-  place(`${at}/abilities_per_day`, { node: 'familiar.abilities_per_day' });
+  if (kind === 'familiar') place(`${at}/abilities_per_day`, { node: 'familiar.abilities_per_day' });
+  const specific = kind === 'familiar' ? live.find((a) => a.record.type === 'specific_familiar') : undefined;
+  if (specific) place(`${at}/specific`, { app: [specific.path] });
   const said = (id) => { const p = bases.map((b) => result.picks.find((x) => x.slot === `${b.path}/${id}`)).find(Boolean); return p ? { [id]: typeof p.name === 'string' && p.name.trim() ? p.name : title(p.value) } : {}; };
   return {
-    ...said('name'), ...said('animal'), level, size: 'Tiny', traits: held('traits').map((e) => ({ name: e.name, type: 'trait' })).sort((a, b) => cmp(a.name, b.name)),
+    ...said('name'), ...said('animal'), ...(specific ? { specific: { name: specific.record.name, aonid: specific.record.aonid, text: specific.record.text, source: specific.record.source } } : {}), level, size: 'Tiny', traits: held('traits').map((e) => ({ name: e.name, type: 'trait' })).sort((a, b) => cmp(a.name, b.name)),
     senses: section('senses', { perception: section('perception', { value: keen }), special_senses: senses }),
     skills, other_skills: level,
     ...(languages.length ? { languages: section('languages', { languages }) } : {}),
     defense: section('defense', {
-      ac: section('armor_class', { value: yours('ac') }),
+      ac: section('armor_class', { value: value(`${kind}.low_ac`) > 0 ? 10 + level : yours('ac') }),
       saves: section('saves', Object.fromEntries([['fort', 'Fort', 'fortitude'], ['ref', 'Ref', 'reflex'], ['will', 'Will', 'will']].map(([k, name, n]) => [k, section('save', { name, value: yours(`saves.${n}`) })]))),
-      hitpoints: [section('hitpoints', { hp: level * value('familiar.hp_per_level'), ...(immunities.length ? { immunities } : {}), ...(resistances.length ? { resistances } : {}) })],
+      hitpoints: [section('hitpoints', { hp: level * value(`${kind}.hp_per_level`) + value(`${kind}.extra_hp`), ...(immunities.length ? { immunities } : {}), ...(resistances.length ? { resistances } : {}), ...(weaknesses.length ? { weaknesses } : {}) })],
     }),
     speed: section('speeds', { movement }),
-    abilities_per_day: value('familiar.abilities_per_day'),
+    ...(kind === 'familiar' ? { abilities_per_day: Math.max(0, value('familiar.abilities_per_day')) } : {}),
     abilities: abilities.map((x) => x.row),
   };
 }
@@ -6960,11 +7783,18 @@ const FEAT_REFS = {
 
 return { FEAT_REFS };
 })();
-const { averageDamage, impliedLevel, rate, levelInputs, calculatedLevel, defaultRank, proficiency, moveKnowledgeDcs, isMarked, badMark, levelValueAt, markedItems, DC_LEAD, moveLevelValues } = (() => {
+const { moveAcNotes, averageDamage, impliedLevel, rate, levelInputs, calculatedLevel, defaultRank, proficiency, moveKnowledgeDcs, moveKnowledgeTypes, isMarked, badMark, levelValueAt, markedItems, DC_LEAD, moveLevelValues } = (() => {
 // calculated_level: the level a stat block plays at, read off the GM Core tables.
 // Run it on a published creature or on dag.applyTo() output. Nothing in the DAG reads it.
 
 
+
+// An AC note gives the whole AC in some case ('26 with shield raised', '23 when broken', '30 with shield raised, 32 behind cover', 'or 36
+// vs. non-magical'), so it moves with AC (gsyso). A bonus ('+1 status vs. evil creatures') and a page number don't.
+function moveAcNotes(ac, by) {
+  if (!by || !Array.isArray(ac?.modifiers)) return;
+  ac.modifiers = ac.modifiers.map((m) => (typeof m?.name === 'string' ? { ...m, name: m.name.replace(/(^(?:or )?|, (?:or )?)(\d+)(?= )(?! feet\b)/g, (_, lead, n) => `${lead}${Number(n) + by}`) } : m));
+}
 
 // Average of a damage formula such as "2d8+9" or "1d6+1d4-1".
 function averageDamage(formula) {
@@ -7056,6 +7886,46 @@ function moveKnowledgeDcs(statBlock, from, to) {
   for (const k of Array.isArray(knowledge) ? knowledge : []) if (Number.isFinite(k?.dc)) k.dc += b - a;
 }
 
+// The skills that Recall Knowledge about each creature type, as print has them: all 3,660 published creatures with a line match it.
+const KNOWLEDGE_SKILLS = Object.fromEntries(Object.entries({
+  Arcana: 'Dragon', 'Arcana,Crafting': 'Construct', 'Arcana,Nature': 'Beast Elemental', Nature: 'Animal Fey Fungus Plant', Occultism: 'Aberration Astral Dream Ethereal Ooze Spirit Time',
+  Religion: 'Celestial Fiend Monitor Petitioner Shade Undead', Society: 'Humanoid',
+}).flatMap(([skills, types]) => types.split(' ').map((t) => [t, skills.split(',')])));
+// Each skill's AoN id in the Core Rulebook; Player Core's is 33 more.
+const SKILL_AONIDS = { Arcana: 2, Crafting: 4, Nature: 10, Occultism: 11, Religion: 13, Society: 14 };
+const RARITY_DC = { uncommon: 2, rare: 5, unique: 10 };
+const lowerName = (x) => (typeof x?.name === 'string' ? x.name.toLowerCase() : '');
+const traitNames = (statBlock) => new Set((Array.isArray(statBlock?.creature_type?.traits) ? statBlock.creature_type.traits : []).map(lowerName));
+const knowledgeEntry = (type, dc, edition) => {
+  const link = (name, aonid, obj) => ({ type: 'link', name, alt: name, 'game-obj': obj, aonid });
+  return { type: 'stat_block_section', subtype: 'knowledge', name: type, link: link(`Recall Knowledge - ${type}`, 2638, 'Rules'), dc,
+    skills: KNOWLEDGE_SKILLS[type].map((s) => ({ type: 'stat_block_section', subtype: 'knowledge_skill', name: s, link: link(s, SKILL_AONIDS[s] + (edition === 'legacy' ? 0 : 33), 'Skills') })) };
+};
+
+// The Recall Knowledge line follows the creature's types (b7db9): between base and result, a type that went takes its entry with
+// it, and one that came gets one, by name, unless it's there. Any other entry stays as it is. The DC is the entries' own, as they were; with none left,
+// the level's, adjusted for rarity. A creature with no line gets none; one whose last type went keeps an empty list, for the next. made: what to put
+// on each new entry.
+function moveKnowledgeTypes(base, result, edition, made = (x) => x) {
+  const ct = result?.creature_type;
+  if (!Array.isArray(ct?.knowledge)) return;
+  const [had, has] = [traitNames(base), traitNames(result)];
+  const types = Object.keys(KNOWLEDGE_SKILLS);
+  const went = types.map((t) => t.toLowerCase()).filter((t) => had.has(t) && !has.has(t));
+  const came = types.filter((t) => has.has(t.toLowerCase()) && !had.has(t.toLowerCase()));
+  const own = ct.knowledge.find((k) => Number.isFinite(k?.dc))?.dc;
+  if (went.length) ct.knowledge = ct.knowledge.filter((k) => !went.includes(lowerName(k)));
+  const byLevel = Number.isInteger(ct.level) ? LEVEL_DCS[ct.level + 1] : undefined;
+  const dc = own ?? (byLevel === undefined ? undefined : byLevel + (Object.entries(RARITY_DC).find(([r]) => has.has(r))?.[1] ?? 0));
+  if (dc === undefined) return;
+  for (const type of came) {
+    const name = type.toLowerCase();
+    if (ct.knowledge.some((k) => lowerName(k) === name)) continue;
+    const at = ct.knowledge.findIndex((k) => lowerName(k) > name);
+    ct.knowledge.splice(at < 0 ? ct.knowledge.length : at, 0, made(knowledgeEntry(type, dc, edition)));
+  }
+}
+
 // ---- numbers print makes equal to the creature's level (6vuhg) ----
 // level_value: { times: 0.5 | 1 | 2, minimum? } beside an item's value: it is times x level rounded down, never below
 // minimum (0 when absent), and follows every later level change by the difference, so a GM's own bonus on it stays.
@@ -7104,9 +7974,9 @@ function moveLevelValues(statBlock, from, to, warn = () => {}) {
   return moved;
 }
 
-return { averageDamage, impliedLevel, rate, levelInputs, calculatedLevel, defaultRank, proficiency, moveKnowledgeDcs, isMarked, badMark, levelValueAt, markedItems, DC_LEAD, moveLevelValues };
+return { moveAcNotes, averageDamage, impliedLevel, rate, levelInputs, calculatedLevel, defaultRank, proficiency, moveKnowledgeDcs, moveKnowledgeTypes, isMarked, badMark, levelValueAt, markedItems, DC_LEAD, moveLevelValues };
 })();
-const { MODULES, HP_CON_SHARE, DRAINED_HP, PROFICIENCY, BOOSTED, HALF_LEVEL_MIN_1, STRIKE_RANK, STRIKE_PROFICIENCY, FINESSE, CLASS_HP, WHILE_UNARMORED, WEAPON_SPECIALIZATION, DEX_CAP, ARMOR_SPEED, WHEN_NODE, WHEN_RANKED, ARMOR_CHECK, FINESSE_CLUMSY, FINESSE_ENFEEBLED, DRAINED_HP_CHARACTER, PROPULSIVE, FROM_LEVEL, SKILL_SLOTS, BY_RANK, UNTRAINED_IMPROVISATION, ALREADY_TRAINED, SNEAK_ATTACK, SMALL_DIE, FINESSE_DAMAGE, FINESSE_DAMAGE_CLUMSY, FINESSE_DAMAGE_ENFEEBLED, FOCUS_POINTS } = (() => {
+const { MODULES, PER_DIE, HP_CON_SHARE, DRAINED_HP, PROFICIENCY, BOOSTED, HALF_LEVEL_MIN_1, STRIKE_RANK, STRIKE_PROFICIENCY, FINESSE, CLASS_HP, WHILE_UNARMORED, WEAPON_SPECIALIZATION, DEX_CAP, ARMOR_SPEED, WHEN_NODE, WHEN_RANKED, ARMOR_CHECK, FINESSE_CLUMSY, FINESSE_ENFEEBLED, DRAINED_HP_CHARACTER, PROPULSIVE, FROM_LEVEL, SKILL_SLOTS, BY_RANK, UNTRAINED_IMPROVISATION, ALREADY_TRAINED, SNEAK_ATTACK, SMALL_DIE, FINESSE_DAMAGE, FINESSE_DAMAGE_CLUMSY, FINESSE_DAMAGE_ENFEEBLED, FOCUS_POINTS } = (() => {
 // Vetted compute modules, keyed by cmp:<first 12 hex of the sha256 of the function's source>
 // (test/pf2e-modules.test.js checks the ids).
 
@@ -7212,8 +8082,9 @@ const byRank = ({ graph, args }) => (args.node !== undefined && graph.resolve(ar
 // the full level from 7th.
 const untrainedImprovisation = ({ graph, args }) => { const l = graph.resolve('level'); return graph.resolve(args.rank) > 0 ? 0 : Math.max(0, l >= 7 ? l : l >= 5 ? l - 1 : l - 2); };
 // Elven Lore (Player Core p. 48): how many of its skills the background, heritage or class trains anyway, each giving
-// another skill in its place.
-const alreadyTrained = ({ graph, args }) => args.skills.filter((s) => graph.resolve(`skills.before_class.${s}`) > 0 || graph.resolve(`skills.class_trains.${s}`) > 0).length;
+// another skill in its place. picks: the class's free picks count too (Ranger Dedication's "if you were already trained").
+const alreadyTrained = ({ graph, args }) => args.skills.filter((s) => graph.resolve(`skills.before_class.${s}`) > 0 || graph.resolve(`skills.class_trains.${s}`) > 0
+  || (args.picks === true && graph.resolve(`skills.class_picks.${s}`) > 0)).length;
 // Sneak attack's dice on a Strike (Player Core p. 165): all of them if the Strike qualifies as printed, or, while any_weapon
 // is above 0 (Ruffian), if its die is within the limit; else none.
 const sneakAttack = ({ graph, args }) => (args.qualifies || (args.max !== undefined && graph.resolve('sneak_attack.any_weapon') > 0 && graph.resolve(args.die) <= args.max) ? graph.resolve('sneak_attack.dice') : 0);
@@ -7240,6 +8111,9 @@ const finesseDamageEnfeebled = ({ graph, args }) => {
 // name or aonid isn't on the sheet, so it counts for nothing.
 const focusPoints = ({ graph }) => Math.min(3, new Set(graph.resolve('spells.focus').filter((e) => e.cantrip !== true && Number.isInteger(e.aonid) && typeof e.name === 'string' && e.name.trim() !== '').map((e) => e.aonid)).size);
 
+// So much for each die of the damage component whose flat it's on, however many it has now: a horse's support (fc82.76).
+const perDie = ({ graph, target, args }) => args.by * graph.resolve(target.replace(/flat$/, 'count'));
+
 const MODULES = { 'cmp:082031233884': conTimesLevel, 'cmp:fa8096a61188': drainedHp, 'cmp:19c6dca4defd': proficiency, 'cmp:ace8ac63bcab': boosted,
   'cmp:524521368d66': halfLevelMin1, 'cmp:82c58646b5cb': strikeRank, 'cmp:d83fea3f596e': strikeProficiency, 'cmp:1f4dc005fb0e': finesse,
   'cmp:63eecabb9533': classHp, 'cmp:71c41d23f5fe': whileUnarmored,
@@ -7248,9 +8122,10 @@ const MODULES = { 'cmp:082031233884': conTimesLevel, 'cmp:fa8096a61188': drained
   'cmp:447aa816e94c': whenNode, 'cmp:e59d9f47ca56': whenRanked, 'cmp:98740d49e2f6': armorCheck,
   'cmp:d52e2cb5e2b4': finesseClumsy, 'cmp:2cc420320f42': finesseEnfeebled, 'cmp:4f4994b40d66': drainedHpCharacter, 'cmp:9b916efabf3c': propulsive,
   'cmp:9a9f6d7a2dbd': fromLevel, 'cmp:a83b6db429f6': skillSlots,
-  'cmp:00bbace46ba6': byRank, 'cmp:5fcac980cc19': untrainedImprovisation, 'cmp:cd62f6605366': alreadyTrained,
+  'cmp:00bbace46ba6': byRank, 'cmp:5fcac980cc19': untrainedImprovisation, 'cmp:b7796dca3a43': alreadyTrained,
   'cmp:77dad2bcbd40': sneakAttack, 'cmp:fe09cd947d7c': smallDie, 'cmp:4df4d85ea58a': finesseDamage, 'cmp:379d7661e25f': finesseDamageClumsy, 'cmp:a5111249930e': finesseDamageEnfeebled,
-  'cmp:3aaf6e0c0773': focusPoints };
+  'cmp:3aaf6e0c0773': focusPoints, 'cmp:a7c4ca998d78': perDie };
+const PER_DIE = 'cmp:a7c4ca998d78';
 const HP_CON_SHARE = 'cmp:082031233884';
 const DRAINED_HP = 'cmp:fa8096a61188';
 const PROFICIENCY = 'cmp:19c6dca4defd';
@@ -7275,7 +8150,7 @@ const FROM_LEVEL = 'cmp:9a9f6d7a2dbd';
 const SKILL_SLOTS = 'cmp:a83b6db429f6';
 const BY_RANK = 'cmp:00bbace46ba6';
 const UNTRAINED_IMPROVISATION = 'cmp:5fcac980cc19';
-const ALREADY_TRAINED = 'cmp:cd62f6605366';
+const ALREADY_TRAINED = 'cmp:b7796dca3a43';
 const SNEAK_ATTACK = 'cmp:77dad2bcbd40';
 const SMALL_DIE = 'cmp:fe09cd947d7c';
 const FINESSE_DAMAGE = 'cmp:4df4d85ea58a';
@@ -7283,7 +8158,7 @@ const FINESSE_DAMAGE_CLUMSY = 'cmp:379d7661e25f';
 const FINESSE_DAMAGE_ENFEEBLED = 'cmp:a5111249930e';
 const FOCUS_POINTS = 'cmp:3aaf6e0c0773';
 
-return { MODULES, HP_CON_SHARE, DRAINED_HP, PROFICIENCY, BOOSTED, HALF_LEVEL_MIN_1, STRIKE_RANK, STRIKE_PROFICIENCY, FINESSE, CLASS_HP, WHILE_UNARMORED, WEAPON_SPECIALIZATION, DEX_CAP, ARMOR_SPEED, WHEN_NODE, WHEN_RANKED, ARMOR_CHECK, FINESSE_CLUMSY, FINESSE_ENFEEBLED, DRAINED_HP_CHARACTER, PROPULSIVE, FROM_LEVEL, SKILL_SLOTS, BY_RANK, UNTRAINED_IMPROVISATION, ALREADY_TRAINED, SNEAK_ATTACK, SMALL_DIE, FINESSE_DAMAGE, FINESSE_DAMAGE_CLUMSY, FINESSE_DAMAGE_ENFEEBLED, FOCUS_POINTS };
+return { MODULES, PER_DIE, HP_CON_SHARE, DRAINED_HP, PROFICIENCY, BOOSTED, HALF_LEVEL_MIN_1, STRIKE_RANK, STRIKE_PROFICIENCY, FINESSE, CLASS_HP, WHILE_UNARMORED, WEAPON_SPECIALIZATION, DEX_CAP, ARMOR_SPEED, WHEN_NODE, WHEN_RANKED, ARMOR_CHECK, FINESSE_CLUMSY, FINESSE_ENFEEBLED, DRAINED_HP_CHARACTER, PROPULSIVE, FROM_LEVEL, SKILL_SLOTS, BY_RANK, UNTRAINED_IMPROVISATION, ALREADY_TRAINED, SNEAK_ATTACK, SMALL_DIE, FINESSE_DAMAGE, FINESSE_DAMAGE_CLUMSY, FINESSE_DAMAGE_ENFEEBLED, FOCUS_POINTS };
 })();
 const { readPrerequisite, withPrerequisites } = (() => {
 // Whether each feat a person picked has its printed prerequisites (fc82.57, 521-Architect; doc 14 §4). build() stays free of
@@ -7294,7 +8169,7 @@ const { readPrerequisite, withPrerequisites } = (() => {
 // A part is one of the "; "-separated pieces, all of which must hold. It's read as a list joined by "or", or by "and" and
 // commas; one that mixes the two, or an "and" with a piece that isn't read, isn't read. What can be read: a rank ("expert in
 // *Stealth*"), an attribute ("Strength +2", legacy "Strength 14"), and a feat, class feature, heritage or subclass by the link print gives its name.
-// A familiar's ability says what it needs in its record's needs (records/familiar_ability), read as of now.
+// A familiar's ability says what it needs in its record's needs (records/familiar_ability), and a companion's advancement in its own, read as of now.
 // Everything is as it was at the level the feat was taken, with all that was gained at that level. A daily pick is as of now.
 
 
@@ -7308,7 +8183,7 @@ const NUMBERS = {
 };
 const ATTRIBUTE = /^(Strength|Dexterity|Constitution|Intelligence|Wisdom|Charisma) (?:\+(\d)|(\d\d))$/;
 // The published kinds of record the engine applies under their own ids, and the word print puts after a subclass's name.
-const KINDS = new Set(['Feats', 'Heritages', 'ArcaneSchools', 'ArcaneThesis', 'Bloodlines', 'Causes', 'ConsciousMinds', 'Doctrines', 'DruidicOrders', 'Eidolons', 'HuntersEdge', 'HybridStudies', 'Innovations',
+const KINDS = new Set(['Archetypes', 'Feats', 'Heritages', 'ArcaneSchools', 'ArcaneThesis', 'Bloodlines', 'Causes', 'ConsciousMinds', 'Doctrines', 'DruidicOrders', 'Eidolons', 'HuntersEdge', 'HybridStudies', 'Innovations',
   'Instincts', 'Methodologies', 'Muses', 'Mysteries', 'Patrons', 'Practices', 'Rackets', 'ResearchFields', 'Styles', 'SubconsciousMinds', 'Ways']);
 const NOUN = /^(?: (?:muse|racket|doctrine|order|instinct|innovation|methodology|mystery|cause|practice|subconscious mind|conscious mind|hybrid study|research field))?$/;
 // Links that name a class feature: matched by name, since a feature has no id of its own.
@@ -7338,9 +8213,10 @@ let named; // the class features we have records of, so one a character lacks is
 const features = () => (named ??= new Set(OVERLAYS.filter((o) => o.type === 'class_feature').map((o) => lower(o.name))));
 
 // A prerequisite's parts: { text, any, atoms }, atoms undefined for one that isn't read. An atom is { rank, node, skill? },
-// { attribute, min }, { link, name } or undefined.
+// { attribute, min }, { link, name }, { focus: a class whose focus spells count } or undefined.
 function readPrerequisite(feat) {
-  const links = list(feat?.links);
+  // A class archetype's name ("*Vindicator*") is linked as the feat's own archetype; the feat's text may link another thing of that name, its edge.
+  const links = [...list(feat?.archetype).map((x) => x?.link).filter(Boolean), ...list(feat?.links)];
   return String(typeof feat?.prerequisite === 'string' ? feat.prerequisite : '').split(';').map((s) => s.replace(/\s+/g, ' ').trim()).filter(Boolean).map((text) => {
     const names = [];
     // "[Druid] *animal order*", on a feat two classes have: only that class's, and not checked for another.
@@ -7353,6 +8229,7 @@ function readPrerequisite(feat) {
     const atoms = bare.split(/\s*,\s*(?:(?:or|and)\s+)*|\s+(?:(?:or|and)\s+)+/i).filter(Boolean).map((piece) => {
       const [, word, rest] = /^(?:(trained|expert|master|legendary) in )?(.*)$/i.exec(piece);
       if (word) rank = RANKS[word.toLowerCase()];
+      if (!word && lower(rest) === 'warden spells') return { focus: 'ranger' };
       const starred = /^\u0001(\d+)\u0001(.*)$/.exec(rest);
       if (!starred) {
         const at = ATTRIBUTE.exec(rest);
@@ -7376,7 +8253,7 @@ function withPrerequisites(result) {
   const { graph, applications } = result;
   const gone = new Set(list(result.crossed).filter((c) => c.line === undefined).map((c) => c.app));
   const hidden = (a) => typeof a.via?.shown_while === 'string' && !(graph.hasNode(a.via.shown_while) && graph.resolve(a.via.shown_while) > 0);
-  const live = applications.filter((a) => !gone.has(a.path) && !hidden(a));
+  const live = applications.filter((a) => !gone.has(a.path) && !a.ended && !hidden(a));
   const parents = new Map(applications.map((a) => [a.path, a]));
   const under = (a, test) => { for (let x = a; x; x = parents.get(x.parent)) if (test(x)) return true; return false; };
   const daily = new Set(live.filter((a) => under(a, (x) => x.via?.daily === true)));
@@ -7412,8 +8289,10 @@ function withPrerequisites(result) {
 
   const marks = [];
   const prerequisites = [];
-  // A need: { ability: id }, { list, id } (or pick: its choice whose answer is the id), or { node, min, max } (a * in it is any one). One that names nothing here is lacking.
+  // A need: { any: [needs] }, { feat: its name }, { ability: id }, { list, id } (or pick: its choice whose answer is the id), or { node, min, max } (a * in it is any one). One that names nothing here is lacking.
   const has = (need, path) => {
+    if (need.any) return need.any.some((x) => has(x, path));
+    if (need.feat) return live.some((x) => x.record.type === 'feat' && x.record.name === need.feat);
     if (need.ability) return live.some((x) => x.record.id === need.ability);
     if (need.list) {
       const ids = need.pick ? list(result.picks).filter((p) => p.slot === `${path}/${need.pick}`).map((p) => p.value) : [need.id];
@@ -7421,11 +8300,13 @@ function withPrerequisites(result) {
     }
     const parts = need.node.split('*');
     const names = parts.length === 1 ? [need.node] : graph.names().filter((n) => n.startsWith(parts[0]) && n.endsWith(parts[1]));
-    const v = Math.max(0, ...names.filter((n) => graph.hasNode(n)).map((n) => graph.resolve(n)));
+    const values = names.filter((n) => graph.hasNode(n)).map((n) => graph.resolve(n));
+    const v = values.length ? Math.max(...values) : 0;
     return v >= (need.min ?? -Infinity) && v <= (need.max ?? Infinity);
   };
+  // What a specific familiar grants, it has whatever the ability needs.
   for (const a of live) {
-    const lacks = a.user || a.record.type !== 'familiar_ability' ? [] : list(a.record.needs).filter((x) => !has(x, a.path)).map((x) => x.text);
+    const lacks = a.user || a.how === 'granted' || !['familiar_ability', 'specific_familiar', 'companion_advancement'].includes(a.record.type) ? [] : list(a.record.needs).filter((x) => !has(x, a.path)).map((x) => x.text);
     if (lacks.length) marks.push({ code: 'prerequisite', app: a.path, text: lacks.join('; '), kind: 'rule', ...(a.why !== undefined ? { why: a.why } : {}) });
   }
   for (const a of live) {
@@ -7456,13 +8337,22 @@ function withPrerequisites(result) {
     // that feat's own included.
     const muses = by.filter((x) => !gone.has(x.parent) && nameOf(parents.get(x.parent) ?? { record: {} }) === MULTIFARIOUS_MUSE).flatMap((x) => readPrerequisite(x.record.json?.feat)).flatMap((p) => p.atoms ?? []).filter((x) => x?.link?.['game-obj'] === 'Muses');
     const performs = list(a.record.traits).includes('skill') && has.some((x) => nameOf(x) === VERSATILE_PERFORMANCE);
+    // The Snarecrafter archetype, Player Core 2 p. 216: "If you are a ranger, you can use Survival instead of Crafting for all prerequisites".
+    const survival = isClass('ranger') && list(a.record.json.feat.archetype).some((x) => x?.link?.['game-obj'] === 'Archetypes' && x.link.aonid === 265);
     // true, false, or undefined: not known.
     const holds = (x) => {
       if (!x) return undefined;
       if (x.attribute) return attributeAt(x.attribute) >= x.min;
       if (x.node) {
-        const r = Math.max(rankAt(x.node), performs && SOCIAL.includes(x.skill) ? rankAt('skills.performance') : 0);
+        const r = Math.max(rankAt(x.node), performs && SOCIAL.includes(x.skill) ? rankAt('skills.performance') : 0, survival && x.skill === 'crafting' ? rankAt('skills.survival') : 0);
         return r >= x.rank || (maybeRank(has, at, x) ? undefined : false);
+      }
+      // Warden spells: a focus spell the character has as a Ranger, whatever its traits (vindicator's mark has none). One picked on
+      // a feat that's crossed out isn't on the sheet, so it doesn't count.
+      if (x.focus) {
+        const paths = new Set(has.filter((y) => !gone.has(y.parent)).map((y) => y.path));
+        return list(result.held?.['spells.focus']).some((e) => e.class === x.focus && list(e.sources).some((s) => { const at = s.slice(s.lastIndexOf('@') + 1); return paths.has(pickedOn.get(at) ?? at); }))
+          || (maybe(has, 'warden spell') ? undefined : false);
       }
       const { link, name } = x;
       const muse = link['game-obj'] === 'Muses';
@@ -7497,10 +8387,13 @@ function withPrerequisites(result) {
 
 return { readPrerequisite, withPrerequisites };
 })();
-const { overlayFor, entryId, spellId, RARITY, publishedEffects, LAUNCHED, ORDER_FEATS, orderId, printedRules, mergeOverlay, shippedRecords, ownRecord } = (() => {
+const { overlayFor, entryId, spellId, RARITY, publishedEffects, LAUNCHED, ORDER_FEATS, orderId, printedRules, HAFT_STANCE, mergeOverlay, shippedRecords, ownRecord } = (() => {
 // Published records and their overlays (doc 14 §6). A host's loadRecord returns mergeOverlay(published, overlay):
 // the overlay's rules, the published record as json, and the effects the published record's structured fields give
 // (fc82.2), so an overlay never repeats a printed field.
+
+
+
 
 
 
@@ -7624,6 +8517,8 @@ function backgroundRules(published) {
     // An entry print gives only on a condition ("If you have the Underdog persona trait") isn't given; it's quoted (review of #162).
     const conditional = (e, what) => (typeof e?.condition === 'string' ? (not_encoded.push(`${published.name}: ${what} "${e.condition}": not on the sheet`), true) : false);
     const before = (s) => ({ target: `skills.before_class.${s}`, op: 'rank', value: 1 });
+    // A Lore's before_class says nothing, so one trained here is noted with the class's picks, for "if you were already trained" (fc82.66).
+    const noted = (s) => ({ target: `skills.class_picks.${s}`, value: 1, tally: true });
     const names_ = (e) => list(e?.choices).map((c) => c?.name).filter((x) => typeof x === 'string');
     for (const e of list(training.skills)) {
       const names = names_(e);
@@ -7634,14 +8529,14 @@ function backgroundRules(published) {
       // Only choices take an id, so a fixed skill doesn't move them: 'skill', 'skill-2'.
       const next = () => `skill${skill++ ? `-${skill}` : ''}`;
       const lore = (x) => /\blore$/i.test(x);
-      if (!names.length) { choices.push({ id: next(), level: 1, ...many, from: { list: 'skills' }, new: 'skill', text, effects: [rankUp('skills.{pick}', 1), before('{pick}')] }); continue; }
+      if (!names.length) { choices.push({ id: next(), level: 1, ...many, from: { list: 'skills' }, new: 'skill', text, effects: [rankUp('skills.{pick}', 1), before('{pick}'), noted('{pick}')] }); continue; }
       // "Lore" alone is a Lore the player names.
-      if (names.some((x) => x.toLowerCase() === 'lore')) { choices.push({ id: next(), level: 1, ...many, new: 'skill', text, effects: [rankUp('skills.{pick}', 1)] }); continue; }
+      if (names.some((x) => x.toLowerCase() === 'lore')) { choices.push({ id: next(), level: 1, ...many, new: 'skill', text, effects: [rankUp('skills.{pick}', 1), noted('{pick}')] }); continue; }
       const ids = names.map(entryId);
       // A core skill trained here is trained before the class (fc82.38); a Lore never is a class's.
       const core = ids.every((s) => s in SKILL_ATTRIBUTES);
-      if (ids.length === 1 && !many.count) effects.push({ ...rankUp(`skills.${ids[0]}`, 1), ...(lore(names[0]) ? { new: 'skill' } : {}) }, ...(core ? [before(ids[0])] : []));
-      else choices.push({ id: next(), level: 1, ...many, options: ids, ...(names.some(lore) ? { new: 'skill' } : {}), effects: [rankUp('skills.{pick}', 1), ...(core ? [before('{pick}')] : [])] });
+      if (ids.length === 1 && !many.count) effects.push({ ...rankUp(`skills.${ids[0]}`, 1), ...(lore(names[0]) ? { new: 'skill' } : {}) }, ...(core ? [before(ids[0])] : [noted(ids[0])]));
+      else choices.push({ id: next(), level: 1, ...many, options: ids, ...(names.some(lore) ? { new: 'skill' } : {}), effects: [rankUp('skills.{pick}', 1), core ? before('{pick}') : noted('{pick}')] });
     }
     let feat = 0;
     for (const e of list(training.feats)) {
@@ -7741,8 +8636,8 @@ function shieldAttacks(published) {
 }
 
 // A Wizard's arcane school from print (fc82.42): its initial school spell, a focus spell, matched by name to its link. The
-// advanced one is the Advanced School Spell feat's. The curriculum isn't read yet, and a school's other parts (a branch, a
-// sin) are named, so nothing goes missing silently. undefined for any other subclass, and a legacy school, which prints no sections.
+// advanced one is the Advanced School Spell feat's. A school's parts (a branch, a sin; fc82.66) are a choice, whose option has that part's
+// curriculum, its initial school spell and its anathema. undefined for any other subclass, and a legacy school, which prints no sections.
 // A published spell (fc82.42), without the rest of mergeOverlay: a book has up to 150, and none of its text is a rule the
 // sheet reads. Its rank is its level, and its traditions are among its traits, so the same filters read a spell and a feat.
 function spellRecord(published) {
@@ -7752,7 +8647,9 @@ function spellRecord(published) {
   const own = { name: published.name, level: s.rank, traits };
   // alternate: the other edition's AoN id, for a list that names that one.
   const other = published.alternate_link?.aonid;
-  return { id: published['entry-id'] ?? published['game-id'], type: 'spell', ...own, ...(Number.isInteger(other) ? { alternate: other } : {}), entry: { id: spellId(published.name), ...own, aonid: published.aonid }, json: published, effects: [] };
+  // The elementalist's list isn't a trait, so the entry, which the sheet shows, doesn't have it (fc82.66).
+  const elemental = list(s.spell_access).some((a) => a?.access_type === 'spell_list' && a.name === 'elemental') ? { traits: [...traits, 'elemental_list'] } : {};
+  return { id: published['entry-id'] ?? published['game-id'], type: 'spell', ...own, ...elemental, ...(Number.isInteger(other) ? { alternate: other } : {}), entry: { id: spellId(published.name), ...own, aonid: published.aonid }, json: published, effects: [] };
 }
 
 // The spells a curriculum prints ("1st: *alarm*, *charm*"), each with its link; missing: the ones without one.
@@ -7768,20 +8665,9 @@ function curriculum(section) {
   for (const x of list(section?.sections)) { const more = curriculum(x); spells.push(...more.spells); missing.push(...more.missing); }
   return { spells, missing };
 }
-// The book spells and prepared spells a school adds (Player Core pp. 194-198): at 1st level a curriculum cantrip and two 1st-rank
-// spells, then one spell of each new rank; and one more cantrip and spell of each rank prepared, from any of the
-// curriculum's in the book.
-const LEARNED = 'spellcasting.wizard.learned';
 const TAUGHT = 'spellcasting.wizard.curriculum';
-const ON_CURRICULUM = { list: TAUGHT, off: "not in your school's curriculum" };
-// The extra slots, a node for each rank, so a slot traded away (Spell Blending) can be one of them.
-const EXTRA = (r) => `spellcasting.wizard.curriculum_slots.${r}`;
-const CURRICULUM_CHOICES = [
-  { id: 'curriculum-cantrip', level: 1, adds: LEARNED, from: { type: 'spell', traits: ['cantrip'], on_list: ON_CURRICULUM } },
-  ...[1, 2, 3, 4, 5, 6, 7, 8, 9].map((r) => ({ id: `curriculum-${r}`, level: 2 * r - 1, ...(r === 1 ? { count: 2 } : {}), adds: LEARNED, from: { type: 'spell', level: { min: r, max: r }, not_traits: ['cantrip'], on_list: ON_CURRICULUM } })),
-  { id: 'prepare-curriculum-cantrip', level: 1, daily: true, prepares: { class: 'wizard', cantrips: true }, from: { list: LEARNED, traits: ['cantrip'], on_list: ON_CURRICULUM } },
-  ...[1, 2, 3, 4, 5, 6, 7, 8, 9].map((r) => ({ id: `prepare-curriculum-${r}`, level: 2 * r - 1, daily: true, count: { node: EXTRA(r) }, prepares: { class: 'wizard', rank: r }, from: { list: LEARNED, level: { max: r }, not_traits: ['cantrip'], on_list: ON_CURRICULUM } })),
-];
+// Worked out when asked for: goja's bundle loads this file before rules.js.
+const schoolChoices = () => curriculumChoices({ on_list: { list: TAUGHT, off: "not in your school's curriculum" } });
 
 function schoolRules(published) {
   const s = published?.subclass;
@@ -7791,25 +8677,44 @@ function schoolRules(published) {
   if (!spells) return undefined;
   const effects = [];
   const not_encoded = [];
+  const choices = [];
   const taught = new Map();
-  const initial = /^\s*initial:\s*\*([^*]+)\*\s*$/im.exec(spells.text ?? '')?.[1].trim();
-  const link = initial && list(spells.links).find((l) => l?.name === initial && l['game-obj'] === 'Spells' && Number.isInteger(l.aonid));
-  if (link) effects.push({ target: 'spells.focus', op: 'add', entry: { id: `wizard:${entryId(initial)}`, name: initial, aonid: link.aonid, class: 'wizard', block: 'Wizard School Spells' } });
-  else not_encoded.push(`${published.name}: ${initial ? `its initial school spell, ${initial}, has no link` : 'it prints no initial school spell of its own'}. Not on the sheet`);
+  const focus = (x, name) => {
+    const link = name && list(x.links).find((l) => l?.name === name && l['game-obj'] === 'Spells' && Number.isInteger(l.aonid));
+    return link ? [{ target: 'spells.focus', op: 'add', entry: { id: `wizard:${entryId(name)}`, name, aonid: link.aonid, class: 'wizard', block: 'Wizard School Spells' } }] : [];
+  };
+  const printed = (kind) => new RegExp(`^\\s*${kind}:\\s*\\*([^*]+)\\*\\s*$`, 'im').exec(spells.text ?? '')?.[1].trim();
+  const [initial, advanced] = [printed('initial'), printed('advanced')];
+  const [first, later] = [focus(spells, initial), focus(spells, advanced)];
+  effects.push(...first, ...later.map((e) => ({ ...e, if_on: [ADVANCED_SCHOOL_SPELL] })));
+  if (advanced && !later.length) not_encoded.push(`${published.name}: its advanced school spell, ${advanced}, has no link. Not on the sheet`);
+  // A sin has its own initial spell.
+  const own = (y) => list(y.sections).find((z) => z?.name === 'Initial School Spell');
+  if (!first.length && !(initial === undefined && sections.some((x) => list(x.sections).some((y) => y && own(y))))) not_encoded.push(`${published.name}: ${initial ? `its initial school spell, ${initial}, has no link` : 'it prints no initial school spell of its own'}. Not on the sheet`);
   for (const x of sections) {
-    const parts = list(x.sections).map((y) => y?.name).filter((n) => typeof n === 'string');
-    // A branch's or a sin's spells are offered with the rest: the list can't tell which one is yours.
-    const { spells: some, missing } = curriculum(x);
+    const parts = list(x.sections).filter((y) => typeof y?.name === 'string');
+    const { spells: some, missing } = curriculum(parts.length ? { ...x, sections: [] } : x);
     for (const s of some) if (!taught.has(s.id)) taught.set(s.id, s);
+    const options = parts.map((y) => {
+      const more = curriculum(y);
+      missing.push(...more.missing);
+      const spell = own(y);
+      const name = /\*([^*]+)\*/.exec(spell?.text ?? '')?.[1].trim();
+      const it = spell ? focus(spell, name) : [];
+      if (spell && !it.length) not_encoded.push(`${published.name}: ${y.name}'s initial school spell, ${name ?? 'unnamed'}, has no link. Not on the sheet`);
+      const anathema = list(y.sections).find((z) => z?.name === 'Anathema')?.text;
+      return { id: entryId(y.name), name: y.name, effects: [...more.spells.filter((s) => !taught.has(s.id)).map((entry) => ({ target: TAUGHT, op: 'add', entry })), ...it,
+        ...(typeof anathema === 'string' ? [{ target: 'abilities.automatic', op: 'add', entry: { id: `${entryId(y.name)}_anathema`, name: `Anathema (${y.name})`, text: anathema } }] : [])] };
+    });
     if (missing.length) not_encoded.push(`${published.name}: ${missing.join(', ')}: no link, so not in the curriculum`);
-    if (parts.length && some.length) not_encoded.push(`${published.name}: ${x.name} (${parts.join(', ')}): the curriculum has the spells of all of them, so take only your own's. Its other rules aren't on the sheet`);
-    else if (parts.length) not_encoded.push(`${published.name}: ${x.name} (${parts.join(', ')}): not on the sheet`);
+    // "Branch Curriculums", "Sin Curriculums"
+    if (options.some((o) => o.effects.length)) choices.push({ id: entryId(x.name.replace(/ Curriculums$/, '')), level: 1, options });
+    else if (parts.length) not_encoded.push(`${published.name}: ${x.name} (${parts.map((y) => y.name).join(', ')}): not on the sheet`);
   }
-  if (!taught.size) return { nodes: {}, effects, choices: [], not_encoded };
+  if (!taught.size && !choices.length) return { nodes: {}, effects, choices, not_encoded };
   effects.push(...[...taught.values()].map((entry) => ({ target: TAUGHT, op: 'add', entry })));
-  const ranks = [1, 2, 3, 4, 5, 6, 7, 8, 9];
-  effects.push(...ranks.map((r) => ({ target: EXTRA(r), value: 1, level: 2 * r - 1 })));
-  return { nodes: { [TAUGHT]: { list: true }, ...Object.fromEntries(ranks.map((r) => [EXTRA(r), { base: 0 }])) }, effects, choices: CURRICULUM_CHOICES, not_encoded };
+  effects.push(...schoolSlots.effects);
+  return { nodes: { [TAUGHT]: { list: true }, ...schoolSlots.nodes }, effects, choices: [...choices, ...schoolChoices()], not_encoded };
 }
 
 // A Witch's patron from print (fc82.58; Player Core pp. 182-184), all 26: its tradition (a list, spellcasting.witch.tradition,
@@ -7889,6 +8794,8 @@ const ORDER_FEATS = {
 };
 // The remaster renamed the Wild order Untamed.
 const orderId = (name) => ((id) => (id === 'wild' ? 'untamed' : id))(entryId(String(name).replace(/ order$/i, '')));
+// Secrets of Magic's orders link these spells by AoN ids no spell has any more: wildfire, crushing ground and rising surf.
+const MOVED_SPELLS = { 1059: 1308, 1053: 1306, 1056: 1310 };
 function orderRules(published) {
   const s = published?.subclass;
   if (published?.type !== 'subclass' || s?.class !== 'Druid' || s.kind !== 'Druidic Order' || typeof published.name !== 'string') return undefined;
@@ -7924,7 +8831,7 @@ function orderRules(published) {
   if (feat && Object.hasOwn(ORDER_FEATS, feat.aonid)) grants.push({ id: 'feat', level: 1, ref: ORDER_FEATS[feat.aonid], feat_kind: 'class' });
   else missing.push('druid feat');
   const spell = link(parts.spell, 'Spells');
-  if (spell) effects.push({ target: 'spells.focus', op: 'add', entry: { id: `druid:${entryId(spell.name)}`, name: spell.name.toLowerCase(), aonid: spell.aonid, class: 'druid', block: 'Druid Order Spells' } });
+  if (spell) effects.push({ target: 'spells.focus', op: 'add', entry: { id: `druid:${entryId(spell.name)}`, name: spell.name.toLowerCase(), aonid: MOVED_SPELLS[spell.aonid] ?? spell.aonid, class: 'druid', block: 'Druid Order Spells' } });
   else missing.push('order spell');
   const anathema = String(parts.anathema?.text ?? '').trim();
   if (anathema) effects.push({ target: 'abilities.automatic', op: 'add', entry: { id: `${id}_order_anathema`, name: `Anathema (${published.name} Order)`, text: anathema } });
@@ -7947,13 +8854,15 @@ const subclassRules = (published) => schoolRules(published) ?? patronRules(publi
 const FAVORED_AS = { light_crossbow: 'crossbow', heavy_mace: 'mace' };
 // The font's spell, remastered: every deity links to the legacy one.
 const FONTS = Object.fromEntries([['heal', 1554], ['harm', 1552]].map(([id, aonid]) => [id, { target: 'deity.font', op: 'add', entry: { id, name: id, aonid } }]));
+// Favored weapons with a damage die under d6, martial ones too (pfsrd2-data, 2026-12-31).
+const SMALL_DIE = new Set(['bladed_gauntlet', 'dagger', 'dart', 'fighting_fan', 'frying_pan', 'gauntlet', 'katar', 'kris', 'light_mace', 'light_pick', 'main_gauche', 'shears', 'shuriken', 'sickle', 'spiked_gauntlet', 'staff', 'starknife', 'tekko_kagi', 'war_razor', 'whip', 'wish_knife']);
 const FISTS = [1, 356]; // the Fist's AoN ids, Core Rulebook and Player Core
 const ATONE = 'If you gain the opposing trait in some way, you lose the previous trait until you complete an atone ritual.';
 const BENEFITS = { cleric_spells: 'granted spells', divine_font: 'divine font', divine_skill: 'divine skill', domains: 'domains', favored_weapon: 'favored weapon', divine_sanctification: 'divine sanctification' };
 function deityRules(published) {
   const d = published.deity;
   const b = d.devotee_benefits ?? {};
-  const [effects, choices, not_encoded, breaks] = [[], [], [], []];
+  const [effects, choices, not_encoded, breaks, grants] = [[], [], [], [], []];
   const absent = Object.keys(BENEFITS).filter((k) => (k === 'divine_sanctification' ? !b[k] : !list(b[k]).length));
   // No spells, font, domains or weapon: a philosophy or Atheism, which gives a cleric nothing to be one with.
   const none = ['cleric_spells', 'divine_font', 'domains', 'favored_weapon'].every((k) => absent.includes(k));
@@ -7996,14 +8905,22 @@ function deityRules(published) {
     effects.push(...ids.flatMap((weapon) => [{ target: 'strikes.*.*.rank', from: 'rank.weapons.favored', bonus_type: 'strike_rank', where: { weapon } },
       { target: 'strikes.*.*.critical_specialization', from: 'favored.critical', bonus_type: 'critical_specialization', where: { weapon } },
       // Deadly Simplicity's bigger die: a simple weapon or an unarmed attack only.
-      { target: 'strikes.*.*.damage.0.die', from: 'favored.die_step', where: { weapon, category: unarmed ? 'unarmed' : 'simple' } }]));
+      { target: 'strikes.*.*.damage.0.die', from: 'favored.die_step', bonus_type: 'die_step', where: { weapon, category: unarmed ? 'unarmed' : 'simple' } }]));
+    // The Avenger racket's: a critical hit's specialization while the target is off-guard, and sneak attack against your prey with one that
+    // sneak attack doesn't already reach.
+    effects.push(...ids.flatMap((weapon) => [{ target: 'strikes.*.*.critical_specialization', value: 1, bonus_type: 'critical_specialization', where: { weapon }, against: OFF_GUARD },
+      { target: 'strikes.*.*.sneak_attack', from: 'sneak_attack.dice', where: { weapon, sneaks: false }, against: HUNTED_PREY }].map((e) => ({ ...e, if_on: [AVENGER_RACKET] }))));
     // Whether one is simple or unarmed: the deity prints no category, so the host's weapons list gives it.
     effects.push({ target: 'favored.simple', value: 1, ...(unarmed ? {} : { if_listed: { list: 'weapons', id: ids[0], category: ['simple', 'unarmed'] } }) });
   }
+  // The Vindicator's, War of Immortals p. 64: "If your deity's favored weapon is a simple weapon or unarmed attack with a damage die smaller
+  // than d6, you gain the Deadly Simplicity feat." Shown only if the host's list has it as simple.
+  if (weapons.some((w) => FISTS.includes(w.aonid) || SMALL_DIE.has(entryId(w.name)))) grants.push({ id: 'deadly-simplicity', level: 1, under: VINDICATOR_ID, feat_kind: 'class', shown_while: 'favored.simple',
+    ref: { name: 'Deadly Simplicity', entry_id: '12ca419e-c57c-407a-865a-5de375d1bdb3', game_id: 'd1c4c7a82771fff9f2e1f7097bcf6998', version: '1.0', book: 'Player Core', page: 113 } });
   if (weapons.length > 1) not_encoded.push(`${published.name}: print names two favored weapons (${weapons.map((w) => w.name).join(', ')}); both count here. Ask your GM if both do`);
   if (typeof b.favored_weapon_note === 'string') not_encoded.push(`${published.name}: "${b.favored_weapon_note}". Not checked`);
   if (typeof d.anathema === 'string' && d.anathema.trim() && d.anathema.trim().toLowerCase() !== 'none') effects.push({ target: 'abilities.automatic', op: 'add', entry: { id: 'anathema', name: 'Anathema', text: d.anathema.trim() } });
-  return { nodes: {}, effects, choices, not_encoded, breaks };
+  return { nodes: {}, effects, choices, not_encoded, breaks, grants };
 }
 
 // A domain (fc82.54), picked by Domain Initiate: its initial spell is a focus spell. The advanced one is a feat's.
@@ -8011,7 +8928,9 @@ function deityRules(published) {
 function domainRules(published) {
   const x = published.domain.domain_spell;
   const ok = typeof x?.name === 'string' && Number.isInteger(x.aonid);
-  return { nodes: {}, choices: [], effects: ok ? [{ target: 'spells.focus', op: 'add', entry: { id: `cleric:${entryId(x.name)}`, name: x.name.toLowerCase(), aonid: x.aonid, class: 'cleric', block: 'Cleric Domain Spells' } }] : [],
+  // A Vindicator's are warden spells (War of Immortals p. 64).
+  const vindicator = ok ? [{ target: 'spells.focus', op: 'remove', entry: { id: `cleric:${entryId(x.name)}` } }, wardenSpell(x.name.toLowerCase(), x.aonid), ...WARDEN].map((e) => ({ ...e, if_on: [VINDICATOR_ID, RANGER_ID] })) : [];
+  return { nodes: {}, choices: [], effects: ok ? [{ target: 'spells.focus', op: 'add', entry: { id: `cleric:${entryId(x.name)}`, name: x.name.toLowerCase(), aonid: x.aonid, class: 'cleric', block: 'Cleric Domain Spells' } }, ...vindicator] : [],
     not_encoded: ok ? [] : [`${published.name}: it prints no domain spell with a link. Not on the sheet`] };
 }
 
@@ -8027,6 +8946,7 @@ function printedRules(published) {
   if (published?.type === 'domain' && published.domain !== null && typeof published.domain === 'object') return domainRules(published);
   const subclass = subclassRules(published);
   if (subclass) return subclass;
+  if (published?.type === 'animal_companion') return companionType(published);
   const a = published?.ancestry;
   if (a === null || typeof a !== 'object') return { nodes: {}, effects: [], choices: [], not_encoded: [] };
   const nodes = {};
@@ -8097,7 +9017,7 @@ const PROFICIENCY_TARGETS = {
 const INCREASE_LEVELS = { 3: 7, 4: 15 };
 // Features every class lists that the root or the class's slots already give.
 const GIVEN = new Set(['ancestry and background', 'attribute boosts', 'initial proficiencies', 'ancestry feat', 'skill feat', 'general feat', 'skill increase']);
-const feat = (id, level, traits, kind) => ({ id, level, feat_kind: kind, from: { type: 'feat', traits, level: { max: level } } });
+const feat = (id, level, traits, kind) => ({ id, level, feat_kind: kind, from: { type: 'feat', traits, level: { max: level }, ...(kind === 'class' ? { not_on_list: { list: 'feats.disallowed', off: 'not available with your class archetype' } } : {}) } });
 const rankUp = (n, value) => ({ target: `rank.${n}`, op: 'rank', value });
 
 // A class's spellcasting from print (fc82.42): the rank of its spell attack and DC (one node, as every class raises both
@@ -8163,6 +9083,12 @@ function spellRules(c, cls) {
 // The rules a class's printed fields give (doc 14 §6, fc82.7): its Hit Points, key attribute, initial proficiencies,
 // class skills, and its feat and skill-increase slots at every level. Its other named features are the overlay's to
 // grant: `features` lists them (with their levels) for a test to check. What it can't read goes to not_encoded.
+const UNREAD_PREREQUISITE = 'its prerequisite';
+// "You must be a ranger."
+const classOf = (a) => /^You must be an? (\w+)/.exec(a?.prerequisite ?? '')?.[1];
+const AVENGER_RACKET = '943f24e2-1d20-452b-8355-5ce0eb32f043';
+const VINDICATOR_ID = '0c8a8f0e-36c6-449a-b26b-7cc0e80f6897';
+const RANGER_ID = '6adeef88-33ae-44f3-aa02-f7228fccd372';
 function classRules(published) {
   const c = published.class;
   if (typeof published.name !== 'string' || !published.name) return { nodes: {}, effects: [], choices: [], not_encoded: ['A class with no name'], features: [] };
@@ -8215,12 +9141,15 @@ function classRules(published) {
   }
   if (Number.isInteger(p.additional_skills)) {
     // Intelligence plus the class's number, at least 0, plus one per skill the class trains that was already trained.
-    nodes['class.{app}.skill_slots'] = { base: 0 };
+    nodes['class.{app}.skill_slots'] = { base: 0, data: { class: cls } };
     effects.push({ target: 'class.{app}.skill_slots', compute: SKILL_SLOTS, args: { min: 0, plus: p.additional_skills, trains: `class.${cls}.trains`, skills: Object.keys(SKILL_ATTRIBUTES) } });
     choices.push({ id: 'skills', level: 1, count: { node: 'class.{app}.skill_slots' }, distinct: true, from: { list: 'skills' }, new: 'skill',
       text: "If your class would make you trained in a skill you're already trained in (typically due to your background), you can select another skill to become trained in. (Player Core p. 92)",
-      effects: [rankUp('skills.{pick}', 1)] });
+      effects: [rankUp('skills.{pick}', 1), { target: 'skills.class_picks.{pick}', value: 1, tally: true }] });
   }
+
+  // A class archetype (fc82.66): one, at 1st level, whose prerequisite is this class. One whose prerequisite isn't a class by name is the GM's call.
+  choices.push({ id: 'class-archetype', level: 1, optional: true, from: { type: 'archetype', any: [{ class: cls }, { traits: [`for_${cls}`] }, { traits: [UNREAD_PREREQUISITE], access: [UNREAD_PREREQUISITE] }] } });
 
   const spells = spellRules(c, cls);
   Object.assign(nodes, spells.nodes);
@@ -8277,6 +9206,24 @@ function graded(published, variant) {
 // A printed limit is a number: "a second time" or "twice" 2, "a third time" 3, "up to five times" 5. A level the
 // later copies need ("a second time if you're 14th level or higher") isn't read.
 const REPEATABLE = /\byou can (?:select|take|choose) this (?:ancestry )?feat (?:more than once|multiple times|again|a second time|twice|up to (\w+) times)\b|\b(?:if|when) you (?:select|take|choose) this feat (?:again|more than once|multiple times)\b|\beach time you (?:select|take|choose) this feat\b/i;
+// Haft Striker Stance (War of Immortals p. 59, fc82.64): a two-handed hammer, spear or polearm has one more mode, its haft, "a
+// simple weapon dealing 1d4 bludgeoning damage ... in the club group and has the agile and finesse traits". It "shares any
+// fundamental runes": potency is on the mode and striking is its number of dice (every such weapon prints one). It's a
+// weapon of its own, so what names the weapon (a deity's favored one) doesn't reach it. Listed only with the feat.
+const CLUB = { name: 'Club', text: 'You knock the target away from you up to 10 feet (you choose the distance). This is forced movement.' };
+const HAFT_STANCE = 'stance.haft_striker';
+function withHaft(published) {
+  const modes = published?.stat_block?.offense?.weapon_modes;
+  // A combination weapon has its hands in its statistics, not on the mode.
+  const main = published?.type === 'weapon' && Array.isArray(modes) ? modes.find((m) => m?.subtype === 'melee' && String(m.hands ?? published.stat_block.statistics?.hands) === '2' && ['Hammer', 'Spear', 'Polearm'].includes(m.weapon_group?.name)) : undefined;
+  if (!main) return undefined;
+  const { potency, dice } = itemRunes({ stat_block: { offense: { weapon_modes: [main] } } });
+  const haft = { id: 'haft', subtype: 'melee', own_traits: true, name: `${published.name} (haft)`, weapon: 'haft', category: 'simple', weapon_group: { ...CLUB },
+    traits: ['Agile', 'Finesse', ...(potency ? ['Magical'] : [])].map((name) => ({ name })),
+    damage: [{ formula: `${dice}d4`, damage_type: 'bludgeoning', dice_count: dice, die_size: 4 }],
+    ...(potency ? { modifiers: [{ bonus_type: 'item', subtype: 'attack', bonus_value: potency }] } : {}) };
+  return { ...published, stat_block: { ...published.stat_block, offense: { ...published.stat_block.offense, weapon_modes: [...modes, haft] } } };
+}
 const TIMES = { two: 2, three: 3, four: 4, five: 5 };
 const repeatable = (text) => {
   const m = REPEATABLE.exec(text);
@@ -8286,22 +9233,29 @@ const repeatable = (text) => {
   return true;
 };
 
+// AoN links the older Wild Empathy, a Ranger's, with Animal Empathy (Druid): two classes' feats, not one feat's versions.
+const TWO_FEATS = [499, 4709];
 function mergeOverlay(published, overlay, { variant } = {}) {
   if (overlay == null && published?.type === 'spell' && published.spell) return spellRecord(published);
   // A published feat or heritage with no overlay and not reviewed as needing nothing says so (fc82.39), so a sheet
   // never looks complete when it isn't.
-  const unread = overlay == null && !subclassRules(published) && ['feat', 'heritage', 'subclass'].includes(published?.type) && !NO_RULES.some((r) => r.entry_id === published?.['entry-id']);
+  const unread = overlay == null && !subclassRules(published) && ['feat', 'heritage', 'subclass', 'archetype'].includes(published?.type) && !NO_RULES.some((r) => r.entry_id === published?.['entry-id']);
   overlay ??= {};
   const grade = graded(published, variant);
   const armed = shieldAttacks(grade.json);
-  published = armed?.json ?? grade.json;
+  const hafted = withHaft(grade.json);
+  published = armed?.json ?? hafted ?? grade.json;
   const body = published?.[published?.type] ?? published?.stat_block;
   const traits = (Array.isArray(body?.traits) ? body.traits : []).map((t) => t?.name).filter((n) => typeof n === 'string' && n !== '').map(entryId);
+  // A snare's entry on the formulas list (fc82.65), by name, so both editions are one formula; a grade is a formula of its own.
+  const snare = published?.type === 'equipment' && traits.includes('snare');
+  const level = (snare ? (body.variants ?? []).find((v) => v?.name === variant)?.level : undefined) ?? body?.level;
   const own = {
     ...((published?.['entry-id'] ?? published?.['game-id']) !== undefined ? { id: published['entry-id'] ?? published['game-id'] } : {}),
     ...(typeof published?.name === 'string' ? { name: published.name } : {}),
     ...(typeof published?.type === 'string' ? { type: published.type } : {}),
-    ...(Number.isInteger(body?.level) ? { level: body.level } : {}),
+    ...(Number.isInteger(level) ? { level } : {}),
+    ...(snare ? { entry: { id: `item_${entryId(published.name)}`, name: published.name, level, traits, aonid: published.aonid } } : {}),
     ...(traits.length ? { traits } : {}),
     // A heritage's ancestry, by name (fc82.6): the remastered and legacy Elf are different records.
     ...(typeof published?.heritage?.ancestry?.name === 'string' ? { ancestry: entryId(published.heritage.ancestry.name) } : {}),
@@ -8309,6 +9263,13 @@ function mergeOverlay(published, overlay, { variant } = {}) {
     ...(published?.type === 'domain' && typeof published.name === 'string' ? { entry: { id: entryId(published.name), name: published.name } } : {}),
     // A subclass's class and kind, for a choice's filter (fc82.41): rogue, racket.
     ...(published?.type === 'subclass' ? Object.fromEntries(['class', 'kind'].filter((k) => typeof body?.[k] === 'string').map((k) => [k, entryId(body[k])])) : {}),
+    ...(published?.type === 'archetype' ? (classOf(published.archetype) ? { class: classOf(published.archetype) } : { traits: [UNREAD_PREREQUISITE] }) : {}),
+    // nimble and savage are advanced, Ambusher and the rest specialization (fc82.74).
+    ...(published?.type === 'companion_advancement' && typeof published.companion_advancement?.kind === 'string' ? { kind: published.companion_advancement.kind } : {}),
+    // A feat's older and newer version are one feat (fc82.63): each has the other's AoN id, so both get one key. Eldritch Nails links
+    // Witch's Armaments, which links Living Hair, so it shares its key with nothing.
+    ...(published?.type === 'feat' && Number.isInteger(published.aonid) && !TWO_FEATS.includes(published.aonid) && published.alternate_link?.['game-obj'] === 'Feats' && Number.isInteger(published.alternate_link.aonid)
+      ? { same_as: `feat:${[published.aonid, published.alternate_link.aonid].sort((a, b) => a - b).join('-')}` } : {}),
     ...((r) => (r ? { repeatable: r } : {}))(published?.type === 'feat' ? repeatable(JSON.stringify(body ?? null)) : undefined),
   };
   overlay = { ...own, ...overlay };
@@ -8317,6 +9278,17 @@ function mergeOverlay(published, overlay, { variant } = {}) {
   const again = (overlay.effects ?? []).find((e) => e?.entry && keys.has(`${e.target}\u0000${e.entry.id}`));
   if (again) throw new Error(`${overlay.id}: the overlay adds ${again.entry.id} to ${again.target}, which the published record gives`);
   const rules = printedRules(published);
+  // A snare's save DC (fc82.65): its own, or your class DC where a feat says the higher counts.
+  if (snare && Number.isInteger(body.saving_throw?.dc)) {
+    rules.nodes['snares.{app}.dc'] = { base: 0 };
+    rules.effects.push({ target: 'snares.{app}.dc', value: body.saving_throw.dc, bonus_type: 'snares' }, { target: 'snares.{app}.dc', from: 'snares.dc_min', bonus_type: 'snares' });
+  }
+  if (overlay.barding) {
+    const b = bardingRecord(overlay.barding, variant);
+    rules.companion = b.companion;
+    rules.effects.push(...b.effects);
+    rules.not_encoded.push(...b.not_encoded);
+  }
   // A DC that's "your class DC or spell DC, whichever is higher", or "the higher of", or "class DC or your spell DC"
   // (about 200 records in pfsrd2-data), has no node yet (fc82.32).
   if (/class DC or (?:your )?spell DC/i.test(JSON.stringify(published ?? null))) rules.not_encoded.push('A DC of your class DC or spell DC, whichever is higher: not on the sheet');
@@ -8328,7 +9300,8 @@ function mergeOverlay(published, overlay, { variant } = {}) {
   if (overlay.encodes) rules.not_encoded = rules.not_encoded.filter((line) => !overlay.encodes.includes(line));
   // An overlay that lists Strikes and writes none of their nodes gets them from the printed mode (fc82.6: the Fist).
   // A published weapon whose overlay lists none gets its Strikes from print (fc82.33); an overlay's own win whole.
-  const strikes = overlay.strikes ?? grade.strikes ?? armed?.strikes ?? (published?.type === 'weapon' ? defaultStrikes(published) : undefined);
+  let strikes = overlay.strikes ?? grade.strikes ?? armed?.strikes ?? (published?.type === 'weapon' ? defaultStrikes(published) : undefined);
+  if (hafted && strikes) strikes = { ...strikes, haft: { mode: 'haft', shown_while: HAFT_STANCE } };
   rules.not_encoded.push(...(grade.not_encoded ?? []), ...(armed?.not_encoded ?? []));
   if (unread) rules.not_encoded.push(`${published.name ?? 'This record'}: its rules aren't read yet`);
   let built;
@@ -8346,7 +9319,7 @@ function mergeOverlay(published, overlay, { variant } = {}) {
     if (both) throw new Error(`${overlay.id}: the overlay declares ${kind} ${both}, which the published record gives`);
   }
   // The Strikes built replace the listed ones: one whose mode prints no damage is never listed (review of #153).
-  const { strikes: _listed, encodes: _encodes, ...rest } = overlay;
+  const { strikes: _listed, encodes: _encodes, barding: _barding, ...rest } = overlay;
   return {
     ...rest, json: published,
     ...(grade.waits ? { waits: grade.waits } : {}), ...(grade.repeatable && rest.repeatable === undefined ? { repeatable: true } : {}),
@@ -8358,6 +9331,8 @@ function mergeOverlay(published, overlay, { variant } = {}) {
     // Grants from print (a shield's Shield Bash, fc82.35) after the overlay's; one the overlay grants already, by id, isn't added.
     ...(rules.grants?.length ? { grants: [...(overlay.grants ?? []), ...rules.grants.filter((g) => !(overlay.grants ?? []).some((o) => o?.id === g.id))] } : {}),
     ...(rules.not_encoded.length ? { not_encoded: [...(overlay.not_encoded ?? []), ...rules.not_encoded] } : {}),
+    // For the companion's own build (fc82.56, pf2e/companion.js).
+    ...(rules.companion ? { companion: rules.companion } : {}), ...(rules.entry ? { entry: rules.entry } : {}),
     // Rule breaks the printed record carries (fc82.28): { id, node, text }, each an off_book mark on its own node.
     ...(rules.breaks?.length ? { breaks: [...(overlay.breaks ?? []), ...rules.breaks] } : {}),
   };
@@ -8366,7 +9341,7 @@ function mergeOverlay(published, overlay, { variant } = {}) {
 // Every record of our own a host can offer a player (doc 14 §6), for it to filter as it filters the data API's records:
 // its ref (format 0.1's shipped ref, which a pick saves) and the fields a filter reads. The rules root isn't one.
 function shippedRecords() {
-  return OVERLAYS.filter((o) => o.id && !o.entry_id && !['rule', 'familiar'].includes(o.type)).map((o) => {
+  return OVERLAYS.filter((o) => o.id && !o.entry_id && !['rule', 'familiar', 'companion'].includes(o.type)).map((o) => {
     const src = o.json?.sources?.[0];
     const { book, page } = src ? { book: src.name, page: src.page } : (o.source ?? o.class ?? {});
     const name = o.name ?? o.json?.name;
@@ -8383,9 +9358,9 @@ function ownRecord(ref) {
   return mergeOverlay(json, overlay);
 }
 
-return { overlayFor, entryId, spellId, RARITY, publishedEffects, LAUNCHED, ORDER_FEATS, orderId, printedRules, mergeOverlay, shippedRecords, ownRecord };
+return { overlayFor, entryId, spellId, RARITY, publishedEffects, LAUNCHED, ORDER_FEATS, orderId, printedRules, HAFT_STANCE, mergeOverlay, shippedRecords, ownRecord };
 })();
-const { PF2E_STACKING, SKILL_ATTRIBUTES, SAVE_ATTRIBUTES, PROPERTY_RUNE_DAMAGE, CHARACTER_RUNE_DAMAGE, LEGACY_PROPERTY_RUNE_DAMAGE, ROAD_MAPS, COMMON_LANGUAGES, UNCOMMON_LANGUAGES, TYPED_TARGETS, SPEEDS, ARMOR_RESISTANCE_RUNES, RESISTANCES, WEAPON_GROUPS, RANKS, LEVEL_DCS, DEFAULT_RANKS, TRADITIONS, FOCUS_BLOCKS, FAMILIAR, FAMILIAR_ABILITIES, RECALL_KNOWLEDGE, RECALL_PREY, WARDEN, wardenSpell } = (() => {
+const { PF2E_STACKING, SKILL_ATTRIBUTES, SAVE_ATTRIBUTES, PROPERTY_RUNE_DAMAGE, CHARACTER_RUNE_DAMAGE, LEGACY_PROPERTY_RUNE_DAMAGE, ROAD_MAPS, COMMON_LANGUAGES, UNCOMMON_LANGUAGES, TYPED_TARGETS, SPEEDS, ARMOR_RESISTANCE_RUNES, RUNE_CHOICES, RESISTANCES, ELEMENTS, WHEN_ELEMENTALIST, UNLESS_ELEMENTALIST, spellList, CURRICULUM_SLOTS, ADVANCED_SCHOOL_SPELL, schoolSlots, curriculumChoices, FLEXIBLE_SPELLCASTER, spellCollection, WEAPON_GROUPS, RANKS, LEVEL_DCS, DEFAULT_RANKS, TRADITIONS, FOCUS_BLOCKS, FAMILIAR, PET, asPet, FAMILIAR_ABILITIES, SPECIFIC_FEWER, FAMILIAR_FORMS, RECALL_KNOWLEDGE, RECALL_PREY, WARDEN, wardenSpell, PICKED_WARDEN } = (() => {
 // PF2e rules as data. The engine core knows none of these words.
 
 // Status, circumstance and item bonuses don't stack with their own type; neither do their penalties.
@@ -8497,8 +9472,59 @@ const ARMOR_RESISTANCE_RUNES = {
   'energy-absorbing': { value: 5, greater: 10, types: ['acid', 'cold', 'electricity', 'fire'],
     text: 'its reaction, which deals damage of its type when it resists damage from a foe (4d6 at greater), isn\'t encoded' },
 };
+// Which runes ask the crafter for something, for a picker (ipu6q): by the rune's name in lower case without its grade, the key its
+// answer goes under in the rune's choices, and what the book lists. A list is one option of several traits. Bane is Secrets of Magic's.
+const RUNE_CHOICES = {
+  ...Object.fromEntries(Object.entries(ARMOR_RESISTANCE_RUNES).map(([rune, { types }]) => [rune, { key: 'damage_type', options: types }])),
+  bane: { key: 'creature_trait', options: ['aberration', 'animal', 'beast', 'celestial', 'construct', 'dragon', 'elemental', 'fey', 'fiend', 'giant', 'monitor', 'ooze', ['fungus', 'plant']] },
+};
 const RESISTANCES = ['acid', 'bleed', 'bludgeoning', 'cold', 'electricity', 'energy', 'fire', 'force', 'mental', 'physical', 'piercing',
-  'poison', 'precision', 'slashing', 'sonic', 'spirit', 'vitality', 'void'];
+  'poison', 'precision', 'slashing', 'sonic', 'spirit', 'vitality', 'void',
+  'air', 'earth', 'metal', 'water', 'wood']; // to effects with that trait: an elementalist's attunement
+
+// The elementalist's spell list (Rage of Elements p. 58, fc82.66) takes the place of its class's. A spell on the list for every elementalist has the
+// trait elemental_list (records.js, spellRecord); others need an element of the philosophy, and none outside it.
+const ELEMENTS = ['air', 'earth', 'fire', 'metal', 'water', 'wood'];
+const WHEN_ELEMENTALIST = { node: 'spells.elementalist', min: 1 };
+const UNLESS_ELEMENTALIST = { node: 'spells.elementalist', max: 0 };
+// A filter's any: a spell on this tradition's list, or the elementalist's.
+const spellList = (tradition) => [{ when: { ...UNLESS_ELEMENTALIST, off: 'not on the elemental spell list, for your philosophy' }, ...tradition }, { when: WHEN_ELEMENTALIST, traits: ['elemental_list'] },
+  { when: WHEN_ELEMENTALIST, any_trait: { list: 'spells.elements' }, no_trait: { list: 'spells.other_elements' } }];
+
+// A school's book and prepared spells (Player Core pp. 194-198): at 1st level a curriculum cantrip and two 1st-rank
+// spells, then one spell of each new rank; and one more cantrip and spell of each rank prepared, from any of the
+// curriculum's in the book. ours is the filter for a curriculum spell, and learn what else one needs to go in the book.
+const CURRICULUM_SLOTS = (r) => `spellcasting.wizard.curriculum_slots.${r}`;
+const ADVANCED_SCHOOL_SPELL = 'aea0a596-dd95-4501-b077-ec7f62bbf92f';
+const SCHOOL_RANKS = [1, 2, 3, 4, 5, 6, 7, 8, 9];
+const schoolSlots = { nodes: Object.fromEntries(SCHOOL_RANKS.map((r) => [CURRICULUM_SLOTS(r), { base: 0 }])), effects: SCHOOL_RANKS.map((r) => ({ target: CURRICULUM_SLOTS(r), value: 1, level: 2 * r - 1 })) };
+const curriculumChoices = ({ traits = [], ...ours }, learn = {}) => {
+  const LEARNED = 'spellcasting.wizard.learned';
+  const spell = { ...(traits.length ? { traits } : {}), not_traits: ['cantrip'], ...ours };
+  const cantrip = { traits: ['cantrip', ...traits], ...ours };
+  return [
+    { id: 'curriculum-cantrip', level: 1, adds: LEARNED, from: { type: 'spell', ...cantrip, ...learn } },
+    ...SCHOOL_RANKS.map((r) => ({ id: `curriculum-${r}`, level: 2 * r - 1, ...(r === 1 ? { count: 2 } : {}), adds: LEARNED, from: { type: 'spell', level: { min: r, max: r }, ...spell, ...learn } })),
+    { id: 'prepare-curriculum-cantrip', level: 1, daily: true, prepares: { class: 'wizard', cantrips: true }, from: { list: LEARNED, ...cantrip } },
+    ...SCHOOL_RANKS.map((r) => ({ id: `prepare-curriculum-${r}`, level: 2 * r - 1, daily: true, count: { node: CURRICULUM_SLOTS(r) }, prepares: { class: 'wizard', rank: r }, from: { list: LEARNED, level: { max: r }, ...spell } })),
+  ];
+};
+
+// A flexible spellcaster's day (Secrets of Magic p. 209, fc82.66): in place of a spell for each slot, a collection as big as the number of slots below
+// 10th rank, of any ranks the class casts, at least one of them 1st. from: what the class's own choices prepare from, less the rank.
+const FLEXIBLE_SPELLCASTER = '97327284-c303-42d0-ba90-108ae775b836';
+const spellCollection = (cls, from) => {
+  const n = `spellcasting.${cls}.collection`;
+  const choice = (id, count, max) => ({ id, level: 1, daily: true, count: { node: count }, distinct: n, prepares: { class: cls, collection: true }, from: { ...from, level: { max } } });
+  const mine = (target, rest) => ({ target, ...rest, if_on: [FLEXIBLE_SPELLCASTER] });
+  return {
+    nodes: Object.fromEntries([n, `${n}_first`, `${n}_others`, `${n}_rank`].map((x) => [x, { base: 0 }])),
+    effects: [...SCHOOL_RANKS.flatMap((r) => [mine(n, { from: `spellcasting.${cls}.slots.${r}` }), mine(`${n}_rank`, { value: 1, level: 2 * r - 1 })]),
+      mine(`${n}_first`, { value: 1 }), mine(`${n}_others`, { from: n }), mine(`${n}_others`, { value: -1 })],
+    choices: [{ ...choice('collection-1', `${n}_first`, 1), text: 'You must select at least one 1st-level spell for your collection each time you prepare.' },
+      { ...choice('collection', `${n}_others`, { node: `${n}_rank` }), text: 'The number of spells in your spell collection each day equals the total number of spell slots you get each day from your class spells.' }],
+  };
+};
 
 // Every weapon group a published weapon names.
 const WEAPON_GROUPS = ['axe', 'bomb', 'bow', 'brawling', 'club', 'crossbow', 'dart', 'firearm', 'flail', 'hammer', 'knife', 'pick', 'polearm',
@@ -8526,7 +9552,14 @@ const FOCUS_BLOCKS = ['Bard Composition Spells', 'Champion Devotion Spells', 'Cl
 // The familiar's record (records/rules/familiar.js), and how many abilities it can have each day: two. Each record that
 // raises that has the node too, since its own can come first.
 const FAMILIAR = { id: 'pf2e:familiar' };
+// The Pet feat's, whose nodes are the familiar's under pet. (records/rules/familiar.js); asPet renames them in a rule.
+const PET = { id: 'pf2e:pet' };
+const asPet = (rule) => JSON.parse(JSON.stringify(rule).replaceAll('"familiar.', '"pet.'));
 const FAMILIAR_ABILITIES = { 'familiar.abilities': { base: 2 } };
+// Above 0, a specific familiar needs two abilities fewer (Improved Familiar, Advanced Player's Guide p. 102).
+const SPECIFIC_FEWER = { 'familiar.specific_fewer': { base: 0 } };
+// What makes the familiar another creature: a specific familiar, or Wortwitch's leshy, which "replaces your previous familiar". Both is over_max.
+const FAMILIAR_FORMS = { 'familiar.forms': { base: 0, data: { max: 1 } } };
 
 // The skills Recall Knowledge uses, as effects' targets (Player Core p. 231): every Intelligence skill, so every Lore, and three more.
 const RECALL_KNOWLEDGE = [{ target: 'skills.*', where: { attribute: 'int' } }, ...['medicine', 'nature', 'religion'].map((s) => ({ target: `skills.${s}` }))];
@@ -8537,9 +9570,62 @@ const RECALL_PREY = 'to Recall Knowledge about your hunted prey';
 // you become trained in spell attacks and spell DCs", expert with Ranger Expertise and master with Masterful Hunter, each only
 // "If you have warden spells", so whatever gives one has all three.
 const WARDEN = [[1, 1], [2, 9], [3, 17]].map(([value, level]) => ({ target: 'rank.spellcasting.ranger', op: 'rank', value, level }));
-const wardenSpell = (name, aonid) => ({ target: 'spells.focus', op: 'add', entry: { id: `ranger:${name.replaceAll("'", '').replaceAll(' ', '_')}`, name, aonid, class: 'ranger', block: 'Ranger Warden Spells' } });
+const WARDEN_BLOCK = { class: 'ranger', block: 'Ranger Warden Spells' };
+// The id is the one a pick of the same spell has, so a spell from two feats is one entry.
+const wardenSpell = (name, aonid) => ({ target: 'spells.focus', op: 'add', entry: { id: `ranger:spell_${name.replaceAll("'", '').replaceAll(' ', '_')}`, name, aonid, ...WARDEN_BLOCK } });
+const PICKED_WARDEN = { list: 'spells.focus', entry: { id: 'ranger:{id}', ...WARDEN_BLOCK } };
 
-return { PF2E_STACKING, SKILL_ATTRIBUTES, SAVE_ATTRIBUTES, PROPERTY_RUNE_DAMAGE, CHARACTER_RUNE_DAMAGE, LEGACY_PROPERTY_RUNE_DAMAGE, ROAD_MAPS, COMMON_LANGUAGES, UNCOMMON_LANGUAGES, TYPED_TARGETS, SPEEDS, ARMOR_RESISTANCE_RUNES, RESISTANCES, WEAPON_GROUPS, RANKS, LEVEL_DCS, DEFAULT_RANKS, TRADITIONS, FOCUS_BLOCKS, FAMILIAR, FAMILIAR_ABILITIES, RECALL_KNOWLEDGE, RECALL_PREY, WARDEN, wardenSpell };
+return { PF2E_STACKING, SKILL_ATTRIBUTES, SAVE_ATTRIBUTES, PROPERTY_RUNE_DAMAGE, CHARACTER_RUNE_DAMAGE, LEGACY_PROPERTY_RUNE_DAMAGE, ROAD_MAPS, COMMON_LANGUAGES, UNCOMMON_LANGUAGES, TYPED_TARGETS, SPEEDS, ARMOR_RESISTANCE_RUNES, RUNE_CHOICES, RESISTANCES, ELEMENTS, WHEN_ELEMENTALIST, UNLESS_ELEMENTALIST, spellList, CURRICULUM_SLOTS, ADVANCED_SCHOOL_SPELL, schoolSlots, curriculumChoices, FLEXIBLE_SPELLCASTER, spellCollection, WEAPON_GROUPS, RANKS, LEVEL_DCS, DEFAULT_RANKS, TRADITIONS, FOCUS_BLOCKS, FAMILIAR, PET, asPet, FAMILIAR_ABILITIES, SPECIFIC_FEWER, FAMILIAR_FORMS, RECALL_KNOWLEDGE, RECALL_PREY, WARDEN, wardenSpell, PICKED_WARDEN };
+})();
+const { snaresSection } = (() => {
+// The character document's character.snares (fc82.65; Player Core 2 p. 297, Core Rulebook p. 589): the formulas, the day's
+// snares, and the DC to find or disable them. Where a snare is set and which are used up is the host's, not the engine's.
+const RANKS = ['untrained', 'trained', 'expert', 'master', 'legendary'];
+
+// learnedRef: a list entry's own ref, from the pick that added it; adderOf: that pick's application. crossed: application paths crossed out whole.
+function snaresSection({ result, value, crossed, learnedRef, adderOf, skipped, place, cmp }) {
+  const held = (result.held?.formulas ?? []).filter((e) => Array.isArray(e.traits) && e.traits.includes('snare'));
+  const readable = (e) => typeof e.name === 'string' && e.name.trim() !== '' && Number.isInteger(e.level) && e.level >= 0;
+  for (const e of held) if (!readable(e)) skipped.push({ list: 'formulas', id: e.id, why: 'no name or level' });
+  const known = held.filter(readable).sort((a, b) => a.level - b.level || cmp(a.name, b.name));
+  if (!known.length && !(value('snares.crafting') > 0)) return undefined;
+  const at = '/character/snares';
+  // Its save and damage, from the published record (PFSRD2-Parser-lit9); no snare with grades prints either.
+  const vicious = value('snares.vicious');
+  const row = (e, path) => {
+    const a = adderOf(e, 'formulas');
+    const { saving_throw: save, damage } = a?.record.json?.stat_block ?? {};
+    const dc = Number.isInteger(save?.dc) ? value(`snares.${a.path}.dc`) : 0; // 0 when its line is crossed out
+    if (dc > 0) place(`${path}/save/dc`, { node: `snares.${a.path}.dc` });
+    const dice = (Array.isArray(damage) ? damage : []).filter((d) => typeof d?.formula === 'string')
+      .map((d) => Object.fromEntries(['formula', 'damage_type', 'persistent', 'notes'].filter((k) => d[k] !== undefined).map((k) => [k, d[k]])));
+    if (dice.length && vicious > 0) place(`${path}/damage/${dice.length}`, { node: 'snares.vicious' });
+    return { name: e.name, level: e.level, ...learnedRef(e, 'formulas'),
+      ...(dc > 0 ? { save: { dc, type: save.save_type, ...(save.basic === true ? { basic: true } : {}) } } : {}),
+      ...(dice.length ? { damage: [...dice, ...(vicious > 0 ? [{ formula: `${vicious}d6`, damage_type: 'precision' }] : [])] } : {}) };
+  };
+  const feat = (p) => p.slot.slice(0, p.slot.lastIndexOf('/')); // the application whose choice it answers
+  const picks = result.picks.filter((p) => p.choice.prepares?.snares && !crossed.has(feat(p)));
+  for (const p of picks) if (!known.some((e) => e.id === p.value)) skipped.push({ list: 'formulas', id: p.value, why: 'not a snare you have the formula for' });
+  const prepared = known.map((e) => [e, picks.filter((p) => p.value === e.id)]).filter(([, ps]) => ps.length);
+  prepared.forEach(([, ps], i) => place(`${at}/prepared/${i}`, { app: [...new Set(ps.map(feat))] }));
+  // "using the creator's Crafting DC as the snare's Stealth DC"; Survival's for a Ranger with Snarecrafter Dedication.
+  const skill = ['crafting', ...(value('snares.survival') > 0 ? ['survival'] : [])].reduce((a, b) => (value(`skills.${b}`) > value(`skills.${a}`) ? b : a));
+  const rank = value(`rank.skills.${skill}`);
+  place(`${at}/dc`, { node: `skills.${skill}` });
+  if (value('snares.dc_min') > 0) place(`${at}/save_dc_min`, { node: 'snares.dc_min' });
+  return {
+    dc: 10 + value(`skills.${skill}`), skill,
+    // From expert: only creatures actively searching find them, and in the Core Rulebook only ones of this rank in
+    // Perception; it asks the same rank in Thievery to disable them.
+    ...(rank >= 2 ? { only_searching: true, legacy_rank: RANKS[rank - 1] } : {}),
+    ...(value('snares.dc_min') > 0 ? { save_dc_min: value('snares.dc_min') } : {}),
+    formulas: known.map((e, i) => row(e, `${at}/formulas/${i}`)),
+    ...(prepared.length ? { prepared: prepared.map(([e, ps], i) => ({ ...row(e, `${at}/prepared/${i}`), count: ps.length })) } : {}),
+  };
+}
+
+return { snaresSection };
 })();
 const { OFF_GUARD, HUNTED_PREY, weaponId, STRIKE_DATA, defaultStrikes, strikeMode, strikeRules, animalAttack } = (() => {
 // A Strike from a weapon's printed mode (fc82.6, ranged fc82.32): its die and damage type, agile's -4 and -8, its
@@ -8572,6 +9658,9 @@ const dice = (d) => (typeof d?.damage_type !== 'string' || typeof d?.formula !==
   : Number.isInteger(d.dice_count) && Number.isInteger(d.die_size) ? { count: d.dice_count, die: d.die_size, flat: 0 }
     : /^\d+$/.test(d.formula.trim()) ? { count: 0, die: 0, flat: Number(d.formula) } : undefined);
 
+// A rune's grades, lowest first; '' prints none.
+const GRADE_ORDER = ['lesser', 'moderate', '', 'greater', 'major', 'true'];
+
 // A published weapon's Strikes when its overlay lists none (fc82.33, 521-Architect): one per printed mode, by its
 // subtype, and a thrown one from a melee mode with Thrown (on the mode or the weapon); a ranged mode with Thrown (a
 // Javelin) already is the thrown Strike. The ids are the ones overlays use (melee, ranged, thrown), so a weapon that
@@ -8598,7 +9687,7 @@ function strikeRules(json, strikes) {
   for (const [name, s] of Object.entries(strikes ?? {})) {
     const mode = strikeMode(json, s);
     if (!mode) throw new Error(`${json?.name}: Strike ${name} needs a printed ${s?.mode} mode`);
-    const printedDamage = (mode.damage ?? []).map(dice).filter(Boolean);
+    const printedDamage = ownDamage(mode).map(dice).filter(Boolean);
     // A bomb's mode (pf2e/bombs.js) is attack_only: thrown with an attack roll whatever its damage (Glue Bomb has none).
     if (!printedDamage.length && !mode.attack_only) { out.not_encoded.push(`${json?.name} (${mode.subtype}): no printed damage, so no Strike`); continue; }
     out.strikes[name] = s;
@@ -8620,7 +9709,7 @@ function strikeRules(json, strikes) {
     const text = typeof group.text === 'string' && group.text ? group.text : undefined;
     if (!text) out.not_encoded.push(`Critical specialization (${lower(group.name) || 'no group'}): its effect isn't printed on this weapon`);
     // Rarity is about access, not the weapon (a printed Strike never lists it).
-    const data = { group: id(group.name), weapon: id(json.name), category, traits: [...new Set([...traits.filter((t) => !RARITIES.includes(t)).map(traitId), ...(mode.data_traits ?? [])])], kind: strikeKind(mode, s) };
+    const data = { group: id(group.name), weapon: id(mode.weapon ?? json.name), category, traits: [...new Set([...traits.filter((t) => !RARITIES.includes(t)).map(traitId), ...(mode.data_traits ?? [])])], kind: strikeKind(mode, s) };
     Object.assign(out.nodes, { [`${n}.familiar`]: { base: 0, data }, [rank]: { base: 0, data }, [`${n}.critical_specialization`]: { base: 0, data: { ...data, ...(text ? { text } : {}) } } });
     // data.attribute (fc82.29): the attack's, Dexterity if ranged (kind before finesse: a thrown finesse dagger is Dex),
     // else Strength, unless finesse picks the better (conditions.js's own lines then); the main damage component's,
@@ -8628,18 +9717,19 @@ function strikeRules(json, strikes) {
     const ranged = data.kind === 'ranged';
     const finesse = !ranged && traits.includes('finesse');
     const attackAttr = ranged ? 'dex' : 'str';
-    const typed = (mode.damage ?? []).filter(dice);
+    const typed = ownDamage(mode).filter(dice);
     // The main damage is the first component unless that's persistent or splash (an Acid Flask's); Strength and weapon
     // specialization go on it. Splash takes Strength off (the Splash trait, GM Core p. 244), trait or printed splash damage.
     const main = typed.length > 0 && !typed[0].persistent && !typed[0].splash;
     if (typed.length && !main) out.not_encoded.push(`Weapon specialization: ${json?.name} prints no main damage, so it isn't on the sheet`);
     const splash = data.traits.includes('splash') || typed.some((d) => d.splash);
-    const strDamage = !main || splash ? undefined : !ranged || data.traits.includes('thrown') ? 'full' : data.traits.includes('propulsive') ? 'propulsive' : undefined;
+    const strDamage = !main || splash || mode.no_strength ? undefined : !ranged || data.traits.includes('thrown') ? 'full' : data.traits.includes('propulsive') ? 'propulsive' : undefined;
     Object.assign(out.nodes, { [`${n}.attack`]: { base: 0, data: finesse ? data : { ...data, attribute: attackAttr } }, [`${n}.map2`]: { base: agile ? -4 : -5, data }, [`${n}.map3`]: { base: agile ? -8 : -10, data } });
     // A component keeps persistent and splash (its words), a limited target as its switch ("to nindorus"), and nonlethal
     // as a note (pfsrd2's attack_damage has no field for it).
-    const components = typed.map((d, i) => ({ ...dice(d), type: d.damage_type, ...(d.persistent ? { persistent: true } : {}), ...(d.splash ? { splash: true } : {}),
-      ...(d.against ? { against: d.against } : {}), ...(d.nonlethal ? { notes: 'nonlethal' } : {}), ...data, ...(i === 0 && main ? { main: true } : {}), ...(i === 0 && strDamage ? { attribute: finesse ? 'finesse' : 'str' } : {}) }));
+    const component = (d) => ({ ...dice(d), type: d.damage_type, ...(d.persistent ? { persistent: true } : {}), ...(d.splash ? { splash: true } : {}),
+      ...(d.against ? { against: d.against } : {}), ...(d.nonlethal ? { notes: 'nonlethal' } : {}), ...data });
+    const components = typed.map((d, i) => ({ ...component(d), ...(i === 0 && main ? { main: true } : {}), ...(i === 0 && strDamage ? { attribute: finesse ? 'finesse' : 'str' } : {}) }));
     // The Ruffian's limit on a weapon's die (Player Core p. 166); an unarmed attack isn't a weapon.
     const max = category === 'unarmed' ? undefined : category === 'simple' ? 8 : 6;
     // Volley (Player Core p. 284): -2 to attacks against a target within its distance, a switch read from the trait's value.
@@ -8652,13 +9742,23 @@ function strikeRules(json, strikes) {
     // A bomb's item bonus is its grade's (pf2e/bombs.js item_bonus): it takes no runes.
     const potency = itemRunes({ stat_block: { offense: { weapon_modes: [mode] } } }).potency || (Number.isInteger(mode.item_bonus) ? mode.item_bonus : 0);
     const runeLines = [];
-    for (const name of mode.own_traits ? [] : propertyRunes(json)) {
+    // A rune recorded twice counts once, at its highest grade.
+    const etched = new Map();
+    for (const { name, edition } of mode.own_traits ? [] : propertyRuneEntries(json)) {
       const base = baseRune(name);
       const grade = name.slice(0, name.length - base.length).trim();
-      const editions = json.edition === 'legacy' ? ['legacy', 'remastered'] : ['remastered', 'legacy'];
-      // ponytail: a rune's edition isn't on the composed item, so the weapon's is tried first, then the other; holy and
-      // unholy, in both, take the weapon's. Read the rune's own edition once the item apply records it.
+      if (!etched.has(base) || GRADE_ORDER.indexOf(grade) > GRADE_ORDER.indexOf(etched.get(base).grade)) etched.set(base, { name, grade, edition });
+    }
+    // What its published effect added to the mode (fc82.81) counts only for a rune the table doesn't have: the table also has
+    // its switch and its grades.
+    const added = new Map();
+    for (const d of mode.own_traits ? [] : runeEntries(mode).filter(dice)) added.set(d.rune, [...(added.get(d.rune) ?? []), { ...component(d), rune: d.rune }]);
+    for (const [base, { name, grade, edition }] of etched) {
+      // The rune's own edition, or the weapon's on an item composed before the item apply recorded it, then the other.
+      const editions = (edition ?? json.edition) === 'legacy' ? ['legacy', 'remastered'] : ['remastered', 'legacy'];
       const r = editions.map((e) => CHARACTER_RUNE_DAMAGE[e]).find((t) => Object.hasOwn(t, base))?.[base];
+      if (r) added.delete(base);
+      else if (added.has(base)) { out.not_encoded.push(`Property rune ${name}: only its extra damage is on the sheet`); continue; }
       if (!r) { out.not_encoded.push(`Property rune ${name}: not encoded, so it adds nothing to the sheet`); continue; }
       const { count, die, type, more, grades, whole, ...rest } = { ...r, ...(r.grades?.[grade] ?? {}) };
       const i = components.length;
@@ -8666,12 +9766,13 @@ function strikeRules(json, strikes) {
       if (more) runeLines.push({ target: `${n}.damage.${i}.count`, value: more.count, against: more.against });
       if (!whole) out.not_encoded.push(`Property rune ${name}: only its extra damage is on the sheet`);
     }
+    components.push(...[...added.values()].flat());
     // Sneak attack (fc82.41): the Strike's own node has its dice, 0 unless a class gives them and the Strike qualifies, and
     // one more component, the last declared, is there while it's above 0. "an agile or finesse melee weapon, an agile or finesse unarmed attack, a ranged
     // weapon attack ... For a ranged attack with a thrown melee weapon, that weapon must also be agile or finesse."
     if (typed.length) {
       const qualifies = agile || traits.includes('finesse') || (ranged && mode.subtype === 'ranged');
-      out.nodes[`${n}.sneak_attack`] = { base: 0, data };
+      out.nodes[`${n}.sneak_attack`] = { base: 0, data: { ...data, sneaks: qualifies } };
       out.effects.push({ target: `${n}.damage.${components.length}.count`, from: `${n}.sneak_attack` }, { target: `${n}.sneak_attack`, compute: SNEAK_ATTACK, args: { qualifies, die: `${n}.damage.0.die`, ...(max ? { max } : {}) } });
       components.push({ count: 0, die: 6, flat: 0, type: 'precision', against: OFF_GUARD, needs: `${n}.sneak_attack`, ...data });
     }
@@ -9020,42 +10121,62 @@ const FLAT_AFTER = /^ (?:[\w-]+ )?flat check/i;
 // "A DC 15 flat check, or a DC 20 Will save": a flat check that has its DC already doesn't take the next one.
 const FLAT_DONE = /\bDC \d+ (?:[\w-]+ )?flat check/gi;
 const isDcAt = (before, after) => DC_LEAD.test(before) && !FLAT_BEFORE.test(before.replace(FLAT_DONE, '')) && !FLAT_AFTER.test(after);
-// The rewrites waiting for the end of the effect group being applied: map -> key -> { dc, other } -> old -> new. A dc's
-// are written only where the text has a DC, any other number's only where it hasn't. Done together, so a number one
-// rewrite writes is never rewritten again by the next (two saves 2 apart under +2).
+// The rewrites waiting to be written: map -> key -> old -> new. A dc's go only where the text has a DC, any other number's
+// only where it hasn't. Done together, so a number one rewrite writes is never rewritten again by the next (two saves 2 apart
+// under +2). A DC's wait for the end of the whole change (raose): an ability's saves and checks are different targets, so a
+// save of 22 and an Escape of 20 under -2 must not both read 18. Any other number's wait for the end of its effect group, since
+// a later effect of the change may read a name or a formula.
 let pendingText = null;
+let pendingDcs = null;
+const newBatch = () => ({ rewrites: new Map(), first: new Map() });
 function updateSiblingText(statBlock, target, rv, oldVal, newVal) {
   if (oldVal === newVal) return;
-  const kind = segmentsOf(target).at(-1) === 'dc' ? 'dc' : 'other';
-  const keys = kind === 'dc' ? [...DISPLAY_TEXT_KEYS, ...DC_TEXT_KEYS] : DISPLAY_TEXT_KEYS;
+  if (rv.key === 'value' && rv.parent === statBlock.defense?.ac) moveAcNotes(rv.parent, newVal - oldVal);
+  const dc = segmentsOf(target).at(-1) === 'dc';
+  const batch = dc ? pendingDcs : pendingText;
+  // A number the batch has already changed: its text still says the one it had first. Otherwise the first new value for an old one wins.
+  const again = dc && batch.first.has(rv.parent);
+  const old = again ? batch.first.get(rv.parent) : oldVal;
+  if (dc) batch.first.set(rv.parent, old);
   for (const m of ancestorsOf(statBlock, target, rv.parent)) {
-    if (!pendingText.has(m)) pendingText.set(m, new Map());
-    const byKey = pendingText.get(m);
-    for (const key of keys) {
+    if (!batch.rewrites.has(m)) batch.rewrites.set(m, new Map());
+    const byKey = batch.rewrites.get(m);
+    for (const key of dc ? [...DISPLAY_TEXT_KEYS, ...DC_TEXT_KEYS] : DISPLAY_TEXT_KEYS) {
       if (typeof m[key] !== 'string') continue;
-      if (!byKey.has(key)) byKey.set(key, { dc: new Map(), other: new Map() });
-      const olds = byKey.get(key)[kind];
-      if (!olds.has(formatNum(oldVal))) olds.set(formatNum(oldVal), formatNum(newVal));
+      if (!byKey.has(key)) byKey.set(key, new Map());
+      const olds = byKey.get(key);
+      if (again || !olds.has(formatNum(old))) olds.set(formatNum(old), formatNum(newVal));
     }
   }
 }
-function withTextBatch(fn) {
-  pendingText = new Map();
+function withDcBatch(fn) {
+  if (pendingDcs) return fn();
+  pendingDcs = newBatch();
+  try {
+    return fn();
+  } finally {
+    const batch = pendingDcs;
+    pendingDcs = null;
+    writeText(batch, true);
+  }
+}
+const withTextBatch = (fn) => withDcBatch(() => {
+  pendingText = newBatch();
   try {
     fn();
   } finally {
-    flushText();
+    const batch = pendingText;
+    pendingText = null;
+    writeText(batch, false);
   }
-}
-function flushText() {
-  const batch = pendingText;
-  pendingText = null;
-  for (const [m, byKey] of batch) {
+});
+function writeText({ rewrites }, dc) {
+  for (const [m, byKey] of rewrites) {
     for (const [key, olds] of byKey) {
       if (typeof m[key] !== 'string') continue;
       // (?!\d), not a consumed boundary, so "27/29" still finds the 29.
-      const pattern = new RegExp(`(^|[^\\d])(${[...olds.dc.keys(), ...olds.other.keys()].map(escapeRegExp).join('|')})(?!\\d)`, 'g');
-      m[key] = m[key].replace(pattern, (was, a, n, at, all) => `${a}${olds[isDcAt(all.slice(0, at) + a, all.slice(at + was.length)) ? 'dc' : 'other'].get(n) ?? n}`);
+      const pattern = new RegExp(`(^|[^\\d])(${[...olds.keys()].map(escapeRegExp).join('|')})(?!\\d)`, 'g');
+      m[key] = m[key].replace(pattern, (was, a, n, at, all) => (isDcAt(all.slice(0, at) + a, all.slice(at + was.length)) === dc ? `${a}${olds.get(n)}` : was));
     }
   }
 }
@@ -9331,6 +10452,7 @@ function applyReplace(statBlock, rv, eff) {
   const value = clone(eff.value); // the template's own object stays its own
   if (Array.isArray(eff.keep) && isObject(old) && isObject(value)) for (const k of eff.keep) if (Object.hasOwn(old, k)) value[k] = old[k];
   set(rv, value);
+  if (typeof value === 'string') pendingDcs?.rewrites.get(rv.parent)?.delete(rv.key); // new words: an earlier DC change isn't about them
   if (isNumber(old) && isNumber(eff.value)) updateSiblingText(statBlock, eff.target, rv, old, eff.value);
 }
 
@@ -9754,6 +10876,10 @@ function applyChange(statBlock, change, pool, sections) {
   // A malformed remove_item fails before anything applies, even where its target resolves to nothing (c6b6).
   for (const eff of change.effects ?? []) if (isObject(eff) && eff.operation === 'remove_item') removedNames(eff);
   checkMarks(change.effects ?? [], pool, sections);
+  withDcBatch(() => applyGroups(statBlock, change, pool, sections));
+  moveKnowledgeDcs(statBlock, level, statBlock.creature_type?.level);
+}
+function applyGroups(statBlock, change, pool, sections) {
   for (const effects of groupEffects(change.effects ?? [])) {
     if (effects[0].operation === 'add_items') {
       for (const eff of effects) {
@@ -9771,7 +10897,6 @@ function applyChange(statBlock, change, pool, sections) {
     // At once, so an item this change adds later, already at the new level, isn't moved again (6vuhg).
     moveLevelValues(statBlock, was, statBlock.creature_type?.level, warn);
   }
-  moveKnowledgeDcs(statBlock, level, statBlock.creature_type?.level);
 }
 
 // ---- add_items: a template's abilities, from its pool or its sections ----
@@ -10233,6 +11358,10 @@ function applyRulesNow(creature, template, selections, resolvers, working, patch
     stripUndead(creature.stat_block, statBlock);
     patches?.add(before, { change_category: 'undead', text: "- Remove the base creature's abilities that need a living body." });
   }
+  // Once, at the end: one change can take Humanoid off and a later one add Undead (b7db9).
+  const known = patches?.snapshot(new Set(['creature_type\0knowledge']));
+  moveKnowledgeTypes(creature.stat_block, statBlock, creature.edition);
+  patches?.add(known, { change_category: 'knowledge', text: '- Change Recall Knowledge to match the creature\'s types.' });
   if (patches && !patches.complete()) {
     warn('patch document: a step changed a part of the stat block it was not expected to; recording it again in full');
     // Quietly: the first pass has already given every other warning.
@@ -10610,7 +11739,7 @@ return {
   // multiple_attack is a lower multiple attack penalty (Flurry, fc82.64): two of them don't add, the lowest penalty counts.
   // A granted Speed is bonus_type speed: a second climb Speed is another way to climb, so the faster counts (521-Architect,
   // #115). An increase ("+10 feet") is untyped and adds on top.
-  stacking: { status: 'highest', circumstance: 'highest', item: 'highest', resistance: 'highest', speed: 'highest', familiar_abilities: 'highest', armor_specialization: 'highest', critical_specialization: 'highest', spell_rank: 'highest', strike_rank: 'highest', armor_rank: 'highest', multiple_attack: 'highest', die_step: 'highest' },
+  stacking: { status: 'highest', circumstance: 'highest', item: 'highest', resistance: 'highest', speed: 'highest', familiar_abilities: 'highest', armor_specialization: 'highest', critical_specialization: 'highest', spell_rank: 'highest', strike_rank: 'highest', armor_rank: 'highest', multiple_attack: 'highest', snares: 'highest', die_step: 'highest' },
   nodes: {
     // What the character holds (fc82.2): published fields and overlays add entries; ancestry.senses is only the
     // ancestry's, for a heritage's 'or darkvision if your ancestry already has low-light vision'.
@@ -10620,6 +11749,15 @@ return {
     'weapon_specialization': RANK,
     // Above 0, your level is your proficiency bonus with a weapon you're untrained in (Martial Experience, fc82.39).
     'weapons.untrained_level': { base: 0 },
+    // Above 0: Haft Striker Stance lists a two-handed weapon's haft, and Far Shot doubles weapons' range increments (fc82.64).
+    // Snares (fc82.65): formulas is every formula known, snares or not; snares.access the traits of uncommon snares a feat gives
+    // access to; dc_min the least save DC of a snare you set; survival above 0, Survival can stand for Crafting. The rest are switches a feat sets.
+    formulas: { list: true }, 'snares.access': { list: true }, 'snares.crafting': { base: 0 }, 'snares.dc_min': { base: 0 }, 'snares.vicious': { base: 0 }, 'snares.survival': { base: 0 }, 'snares.ubiquitous': { base: 0 }, 'snares.plentiful': { base: 0 },
+    // The Druid orders you're a member of: an animal companion's access reads it for anyone.
+    'druid.orders': { list: true },
+    // Above 0 for a Ranger, for a rule that only a Ranger uses.
+    'class.ranger': { base: 0 },
+    'stance.haft_striker': { base: 0 }, 'weapons.far_shot': { base: 0 },
     // The rank in your deity's favored weapon, which the deity's own line gives its Strikes (records.js deityRules, fc82.54), and
     // 1 for the skill your deity trains, which each class with a deity counts as its own.
     'rank.weapons.favored': RANK,
@@ -10662,6 +11800,9 @@ return {
     // name. The focus pool is one point for each focus spell known that costs one, at most 3 (Player Core p. 298), worked
     // out from the list, so a spell two sources or classes give counts once; a focus cantrip costs none.
     'spells.focus': { list: true },
+    // An elementalist's (fc82.66; archetype/elementalist.js): 1 for one, and the elements in its philosophy and outside it.
+    'feats.disallowed': { list: true }, // by entry id: a class archetype's
+    'spells.elementalist': { base: 0 }, 'spells.elements': { list: true }, 'spells.other_elements': { list: true },
     focus_points: { base: 0 },
     // Reactions (fc82.13): plain data, { id, name, aonid, game_obj }, written by character.js under reactive_abilities.
     'abilities.reactive': { list: true },
@@ -10715,6 +11856,8 @@ return {
     ...Object.fromEntries(SKILLS.map((s) => [`skills.before_class.${s}`, RANK])),
     // A skill the class trains, fixed or picked from its "X or Y" (never its free picks): each adds 1.
     ...Object.fromEntries(SKILLS.map((s) => [`skills.class_trains.${s}`, { base: 0 }])),
+    // Those free picks, for a feat that asks if you were already trained (fc82.71).
+    ...Object.fromEntries(SKILLS.map((s) => [`skills.class_picks.${s}`, { base: 0 }])),
   },
   effects: [
     ...ATTRIBUTES.map((a) => ({ target: `attributes.${a}`, compute: BOOSTED, args: { raw: `boosts.${a}` } })),
@@ -10758,7 +11901,7 @@ return {
   expansions: {
     skill: {
       names: { end: '_lore', text: 'not a skill or a Lore' },
-      nodes: { 'skills.before_class.{new}': { base: 1, data: { fold: 'rank' } }, 'rank.skills.{new}': RANK, 'skills.{new}': { base: 0, data: { attribute: 'int' } } },
+      nodes: { 'skills.before_class.{new}': { base: 1, data: { fold: 'rank' } }, 'skills.class_picks.{new}': { base: 0 }, 'rank.skills.{new}': RANK, 'skills.{new}': { base: 0, data: { attribute: 'int' } } },
       effects: [
         { target: 'skills.{new}', from: 'attributes.int', bonus_type: 'ability' },
         proficient('skills.{new}', 'rank.skills.{new}'),
@@ -11290,6 +12433,146 @@ return [
 ];
 
 })();
+const animalCompanions = (() => {
+// What a companion's support benefit adds to its owner's Strikes, and a few types' to its owner's attack rolls, saves or AC (fc82.76; Player Core pp. 207-211, Core Rulebook pp. 215-217, and the other books' types, fc82.83), behind one
+// switch. When it counts (in its reach, while riding it) is in the printed benefit, character.companions' support_benefit. The other
+// types' benefits change only the foe, an ally or where you stand, or give damage of no type (the zombies') or a die that grows (the gray
+// bladeling), so they're that text alone.
+
+
+const situation = 'while your companion supports you';
+// "If your bear is nimble or savage, the slashing damage increases to 2d8": one die more, however many of the two it is.
+// ponytail: with two companions (marked), an advanced one's extra die goes to both; Beastmaster needs a node for each.
+const dice = (entry_id, ...values) => ({ entry_id, ends_with_parent: true, nodes: { 'companions.advanced': { base: 0, data: { max: 1 } } }, effects: [
+  ...values.flatMap((value, i) => [{ target: 'strikes.*.*.damage', op: 'append', ...(i ? { id: value.type } : {}), value: { count: 1, ...value }, situation },
+    { target: `strikes.*.*.damage.${entry_id}@{app}${i ? `#${value.type}` : ''}.count`, compute: WHEN_NODE, args: { node: 'companions.advanced', value: 1 } }]),
+] });
+const charge = (by, more) => ({ target: 'strikes.*.*.damage.0.flat', where: { kind: 'melee', main: true, ...more }, compute: PER_DIE, args: { by }, bonus_type: 'circumstance', situation });
+
+const you = (entry_id, ...effects) => ({ entry_id, ends_with_parent: true, ...(effects.some((e) => e.args) ? { nodes: { 'companions.advanced': { base: 0, data: { max: 1 } } } } : {}), effects: effects.map((e) => ({ bonus_type: 'circumstance', situation, ...e })) });
+
+return [
+  // A bonus of your own: the capybara's and the draft lizard's on your next attack roll, the griffon's, and the cragstone bear's while it's
+  // adjacent, +2 "if your bear is nimble or savage".
+  ...['14385514-989f-4507-a123-0498d9beb1fb', 'fca9dce1-ccfe-4d23-ab77-69b994212047'].map((entry_id) => you(entry_id, { target: 'strikes.*.*.attack', value: 1 })),
+  you('0152a968-906d-4845-85eb-8ddd8571cb17', ...['fortitude', 'reflex', 'will'].map((s) => ({ target: `saves.${s}`, value: 2, situation: `${situation}, against emotion effects` }))),
+  you('31aa2335-af7d-4b04-9389-0a56721da2b8', { target: 'ac', value: 1 }, { target: 'ac', compute: WHEN_NODE, args: { node: 'companions.advanced', value: 2 } }),
+  dice('d61c0579-1a16-4800-a738-620439ac9f46', { die: 8, type: 'slashing', notes: 'from your bear' }),
+  dice('702730d2-44d2-4078-989e-2eb9d0611cd3', { die: 4, type: 'bleed', persistent: true }),
+  dice('1158745a-4a67-4abd-86c9-96b1985cc773', { die: 6, type: 'bleed', persistent: true }),
+  dice('07655871-ac3d-4ca5-9349-c3471e475cb3', { die: 4, type: 'fire', notes: 'from your drake' }),
+  dice('fd9854fb-0e7f-40b4-89d1-b31c428ca15e', { die: 6, type: 'poison', persistent: true }),
+  dice('394d9d7e-c5b8-4317-919c-1be70624a71a', { die: 8, type: 'slashing', notes: 'from your shark, if the Strike deals slashing or piercing damage' }),
+  // The other books'.
+  dice('0f2a4ac1-fe7b-4fc0-b7e3-d96104383b82', { die: 6, type: 'bleed', persistent: true }), // boar
+  dice('80992825-4b01-4cb5-8369-ab8e6d3c0515', { die: 4, type: 'fire', notes: 'from your drake' }), // riding drake
+  dice('25e1c220-d1ac-42f1-ae3c-8f656272937d', { die: 6, type: 'poison', persistent: true }), // scorpion
+  dice('c642eace-ccec-4f75-9254-2cf830adc950', { die: 8, type: 'slashing', notes: 'from your shark, if the Strike deals slashing or piercing damage' }), // shark
+  dice('5a340f8b-bb04-4916-b808-ceaea0d7c43d', { die: 8, type: 'slashing', notes: 'from your bear' }), // bear
+  dice('ee91107b-1ac4-4b0b-8324-330ada81b88a', { die: 4, type: 'bleed', persistent: true }), // bird
+  dice('663a2fb1-13bc-4326-a06c-2093bc2cc93b', { die: 6, type: 'bleed', persistent: true }), // vampiric animal
+  dice('8bda711d-e300-4b6e-a333-95a67ca15137', { die: 4, type: 'bludgeoning', notes: 'from your dragonet' }), // riding dragonet
+  dice('e3aef964-f30a-489e-a820-0be315567be7', { die: 6, type: 'bleed', persistent: true }), // pangolin
+  dice('7c0ab752-561a-4218-b997-5d7a96cdd16e', { die: 6, type: 'bleed', persistent: true }), // antelope
+  dice('dc088b7f-5d19-43e2-930b-4b723436aa17', { die: 6, type: 'mental', notes: 'from your shotalashu' }), // shotalashu
+  dice('35b44378-d68c-4893-a3c8-0aada7687b5f', { die: 8, type: 'bleed', persistent: true, notes: 'if the creature is prone' }), // triceratops
+  dice('e727b38a-a676-43f2-8257-fd50168566b7', { die: 6, type: 'bludgeoning', notes: 'from your undead hand' }), // undead hand
+  dice('ecc4420e-1233-423b-bddc-a22efd1a7eb3', { die: 4, type: 'bludgeoning', notes: 'from your zombie mount' }), // zombie mount
+  dice('b243d530-11bf-4efb-9b16-9e12c7a12c9c', { die: 6, type: 'poison', persistent: true }), // wyvern
+  dice('9a258c02-bf1b-4820-9013-44b3cc24ea3c', { die: 6, type: 'fire', persistent: true }), // fire elemental
+  dice('e846bcb4-4586-481e-a144-b7bdd837bbf2', { die: 6, type: 'bleed', persistent: true }), // metal elemental
+  dice('c882e529-d4bd-4509-a256-9b5f6cd61378', { die: 8, type: 'bludgeoning', notes: 'from your keulia, if the Strike deals physical damage' }), // keulia
+  dice('c33750e3-dbee-4657-8435-f3dfdba1a361', { die: 6, type: 'poison', persistent: true }), // hermit krait
+  dice('68384f2b-6bf9-4b7d-a602-998f5b264db2', { die: 4, type: 'piercing', notes: 'from your Ulgrem-Lurann' }, { die: 4, type: 'electricity', notes: 'from your Ulgrem-Lurann' }),
+  // The horse: "a circumstance bonus to damage for that Strike equal to twice the number of weapon damage dice. If your weapon already
+  // has the jousting weapon trait, increase the trait's damage bonus by 2 per die instead": 1 a die with the trait, so 3.
+  // The older horse, the hippocampus and the hippogriff have it too.
+  ...['65182e45-6bd3-47f4-9df0-a10f315d835a', '170c268a-b933-405d-b765-7c119418869d', 'e7234d00-d847-4ae2-ad30-c5e6afcc8e82', 'caa49a26-c899-445d-a90a-2c9e39e58095'].map((entry_id) => ({ entry_id, ends_with_parent: true, effects: [charge(2), charge(3, { traits: 'jousting' })] })),
+];
+
+})();
+const companionAdvancements = (() => {
+// How a mature companion goes on (Player Core p. 211, Core Rulebook p. 217, the same numbers), fc82.74: nimble or savage, or what another
+// book puts in their place (fc82.83), then the specializations. The records print them as text only, so their numbers are here. What isn't a
+// number (Sneak while observed, deny advantage, attacks that count as magical) is the record's own text, in the companion's advancements.
+
+
+
+const rank = (target, value) => ({ target: `rank.${target}`, op: 'rank', value });
+const attributes = (by) => Object.entries(by).map(([a, value]) => ({ target: `attributes.${a}`, value }));
+const up = (skill) => ({ target: `rank.skills.${skill}`, op: 'increase' });
+const main = (value) => ({ target: 'strikes.*.*.damage.0.flat', where: { main: true }, value });
+// "either a nimble or savage companion": having both marks the two picks. One of them from two feats counts once.
+// needs: read by pf2e/prerequisites.js, which marks a pick that doesn't fit.
+const advanced = (entry_id, id, stage, effects, { nodes, companion, ...more } = {}) => ({ entry_id, ...more, stacking: { [`companion_${id}`]: 'highest' },
+  nodes: { 'companions.advanced': { base: 0, data: { max: 1 } }, ...nodes }, effects: [{ target: 'companions.advanced', value: 1, bonus_type: `companion_${id}` }],
+  companion: { effects: [{ target: 'companion.stage', value: stage, bonus_type: 'companion_stage' }, { target: 'companion.advanced', value: 1 }, ...effects], ...companion } });
+const added = (n) => [{ target: 'companion.added_damage', value: n }, main(n)];
+const special = (entry_id, effects, more = {}) => ({ entry_id, ...more, companion: { effects, ...more.companion } });
+// "Megafauna ... become a savage or indomitable companion", and Book of the Dead p. 37: "A mindless companion can't take specializations
+// that would ... grant it benefits to skills other than Acrobatics or Athletics".
+const NOT_MEGAFAUNA = { needs: [{ node: 'companions.megafauna', max: 0, text: "a companion that isn't megafauna" }] };
+const MINDFUL = { needs: [{ node: 'companions.mindless', max: 0, text: "a companion that isn't mindless" }] };
+// Legends p. 121's four, each for one genie's companions.
+const touched = (genie) => ({ needs: [{ node: `companions.genie.${genie}`, min: 1, text: `a ${genie}-touched companion` }] });
+const speeds = (ids, value) => Object.fromEntries(ids.map((s) => [s, [{ target: s === 'speed' ? s : `speed.${s}`, value, bonus_type: 'status' }]]));
+
+const nimble = (entry_id) => advanced(entry_id, 'nimble', 2, [...added(2), ...attributes({ dex: 2, str: 1, con: 1, wis: 1 }), rank('skills.acrobatics', 2)], NOT_MEGAFAUNA);
+const savage = (entry_id) => advanced(entry_id, 'savage', 3, [...added(3), { target: 'companion.grows', value: 1 }, ...attributes({ str: 2, dex: 1, con: 1, wis: 1 }), rank('skills.athletics', 2)]);
+// "expert (or master if it was already an expert from its type)": mature made it trained, or expert if its type trains it, so one step up.
+const ambusher = (entry_id) => special(entry_id, [up('stealth'), ...attributes({ dex: 1 }), rank('armor.unarmored', 2)], MINDFUL);
+// Athletics can't be expert from a type, only from Savage, so Bully makes it expert and no more.
+const bully = (entry_id) => special(entry_id, [rank('skills.athletics', 2), up('intimidation'), ...attributes({ str: 1, cha: 3 })], MINDFUL);
+const daredevil = (entry_id) => special(entry_id, [rank('skills.acrobatics', 3), ...attributes({ dex: 1 }), rank('armor.unarmored', 2)]);
+const racer = (entry_id) => special(entry_id, [rank('saves.fortitude', 4), ...attributes({ con: 1 })], {
+  choices: [{ id: 'speed', level: 1, options: ['speed', 'swim', 'fly'], text: 'It gains a +10-foot status bonus to its Speed, swim Speed, or fly Speed (your choice).' }],
+  companion: { picks: { speed: speeds(['speed', 'swim', 'fly'], 10) } } });
+const tracker = (entry_id) => special(entry_id, [up('survival'), ...attributes({ wis: 1 })], MINDFUL);
+const wrecker = (entry_id) => special(entry_id, [rank('skills.athletics', 3), ...attributes({ str: 1 })]);
+
+// Genie-Touched: each genie's resistance and skill, and its 3 damage, "of the same type as the unarmed attack", or fire for an efreeti's: a
+// component of its own, which the first specialization doubles.
+const GENIES = { djinni: ['acid', 'acrobatics'], efreeti: ['fire', 'acrobatics'], marid: ['fire', 'athletics'], shaitan: ['electricity', 'athletics'] };
+const FIRE = '08940807-787f-4c68-bc6e-20b605b4d28c';
+const genieDamage = (g) => (g !== 'efreeti' ? added(3) : [{ target: 'strikes.*.*.damage', op: 'append', value: { count: 0, die: 0, flat: 3, type: 'fire' } },
+  { target: `strikes.*.*.damage.${FIRE}@{app}.flat`, compute: WHEN_NODE, args: { node: 'companion.specialized', value: 3 } }]);
+
+return [
+  // Player Core, then Core Rulebook.
+  nimble('c5341848-1480-4039-90a9-87d3f6f70555'), nimble('fb32a520-7306-4d74-b172-0d58ec731dc2'),
+  savage('99ad114e-7ce4-4d67-9842-b6572376c7c2'), savage('88d0f933-5920-474b-80bb-e4701cf766a2'),
+  ambusher('72158991-f1c6-4632-ba63-742228128be7'), ambusher('8acd4337-1af3-4ced-81a6-775601b000b4'),
+  bully('eadfed0e-7200-4f98-ba3e-cf4108e3b7d5'), bully('b426e3e4-55e9-4422-b01c-d5e7b38fd43d'),
+  daredevil('b5b8d707-70b6-42ad-8742-2380588facb0'), daredevil('a702691d-85a1-4170-8cc3-3eb18344ce9e'),
+  racer('905ba05d-910a-421e-88ba-5921997f6340'), racer('bbe73a6e-ce83-4572-a571-3ec4325b8db2'),
+  tracker('bf5a26a8-a981-46ca-aaec-177fafa468c1'), tracker('19dc96fb-6457-4e3b-b84f-ce76bb3204e4'),
+  wrecker('5856ba3f-dd5e-49c9-a903-665039fe7267'), wrecker('d9968189-cee0-4709-aea9-918a6aea5649'),
+  // Dark Archive's Unseen: "an extra 1d4 precision damage against flat-footed targets".
+  advanced('a66b83cf-4bf1-44ab-995f-99e03421a157', 'unseen', 4, [...added(3), ...attributes({ wis: 2, str: 1, dex: 1, con: 1 }), rank('skills.stealth', 2),
+    { target: 'strikes.*.*.damage', op: 'append', value: { count: 1, die: 4, type: 'precision' }, against: OFF_GUARD }]),
+  // Legends' Genie-Touched.
+  advanced(FIRE, 'genie_touched', 5, attributes({ wis: 2, str: 1, dex: 1, con: 1 }), {
+    nodes: Object.fromEntries(Object.keys(GENIES).map((g) => [`companions.genie.${g}`, { base: 0 }])),
+    choices: [{ id: 'genie', level: 1, text: 'Select the type of genie whose power infuses your companion.', options: Object.keys(GENIES).map((g) => ({ id: g, name: g[0].toUpperCase() + g.slice(1), effects: [{ target: `companions.genie.${g}`, value: 1 }] })) }],
+    companion: { picks: { genie: Object.fromEntries(Object.entries(GENIES).map(([g, [type, skill]]) => [g, [...genieDamage(g), { target: `resistances.${type}`, value: 5, bonus_type: 'resistance' }, rank(`skills.${skill}`, 2)]])) } } }),
+  // World Guide p. 117's Indomitable.
+  advanced('b2e3d689-ddf0-4e29-a8ba-7fd6cf7d2d4b', 'indomitable', 6, [...added(3), { target: 'companion.grows', value: 1 }, ...attributes({ con: 2, str: 1, dex: 1, wis: 1 }), rank('skills.athletics', 2), rank('armor.barding', 2)],
+    { needs: [{ node: 'companions.megafauna', min: 1, text: 'a megafauna companion' }] }),
+  // Secrets of Magic's Shade: "expert, or master if it's nimble".
+  special('7a9653ee-6c3f-49c1-bb3a-780fff9f73ba', [rank('armor.unarmored', 2), { target: 'senses', op: 'add', entry: { id: 'darkvision', name: 'darkvision' } }], {
+    companion: { beside: { nimble: [rank('armor.unarmored', 3)] },
+      resistances: [{ type: 'stat_block_section', subtype: 'resistance', name: 'all damage', value: 5, modifiers: [{ type: 'stat_block_section', subtype: 'modifier', name: 'except force' }] }] } }),
+  // Deep Diver: "a swim Speed of 30 feet or a +10-foot status bonus to its existing swim Speed".
+  special('1b3b0330-fb78-4f50-97b5-4d3ac31bea74', [{ target: 'speed.swim', compute: WHEN_NODE, args: { node: 'companion.no_swim', value: 30 }, bonus_type: 'speed' },
+    { target: 'speed.swim', compute: WHEN_NODE, args: { node: 'companion.swims', value: 10 }, bonus_type: 'status' }, ...attributes({ con: 1 }), rank('skills.athletics', 3), rank('armor.barding', 2)], touched('marid')),
+  special('4910bb73-f95e-4253-9f59-f82d63d33ea5', [...attributes({ str: 1 }), rank('armor.barding', 2),
+    ...[['fortitude', 'Shoved'], ['reflex', 'Tripped']].map(([s, by]) => ({ target: `saves.${s}`, value: 2, bonus_type: 'status', situation: `to prevent being ${by}` }))], touched('shaitan')),
+  special('42390469-ee9b-4dfc-a28b-4b782e03e581', [{ target: 'resistances.fire', from: 'level', bonus_type: 'resistance' }, ...attributes({ dex: 1 }), rank('saves.reflex', 4), rank('armor.unarmored', 2)], touched('efreeti')),
+  special('b4ebbda5-1a2b-4025-8a6b-e16bb8017cc4', [rank('skills.acrobatics', 3), ...attributes({ dex: 1 }), rank('saves.reflex', 4), rank('armor.unarmored', 2)], { ...touched('djinni'),
+    choices: [{ id: 'speed', level: 1, options: ['speed', 'fly'], text: 'It gains a +20-foot status bonus to its Speed or fly Speed (your choice if it has both).' }], companion: { picks: { speed: speeds(['speed', 'fly'], 20) } } }),
+];
+
+})();
 const fighter = (() => {
 // Fighter (Player Core p. 136). Its Hit Points, key attribute, initial proficiencies, class skills and feat and
 // skill-increase slots come from print (mergeOverlay); this grants its named features, each naming the feature print
@@ -11427,8 +12710,10 @@ const LIGHT = ['armor.light', 'armor.unarmored'];
 const WEAPONS = ['weapons.simple', 'weapons.martial', 'weapons.unarmed'];
 
 return [
+  // The Avenger racket is for Avengers, as the Ranger's Vindication edge is for Vindicators.
   feature('rogues-racket', "Rogue's Racket", {
-    choices: [{ id: 'racket', level: 1, from: { type: 'subclass', class: 'rogue', kind: 'racket' } }],
+    nodes: { 'rogue.avenger': { list: true } },
+    choices: [{ id: 'racket', level: 1, from: { type: 'subclass', class: 'rogue', kind: 'racket', any: [{ not_traits: ['avenger'] }, { on_list: { list: 'rogue.avenger', off: 'for Avengers' } }] } }],
   }),
   // Each Strike it reaches reads the dice (pf2e/strikes.js).
   feature('sneak-attack', 'Sneak Attack', { effects: [1, 5, 11, 17].map((level) => ({ target: 'sneak_attack.dice', value: 1, level })) }),
@@ -11462,6 +12747,8 @@ return [
 
 })();
 const rackets = (() => {
+
+
 // The Rogue's rackets (Player Core pp. 166–167). A skill a racket trains is one the class trains: it sets both counts, the
 // shared one (Elven Lore) and the Rogue's own (its free picks), as the class's printed skills do (pf2e/records.js).
 const trains = (s) => [{ target: `rank.skills.${s}`, op: 'rank', value: 1 }, { target: `skills.class_trains.${s}`, value: 1 }, { target: `class.rogue.trains.${s}`, value: 1 }];
@@ -11485,6 +12772,12 @@ return [
     effects: [key('cha'), ...trains('deception'), ...trains('diplomacy'), rule('scoundrel', 'Scoundrel', "When you successfully Feint, the target is off-guard against your melee attacks until the end of your next turn. On a critical success, the target is off-guard against all melee attacks until the end of your next turn, not just yours. If you Feint while wielding an agile or finesse melee weapon, you can Step immediately after the Feint as a free action.")] },
   // Thief
   { entry_id: 'e6ff37eb-e1d0-493d-8aac-1384d3ab23b3', effects: [...trains('thievery'), { target: 'finesse_damage.dex', value: 1 }] },
+  // Avenger (War of Immortals p. 58), for Avengers, whose archetype has its deity. The trait is ours, for the choice's filter. The deity's
+  // skill is one the class trains, and its favored weapon has the rank of simple and martial ones, which the Rogue raises at 5th and 13th.
+  { entry_id: '943f24e2-1d20-452b-8355-5ce0eb32f043', traits: ['avenger'],
+    effects: [key('str'), ...Object.keys(SKILL_ATTRIBUTES).flatMap((s) => ['skills.class_trains', 'class.rogue.trains'].map((n) => ({ target: `${n}.${s}`, from: `deity.trains.${s}` }))),
+      medium(1, 1), medium(2, 13), medium(3, 19), ...[[2, 5], [3, 13]].map(([value, level]) => ({ target: 'rank.weapons.favored', op: 'rank', value, level })),
+      rule('avenger', 'Avenger', "You can deal sneak attack damage to your prey with your deity's favored weapon, in addition to the weapons listed in the sneak attack class feature.")] },
 ];
 
 })();
@@ -11519,6 +12812,8 @@ return {
 })();
 const wizardFeatures = (() => {
 // The Wizard's class features (in its class record, Player Core p. 192), as the Fighter's (class_feature/fighter.js).
+
+
 const WIZARD = { name: 'Wizard', entry_id: '94e5a738-8fdf-490d-9fa2-b5b381132730', game_id: '3751b83a465a39c13fc790ab2063a8b3', version: '1.0', book: 'Player Core', page: 192 };
 const feature = (id, name, rest = {}) => ({ id: `pf2e:class-feature:wizard:${id}`, name, type: 'class_feature', class: WIZARD, feature: name, ...rest });
 const rank = (n, value) => ({ target: `rank.${n}`, op: 'rank', value });
@@ -11526,27 +12821,41 @@ const ability = (id, name, text) => ({ target: 'abilities.automatic', op: 'add',
 const subclass = (id, kind) => ({ choices: [{ id, level: 1, from: { type: 'subclass', class: 'wizard', kind } }] });
 
 const LEARNED = 'spellcasting.wizard.learned';
-const SPELL = { traits: ['arcane'], not_traits: ['cantrip', 'focus'] };
+const ARCANE = { any: spellList({ traits: ['arcane'] }) };
+const SPELL = { ...ARCANE, not_traits: ['cantrip', 'focus'] };
 const book = (id, level, rest, from) => ({ id, level, ...rest, adds: LEARNED, from: { type: 'spell', not_traits: ['focus'], ...from, access: ['uncommon', 'rare', 'unique'] } });
+
+// "If you're a wizard, you can either choose to be a universalist or to follow an arcane school dedicated to one element from your elemental
+// philosophy" (Rage of Elements p. 58; subclass/elemental_schools.js).
+const SCHOOLS = [{ when: { ...UNLESS_ELEMENTALIST, off: "an elementalist's school is an element of its philosophy, or Unified Magical Theory" }, not_traits: ['runelord', 'elemental_school'] },
+  { traits: ['runelord'], on_list: { list: 'wizard.runelord', off: 'for runelords' } },
+  { when: WHEN_ELEMENTALIST, names: ['School of Unified Magical Theory', 'Universalist'] }, { when: WHEN_ELEMENTALIST, traits: ['elemental_school'], any_trait: { list: 'spells.elements' } }];
+
+const COLLECTION = spellCollection('wizard', { list: LEARNED, not_traits: ['cantrip'] });
 
 return [
   // The numbers and slots are print's (pf2e/records.js, spellRules).
   // The spellbook (p. 194) is a list, so a spell from anywhere can be prepared; the school adds its curriculum's (records.js).
   feature('wizard-spellcasting', 'Wizard Spellcasting', {
-    nodes: { [LEARNED]: { list: true } },
+    nodes: { [LEARNED]: { list: true }, ...COLLECTION.nodes }, effects: COLLECTION.effects,
     choices: [
-      book('book-cantrips', 1, { count: 10 }, { traits: ['arcane', 'cantrip'] }),
+      book('book-cantrips', 1, { count: 10 }, { any: spellList({ traits: ['arcane', 'cantrip'] }), traits: ['cantrip'] }),
       book('book-1', 1, { count: 5 }, { ...SPELL, level: { min: 1, max: 1 } }),
       ...Array.from({ length: 19 }, (_, i) => i + 2).map((l) => book(`book-level-${l}`, l, { count: 2 }, { ...SPELL, level: { min: 1, max: Math.ceil(l / 2) } })),
       // Learn a Spell: as many as you like, of any rank; "You can gain access to a new spell of your tradition" by it, so an
       // uncommon one doesn't ask.
-      { id: 'learned', level: 1, count: null, optional: true, adds: LEARNED, from: { type: 'spell', traits: ['arcane'], not_traits: ['focus'] } },
+      { id: 'learned', level: 1, count: null, optional: true, adds: LEARNED, from: { type: 'spell', ...ARCANE, not_traits: ['focus'] } },
       { id: 'prepare-cantrips', level: 1, daily: true, count: { node: 'spellcasting.wizard.cantrips' }, prepares: { class: 'wizard', cantrips: true }, from: { list: LEARNED, traits: ['cantrip'] } },
       ...[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((r) => ({ id: `prepare-${r}`, level: 2 * r - 1, daily: true, count: { node: `spellcasting.wizard.slots.${r}` }, prepares: { class: 'wizard', rank: r }, from: { list: LEARNED, level: { max: r }, not_traits: ['cantrip'] } })),
+      ...COLLECTION.choices,
     ],
   }),
   feature('arcane-thesis', 'Arcane Thesis', subclass('thesis', 'arcane_thesis')),
-  feature('arcane-school', 'Arcane School', subclass('school', 'arcane_school')),
+  // The School of Thassilonian Rune Magic is a runelord's (archetype/runelord.js), whose fix fills it in, so nothing here puts it on the list.
+  feature('arcane-school', 'Arcane School', {
+    nodes: { 'wizard.runelord': { list: true } },
+    choices: [{ id: 'school', level: 1, from: { type: 'subclass', class: 'wizard', kind: 'arcane_school', any: SCHOOLS } }],
+  }),
   feature('arcane-bond', 'Arcane Bond', {
     effects: [ability('drain_bonded_item', 'Drain Bonded Item', "Free action, once per day. Requirements: Your bonded item is on your person. You expend the magical power stored in your bonded item. During the current turn, you can cast one spell you prepared today and already cast, without spending a spell slot. You must still Cast the Spell and meet the spell's other requirements.")],
   }),
@@ -11618,10 +12927,14 @@ return [
     not_encoded: ['Staff Nexus: "You begin play with a makeshift staff of your own invention. It has the magical trait and contains one cantrip and one 1st-rank spell, both from your spellbook. During your daily preparations, you can expend one spell to grant the staff a number of charges equal to that spell\'s rank, which dissipate after 24 hours. While you are holding the staff, you can Cast the Spells it contains. The 1st-rank spell consumes 1 charge but the cantrip doesn\'t require charges." Not on the sheet',
       'Staff Nexus: "You can Craft your makeshift staff into any other type of magical staff for the new staff\'s usual cost, adding the two spells you originally chose to the staff you Craft. This staff gains charges from preparing it along with expended spells." Not on the sheet',
       'Staff Nexus: "At 8th level, you can expend two spells instead of one when preparing any staff, adding additional charges equal to the combined ranks of the expended spells. At 16th level, you can expend up to a total of three spells to add charges to the staff, adding additional charges equal to the combined ranks of all three spells." Not on the sheet'] },
+  // School of Thassilonian Rune Magic, for runelords (archetype/runelord.js). The trait is ours, for the choice's filter.
+  { entry_id: '35bf8c37-27a1-4324-a25a-285e7493c859', traits: ['runelord'], ends_with_parent: true },
+  // School of Rooted Wisdom. Its branch goes with it when it's crossed out, as a sin does with the school above.
+  { entry_id: '6d33fbcf-b291-46ab-98ab-53d149b1a22d', ends_with_parent: true },
   // School of Unified Magical Theory
   { entry_id: '89146c15-bdc0-47f3-beb6-42c0e8e4b75c',
     choices: [{ id: 'feat', level: 1, feat_kind: 'class', from: { type: 'feat', traits: ['wizard'], level: { max: 1 } } },
-      { id: 'book-1', level: 1, adds: 'spellcasting.wizard.learned', from: { type: 'spell', traits: ['arcane'], not_traits: ['cantrip', 'focus'], level: { min: 1, max: 1 }, access: ['uncommon', 'rare', 'unique'] } }],
+      { id: 'book-1', level: 1, adds: 'spellcasting.wizard.learned', from: { type: 'spell', any: spellList({ traits: ['arcane'] }), not_traits: ['cantrip', 'focus'], level: { min: 1, max: 1 }, access: ['uncommon', 'rare', 'unique'] } }],
     effects: [ability('unified_magical_theory', 'School of Unified Magical Theory', 'Instead of using Drain Bonded Item only once per day, you can use it once per day for each rank of spell you can cast, recalling a spell of that rank each time.')],
     not_encoded: ['School of Unified Magical Theory: "you don\'t have curriculum spells and can\'t benefit from abilities that specifically affect them." Not checked'] },
 ];
@@ -11775,8 +13088,10 @@ const LEARNED = 'spellcasting.cleric.learned';
 const ASK = ['uncommon', 'rare', 'unique'];
 // "from the common spells on the divine spell list or from other divine spells to which you gain access and learn via
 // Learn a Spell", and the deity's, "just like you can any spell on the divine spell list", each once you can prepare its rank.
+const SPELLS = { type: 'spell', not_traits: ['cantrip', 'focus'], any: [{ traits: ['divine'], access: ASK }, { on_list: { list: 'deity.spells', only: true } }, { on_list: { list: LEARNED, only: true } }] };
+const COLLECTION = spellCollection('cleric', SPELLS);
 const prepare = (r) => ({ id: `prepare-${r}`, level: 2 * r - 1, daily: true, count: { node: `spellcasting.cleric.slots.${r}` }, prepares: { class: 'cleric', rank: r },
-  from: { type: 'spell', not_traits: ['cantrip', 'focus'], level: { max: r }, any: [{ traits: ['divine'], access: ASK }, { on_list: { list: 'deity.spells', only: true } }, { on_list: { list: LEARNED, only: true } }] } });
+  from: { ...SPELLS, level: { max: r } } });
 const font = (id, aonid) => ({ id, effects: [{ target: 'deity.font', op: 'add', entry: { id, name: id, aonid } }] });
 
 return [
@@ -11789,22 +13104,26 @@ return [
   }),
   // No spellbook: the whole divine list. The numbers and slots are print's (pf2e/records.js, spellRules).
   feature('cleric-spellcasting', 'Cleric Spellcasting', {
-    nodes: { [LEARNED]: { list: true } },
+    nodes: { [LEARNED]: { list: true }, ...COLLECTION.nodes }, effects: COLLECTION.effects,
     choices: [
       { id: 'learned', level: 1, count: null, optional: true, adds: LEARNED, from: { type: 'spell', traits: ['divine'], not_traits: ['focus'] } },
       { id: 'prepare-cantrips', level: 1, daily: true, count: { node: 'spellcasting.cleric.cantrips' }, prepares: { class: 'cleric', cantrips: true },
         from: { type: 'spell', traits: ['cantrip'], not_traits: ['focus'], any: [{ traits: ['divine'], access: ASK }, { on_list: { list: LEARNED, only: true } }] } },
-      ...[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(prepare),
+      ...[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(prepare), ...COLLECTION.choices,
     ],
   }),
   // Its slots are at your highest rank, never 10th (Miraculous Spell), and hold only the font's spell, so nothing is picked
   // for them: character.js writes the spell with their number.
   feature('divine-font', 'Divine Font', {
-    nodes: { 'spellcasting.cleric.font_slots': { base: 0 } },
+    nodes: { 'spellcasting.cleric.font_slots': { base: 0 }, 'cleric.battle_font': { base: 0 } },
     choices: [{ id: 'font', level: 1, count: { node: 'deity.font_choices' }, options: [font('heal', 1554), font('harm', 1552)] }],
     effects: [{ target: 'spellcasting.cleric.font_slots', value: 4 }, ...[5, 15].map((level) => ({ target: 'spellcasting.cleric.font_slots', value: 1, level }))],
   }),
-  feature('doctrine', 'Doctrine', { choices: [{ id: 'doctrine', level: 1, from: { type: 'subclass', class: 'cleric', kind: 'doctrine' } }] }),
+  // The battle creed is a Battle Harbinger's (archetype/battle_harbinger.js).
+  feature('doctrine', 'Doctrine', {
+    nodes: { 'cleric.battle_harbinger': { list: true } },
+    choices: [{ id: 'doctrine', level: 1, from: { type: 'subclass', class: 'cleric', kind: 'doctrine', any: [{ not_traits: ['battle_harbinger'] }, { on_list: { list: 'cleric.battle_harbinger', off: 'for Battle Harbingers' } }] } }],
+  }),
   feature('perception-expertise', 'Perception Expertise', { effects: [rank('perception', 2)] }),
   feature('resolute-faith', 'Resolute Faith', {
     effects: [rank('saves.will', 3), { target: 'degrees.saves.will', op: 'add', entry: { id: 'resolute-faith', from: 'success', to: 'critical_success', text: 'When you roll a success at a Will save, you get a critical success instead.' } }],
@@ -11818,15 +13137,17 @@ return [
 
 })();
 const doctrines = (() => {
-// The Cleric's doctrines (Player Core p. 112), each with all six of its parts.
+// The Cleric's doctrines (Player Core p. 112), each with all of its parts.
 const rank = (n, value, level) => ({ target: `rank.${n}`, op: 'rank', value, ...(level > 1 ? { level } : {}) });
 const spells = (value, level) => rank('spellcasting.cleric', value, level);
 const each = (names, value, level) => names.map((n) => rank(n, value, level));
-const ref = (name, entry_id, game_id, page) => ({ name, entry_id, game_id, version: '1.0', book: 'Player Core', page });
+const ref = (name, entry_id, game_id, page, book = 'Player Core') => ({ name, entry_id, game_id, version: '1.0', book, page });
 // "When you critically succeed at an attack roll using your deity's favored weapon, you apply the weapon's critical
 // specialization effect"; the deity's own lines take it to its Strikes (pf2e/records.js, deityRules).
 const critical = (level, text) => [{ target: 'favored.critical', value: 1, level },
   { target: 'abilities.automatic', op: 'add', level, entry: { id: 'favored_weapon_critical', name: 'Favored Weapon Critical Specialization', text } }];
+const DEADLY_SIMPLICITY = { id: 'deadly-simplicity', level: 1, feat_kind: 'class', shown_while: 'favored.simple', ref: ref('Deadly Simplicity', '12ca419e-c57c-407a-865a-5de375d1bdb3', 'd1c4c7a82771fff9f2e1f7097bcf6998', 113) };
+const fortitude = (id, level) => ({ target: 'degrees.saves.fortitude', op: 'add', level, entry: { id, from: 'success', to: 'critical_success', text: 'When you roll a success at a Fortitude save, you get a critical success instead.' } });
 
 return [
   // Cloistered Cleric
@@ -11840,13 +13161,22 @@ return [
   { entry_id: '2bdab655-dd14-44b0-a7dd-3c464e9b4086',
     grants: [
       { id: 'shield-block', level: 1, feat_kind: 'general', ref: ref('Shield Block', 'cbf01e14-deb2-4c12-8dd6-ed89c10e6f5c', '57a196f439c8ddbc5b0f51cca763b3c5', 262) },
-      { id: 'deadly-simplicity', level: 1, feat_kind: 'class', shown_while: 'favored.simple', ref: ref('Deadly Simplicity', '12ca419e-c57c-407a-865a-5de375d1bdb3', 'd1c4c7a82771fff9f2e1f7097bcf6998', 113) },
+      DEADLY_SIMPLICITY,
     ],
     effects: [...each(['armor.light', 'armor.medium'], 1), rank('saves.fortitude', 2), rank('weapons.martial', 1, 3), ...each(['weapons.favored', 'weapons.martial', 'weapons.simple', 'weapons.unarmed'], 2, 7),
       ...critical(7, "When you critically succeed at an attack roll using your deity's favored weapon, you apply the weapon's critical specialization effect; You can use your spell DC in place of your class DC."),
       spells(2, 11), ...each(['armor.light', 'armor.medium'], 2, 13), rank('saves.fortitude', 3, 15),
-      { target: 'degrees.saves.fortitude', op: 'add', level: 15, entry: { id: 'warpriest', from: 'success', to: 'critical_success', text: 'When you roll a success at a Fortitude save, you get a critical success instead.' } },
+      fortitude('warpriest', 15),
       rank('weapons.favored', 3, 19), spells(3, 19)] },
+  // Battle Creed (Divine Mysteries p. 272), for Battle Harbingers, whose archetype has its spell slots, font and dedication. The trait is
+  // ours, for the choice's filter.
+  { entry_id: 'a4800303-2771-4300-80a6-6f993fa2cd74', traits: ['battle_harbinger'],
+    grants: [DEADLY_SIMPLICITY, { id: 'reactive-strike', level: 9, feat_kind: 'class', ref: ref('Reactive Strike', '542de492-2cb7-411f-a098-f63c79060577', '07931a24cc7cc34fac34580ff59a450e', 80, 'Player Core 2') }],
+    effects: [...each(['armor.light', 'armor.medium', 'weapons.martial'], 1), rank('saves.fortitude', 2),
+      ...each(['weapons.favored', 'weapons.martial', 'weapons.simple', 'weapons.unarmed'], 2, 5), rank('class_dc', 2, 5),
+      ...critical(5, "When you critically succeed at an attack roll using your deity's favored weapon, you apply the weapon's critical specialization effect."),
+      spells(2, 11), rank('weapons.favored', 3, 13), rank('saves.fortitude', 3, 13), fortitude('battle_creed', 13), ...each(['armor.light', 'armor.medium'], 2, 13),
+      rank('class_dc', 3, 15), rank('saves.will', 3, 15), ...each(['armor.light', 'armor.medium', 'armor.unarmored'], 3, 19), rank('class_dc', 4, 19)] },
 ];
 
 })();
@@ -11872,9 +13202,10 @@ return [
   // Versatile Font, p. 115: both spells are the font's, and each day's preparations say how many of each. They go on a list of
   // the feat's own, so the font you had to pick first isn't marked already_has.
   { entry_id: 'f3daf906-4ec2-48be-8ea8-e98a2291644f',
-    nodes: { 'deity.font_versatile': { list: true } },
+    nodes: { 'deity.font_versatile': { list: true }, 'cleric.battle_font': { base: 0 } },
     effects: FONT.map(([id, aonid]) => ({ target: 'deity.font_versatile', op: 'add', entry: { id, name: id, aonid } })),
-    choices: [{ id: 'prepare-font', level: 1, daily: true, count: { node: 'spellcasting.cleric.font_slots' }, prepares: { class: 'cleric', font: true }, options: FONT.map(([id]) => id) }] },
+    choices: [{ id: 'prepare-font', level: 1, daily: true, pool: 'spellcasting.cleric.font_slots', prepares: { class: 'cleric', font: true },
+      options: FONT.map(([id]) => ({ id, when: { node: 'cleric.battle_font', max: 0, off: 'a battle font holds only battle auras' } })) }] },
   // Warpriest's Armor, p. 116. The Warpriest's 13th-level feature is the only one that makes a Cleric an expert in medium armor.
   // ponytail: so expert is by level, a Cloistered Cleric's too, who shouldn't have the feat; read the rank once an effect can follow one.
   { entry_id: 'b55d3499-e687-4d00-997c-d7e2c380341b',
@@ -11937,10 +13268,12 @@ const LEARNED = 'spellcasting.witch.learned';
 const TRADITION = 'spellcasting.witch.tradition';
 const ASK = ['uncommon', 'rare', 'unique'];
 // A spell of the patron's tradition, which the patron puts on that list.
-const OURS = { type: 'spell', any_trait: { list: TRADITION, empty: 'choose a patron first' } };
+const OURS = { type: 'spell', any: spellList({ any_trait: { list: TRADITION, empty: 'choose a patron first' } }) };
 const teach = (id, level, count, from) => ({ id, level, count, adds: LEARNED, from: { ...OURS, ...from, access: ASK } });
 const SPELL = ['cantrip', 'focus'];
 const hex = (id, name, aonid) => ({ id, name, effects: [{ target: 'spells.focus', op: 'add', entry: { id: `witch:${id}`, name: name.toLowerCase(), aonid, class: 'witch', block: 'Witch Hexes' } }] });
+
+const COLLECTION = spellCollection('witch', { list: LEARNED, not_traits: ['cantrip'] });
 
 return [
   // A rare patron (Baba Yaga) is the GM's to allow.
@@ -11965,9 +13298,11 @@ return [
   }),
   // The numbers and slots are print's (pf2e/records.js, spellRules).
   feature('witch-spellcasting', 'Witch Spellcasting', {
+    nodes: COLLECTION.nodes, effects: COLLECTION.effects,
     choices: [
       { id: 'prepare-cantrips', level: 1, daily: true, count: { node: 'spellcasting.witch.cantrips' }, prepares: { class: 'witch', cantrips: true }, from: { list: LEARNED, traits: ['cantrip'] } },
       ...[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((r) => ({ id: `prepare-${r}`, level: 2 * r - 1, daily: true, count: { node: `spellcasting.witch.slots.${r}` }, prepares: { class: 'witch', rank: r }, from: { list: LEARNED, level: { max: r }, not_traits: ['cantrip'] } })),
+      ...COLLECTION.choices,
     ],
   }),
   feature('hexes', 'Hex Spells', {
@@ -11995,6 +13330,7 @@ const witchFeats = (() => {
 // Witch feats, levels 1 to 4 (Player Core pp. 186-187, Howl of the Wild p. 63, fc82.58). Each was read in full; those that need
 // nothing on the sheet are in review/no_rules.js, and Cantrip Expansion and Enhanced Familiar are in feat/wizard.js.
 
+
 // spellId's (pf2e/records.js), which can't be imported here: it imports this file.
 const spellId = (name) => `spell_${name.toLowerCase().replaceAll(' ', '_')}`;
 // As class_feature/witch.js's hexes.
@@ -12002,7 +13338,11 @@ const hex = (id, name, aonid) => ({ target: 'spells.focus', op: 'add', entry: { 
 // "Your familiar learns the associated spell", whatever its tradition, as the patron's (pf2e/records.js, patronRules).
 const spell = (name, aonid) => ({ target: 'spellcasting.witch.learned', op: 'add', entry: { id: spellId(name), name, level: 1, aonid } });
 const lesson = (id, name, ...effects) => ({ id, name: `Lesson of ${name}`, effects });
+// Uncommon, in no core book (Pathfinder #169: Kindled Magic p. 75): the GM's to allow. illOmen: ill omen in the feat's own edition.
+const calamity = (illOmen) => ({ ...lesson('calamity', 'Calamity', hex('stumbling_curse', 'stumbling curse', 854), spell('Ill Omen', illOmen)), access: ['uncommon'] });
 const ELEMENTS = [['Breathe Fire', 1457], ['Gust of Wind', 1550], ['Hydraulic Push', 1561], ['Pummeling Rubble', 1642]];
+// The Advanced Player's Guide's own four (p. 100).
+const OLDER_ELEMENTS = [['Burning Hands', 30], ['Air Bubble', 5], ['Hydraulic Push', 154], ['Pummeling Rubble', 708]];
 const ELEMENT = 'feat.{app}.element';
 const ARMAMENTS = [['eldritch_nails', 'Eldritch Nails'], ['iron_teeth', 'Iron Teeth'], ['living_hair', 'Living Hair']];
 
@@ -12019,12 +13359,12 @@ return [
         lesson('life', 'Life', hex('life_boost', 'life boost', 1879), spell('Spirit Link', 1686)),
         lesson('protection', 'Protection', hex('blood_ward', 'blood ward', 1874), spell('Mystic Armor', 1611)),
         lesson('vengeance', 'Vengeance', hex('needle_of_vengeance', 'needle of vengeance', 1881), spell('Phantom Pain', 1632)),
+        calamity(1566),
       ] },
       // The Lesson of the Elements' "your choice of": none for another lesson.
       { id: 'element-spell', level: 1, count: { node: ELEMENT }, options: ELEMENTS.map(([name, aonid]) => ({ id: spellId(name), name, effects: [spell(name, aonid)] })) },
     ],
-    // The one basic lesson in no core book. An option can't ask for access, so it's a line.
-    not_encoded: ['Basic Lesson: the uncommon Lesson of Calamity (Pathfinder #169: Kindled Magic p. 75), "You gain the stumbling curse hex, and your familiar learns ill omen", isn\'t one of the options'] },
+  },
   // Cauldron, p. 186.
   { entry_id: '1b1ed7ca-59eb-4ee0-9660-86588a1083d7', not_encoded: [
     'Cauldron: "You can use the Craft activity to create oils and potions. You immediately gain the formulas for four common 1st-level oils or potions. At 4th level and every 2 levels beyond that, you gain the formula for a common oil or potion of that level or lower". Formulas aren\'t on the sheet',
@@ -12038,6 +13378,37 @@ return [
   { entry_id: '487ac094-6809-4609-8bb5-6ce3861c95d0', not_encoded: ['Familiar\'s Language: "You can ask questions of, receive answers from, and use the Diplomacy skill with creatures of the same family of animals as your familiar." Not on the sheet'] },
   // Rites of Convocation, p. 187.
   { entry_id: '36457633-b75d-4c63-a88e-39801e1eaf2e', not_encoded: ['Rites of Convocation: "Choose one summon spell (such as summon animal, summon construct, and so forth) that appears on the spell list of your spellcasting tradition." The spell, and the prepared spell you replace with it, aren\'t on the sheet'] },
+  // The Advanced Player's Guide's versions, pp. 100-102 (fc82.59), with the older spells they name. Basic Lesson, its lessons p. 100.
+  { entry_id: '4981fbfe-a028-4e18-9912-c00283f59deb',
+    nodes: { [ELEMENT]: { base: 0 } },
+    choices: [
+      { id: 'lesson', level: 1, options: [
+        lesson('dreams', 'Dreams', hex('veil_of_dreams', 'veil of dreams', 808), spell('Sleep', 288)),
+        lesson('elements', 'the Elements', hex('elemental_betrayal', 'elemental betrayal', 797), { target: ELEMENT, value: 1 }),
+        lesson('life', 'Life', hex('life_boost', 'life boost', 799), spell('Spirit Link', 302)),
+        lesson('protection', 'Protection', hex('blood_ward', 'blood ward', 791), spell('Mage Armor', 176)),
+        lesson('vengeance', 'Vengeance', hex('needle_of_vengeance', 'needle of vengeance', 801), spell('Phantom Pain', 220)),
+        calamity(696),
+      ] },
+      { id: 'element-spell', level: 1, count: { node: ELEMENT }, options: OLDER_ELEMENTS.map(([name, aonid]) => ({ id: spellId(name), name, effects: [spell(name, aonid)] })) },
+    ] },
+  { entry_id: '9ae96c00-568a-46fd-8a85-2ed926b2acb5', effects: [hex('cackle', 'cackle', 792)] },
+  { entry_id: 'a0b0761d-54f3-4ff0-9a7e-2a3602b2f82e', not_encoded: [
+    'Cauldron: "You can use the Craft activity to create oils and potions. You immediately gain the formulas for four common 1st-level oils or potions. At 4th level and every 2 levels beyond that, you gain the formula for a common oil or potion of that level or lower". Formulas aren\'t on the sheet',
+    'Cauldron: "When you Craft a batch of oils or potions, you can make up to six in a batch instead of the usual four per batch." Not on the sheet'] },
+  // Wortwitch, p. 101: the familiar every Witch has becomes a leshy (feat/druid.js, leshy), so it grants no second one.
+  { entry_id: '8cc84ee6-5d2a-437f-8c99-02dead2fe274', nodes: FAMILIAR_FORMS, effects: [{ target: 'familiar.forms', value: 1 }],
+    choices: [{ id: 'body', level: 1, from: { type: 'familiar_ability', names: ['Plant', 'Fungus'] }, text: 'Your patron grants you a leshy familiar: a Tiny plant (or fungus for a fungus leshy). It replaces the familiar you had.' }],
+    not_encoded: ['Wortwitch: "you gain the ability to see through leaves, vines, and other foliage. You don\'t take circumstance penalties to ranged spell attacks or Perception checks caused by foliage, and your targeted attacks don\'t require a flat check to succeed against a target concealed only by such vegetation." Not on the sheet'] },
+  // Living Hair and Eldritch Nails, p. 102: the attacks Witch's Armaments has since gathered.
+  { entry_id: '5d43b4e3-47df-4657-8c17-1853c9807986', grants: [{ id: 'living-hair', level: 1, ref: { id: 'pf2e:witchs-armament:living_hair' } }] },
+  { entry_id: '3a6466d1-7671-4c8b-a155-4dcc82e48aaa', grants: [{ id: 'eldritch-nails', level: 1, ref: { id: 'pf2e:witchs-armament:eldritch_nails' } }], not_encoded: [
+    'Eldritch Nails: "You can deliver hexes through your nails." The nails Strike as part of casting a hex isn\'t on the sheet',
+    'Eldritch Nails: "You can etch your nails with runes with the same cost and restrictions as for etching runes onto *handwraps of mighty blows*". Not on the sheet'] },
+  { entry_id: 'ec7edf30-85f6-41d0-8c53-78654fbe86ee', not_encoded: ['Familiar\'s Language: "You can ask questions of, receive answers from, and use the Diplomacy skill with creatures of the same family of animals as your familiar." Not on the sheet'] },
+  // Improved Familiar (Witch), p. 102: "two lower than normal", which each specific familiar reads.
+  { entry_id: '5e76425b-c1a0-41fe-927c-723b3d1cbbef', nodes: SPECIFIC_FEWER, effects: [{ target: 'familiar.specific_fewer', value: 1 }] },
+  { entry_id: '83fac9d1-c21f-49c9-99e3-83365a8fa32f', not_encoded: ['Rites of Convocation: "Choose one *summon* spell (such as *summon animal*, *summon construct*, and so forth) that appears on the spell list of your spellcasting tradition." The spell, and the prepared spell you replace with it, aren\'t on the sheet'] },
 ];
 
 })();
@@ -12076,33 +13447,37 @@ return {
 })();
 const druidFeatures = (() => {
 // The Druid's class features (in its class record, Player Core p. 122), as the Cleric's (class_feature/cleric.js).
+
+
 const DRUID = { name: 'Druid', entry_id: '823fe315-d9ee-4184-9705-e940a65cbe7c', game_id: 'c5bd4346c8ae2315aabf04d81719cba6', version: '1.0', book: 'Player Core', page: 122 };
 const feature = (id, name, rest = {}) => ({ id: `pf2e:class-feature:druid:${id}`, name, type: 'class_feature', class: DRUID, feature: name, ...rest });
 const rank = (n, value) => ({ target: `rank.${n}`, op: 'rank', value });
 const LEARNED = 'spellcasting.druid.learned';
 const ASK = ['uncommon', 'rare', 'unique'];
 // "from the common spells on the primal spell list, or from other primal spells to which you gain access and learn via Learn a Spell".
-const PRIMAL = [{ traits: ['primal'], access: ASK }, { on_list: { list: LEARNED, only: true } }];
+const PRIMAL = [{ any: spellList({ traits: ['primal'] }), access: ASK }, { on_list: { list: LEARNED, only: true } }];
+const SPELLS = { type: 'spell', not_traits: ['cantrip', 'focus'], any: PRIMAL };
+const COLLECTION = spellCollection('druid', SPELLS);
 const prepare = (r) => ({ id: `prepare-${r}`, level: 2 * r - 1, daily: true, count: { node: `spellcasting.druid.slots.${r}` }, prepares: { class: 'druid', rank: r },
-  from: { type: 'spell', not_traits: ['cantrip', 'focus'], level: { max: r }, any: PRIMAL } });
+  from: { ...SPELLS, level: { max: r } } });
 const text = (id, name) => ({ target: 'abilities.automatic', op: 'add', entry: { id, name, printed: true } });
 
 return [
   // No spellbook: the whole primal list. The numbers and slots are print's (pf2e/records.js, spellRules).
   feature('druid-spellcasting', 'Druid Spellcasting', {
-    nodes: { [LEARNED]: { list: true } },
+    nodes: { [LEARNED]: { list: true }, ...COLLECTION.nodes }, effects: COLLECTION.effects,
     choices: [
-      { id: 'learned', level: 1, count: null, optional: true, adds: LEARNED, from: { type: 'spell', traits: ['primal'], not_traits: ['focus'] } },
+      { id: 'learned', level: 1, count: null, optional: true, adds: LEARNED, from: { type: 'spell', any: spellList({ traits: ['primal'] }), not_traits: ['focus'] } },
       { id: 'prepare-cantrips', level: 1, daily: true, count: { node: 'spellcasting.druid.cantrips' }, prepares: { class: 'druid', cantrips: true },
         from: { type: 'spell', traits: ['cantrip'], not_traits: ['focus'], any: PRIMAL } },
-      ...[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(prepare),
+      ...[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(prepare), ...COLLECTION.choices,
     ],
   }),
   feature('anathema', 'Anathema', {
     // Its list is a section of its own in print.
     effects: [{ target: 'abilities.automatic', op: 'add', entry: { id: 'druid_anathema', name: 'Anathema', text: 'The following acts are anathema to all druids: despoil natural places, consume more natural resources than you require to live comfortably, teach the Wildsong to non-druids. If you repeatedly perform these acts, you lose your magical abilities from the druid class, including your druid spellcasting and the benefits of your order. These abilities can be regained only if you demonstrate your repentance with an atone ritual.' } }],
   }),
-  feature('druidic-order', 'Druidic Order', { nodes: { 'druid.orders': { list: true } }, choices: [{ id: 'order', level: 1, from: { type: 'subclass', class: 'druid', kind: 'druidic_order' } }] }),
+  feature('druidic-order', 'Druidic Order', { choices: [{ id: 'order', level: 1, from: { type: 'subclass', class: 'druid', kind: 'druidic_order' } }] }),
   // "You gain your choice of the Animal Empathy or Plant Empathy druid feat."
   feature('voice-of-nature', 'Voice of Nature', { choices: [{ id: 'feat', level: 1, feat_kind: 'class', from: { type: 'feat', traits: ['druid'], level: { max: 1 }, names: ['Animal Empathy (Druid)', 'Plant Empathy'] } }] }),
   feature('wildsong', 'Wildsong', { effects: [{ target: 'languages', op: 'add', entry: { id: 'wildsong', name: 'Wildsong' } }] }),
@@ -12124,8 +13499,7 @@ return [
 
 })();
 const druidFeats = (() => {
-// Druid feats, levels 1 to 4 (Player Core pp. 127-131, fc82.61), and the legacy ones with no remastered version or that a legacy
-// order gives. Each was read in full; those that need nothing on the sheet are in review/no_rules.js, and Enhanced Familiar is in
+// Druid feats, levels 1 to 4 (Player Core pp. 127-131, fc82.61), and the older versions of them. Each was read in full; those that need nothing on the sheet are in review/no_rules.js, and Enhanced Familiar is in
 // feat/wizard.js.
 
 
@@ -12140,12 +13514,19 @@ const resists = (entry_id, type, bonus_type, against) => ({ entry_id,
 // [id, name, its initial order spell, the spell's AoN id, remastered where there is one]
 const ORDERS = [['animal', 'Animal', 'heal animal', 1855], ['cultivation', 'Cultivation', 'cornucopia', 1856], ['flame', 'Flame', 'wildfire', 1308], ['leaf', 'Leaf', 'cornucopia', 1856],
   ['spore', 'Spore', 'mushroom patch', 2442], ['stone', 'Stone', 'crushing ground', 1306], ['storm', 'Storm', 'tempest surge', 1860], ['untamed', 'Untamed', 'untamed shift', 1862], ['wave', 'Wave', 'rising surf', 1310]];
+// The older orders' (Core Rulebook pp. 131-132): [spell, AoN id], where print's isn't the one above.
+const OLDER_SPELLS = { animal: ['heal animal', 474], leaf: ['goodberry', 473], storm: ['tempest surge', 479], untamed: ['wild morph', 480] };
 const each = (node) => Object.fromEntries(ORDERS.map(([id]) => [`druid.${node}.${id}`, { base: 0 }]));
 const member = (id, name) => ({ target: 'druid.orders', op: 'add', entry: { id, name } });
 
 // Leshy Familiar, p. 127, and Core Rulebook p. 133 ("a Tiny plant (or fungus for a fungus leshy)"): the ability it always has.
 const leshy = (entry_id, text) => ({ entry_id, grants: [{ id: 'familiar', level: 1, ref: FAMILIAR }],
   choices: [{ id: 'body', level: 1, from: { type: 'familiar_ability', names: ['Plant', 'Fungus'] }, text }] });
+
+// The feat's text is on the companion's sheet too (pf2e/companion.js).
+const SAYS = { effects: [], says: true };
+const specialized = (entry_id, more) => ({ entry_id, grants: [{ id: 'specialized', level: 1, ref: { id: 'pf2e:companion:specialized' } }], ...more,
+  choices: [{ id: 'specialization', level: 1, distinct: 'companion-specialization', from: { type: 'companion_advancement', kind: 'specialization', access: ['uncommon', 'rare'] }, text: 'Your animal companion gains one specialization of your choice.' }] });
 
 return [
   // Untamed Form, p. 128, and the Core Rulebook's Wild Shape, p. 134: a second order spell, so a second Focus Point.
@@ -12154,15 +13535,31 @@ return [
   leshy('1d726ecc-b3c5-4010-b3fe-9e7f37815638', "Your choice of either the plant or fungus familiar ability; this doesn't count against your usual limit of familiar abilities."),
   leshy('07bd1b6a-0904-4238-8c1f-c6adcea31190', 'A Tiny plant (or fungus for a fungus leshy).'),
   // Animal Companion, p. 127 and Core Rulebook p. 133, and Mature Animal Companion, p. 130 (bd_521Studios-fc82.56).
-  ...['e34ad671-9c0d-4164-95ab-e8a428b9eaba', 'eca3dc31-8fac-4460-8abf-dcf28038a9ba'].map((id) => line(id, "Animal Companion: the companion isn't on the sheet")),
-  line('3a5849e0-e8eb-4110-9e6a-f03b20beb907', "Mature Animal Companion: the companion isn't on the sheet"),
+  ...['e34ad671-9c0d-4164-95ab-e8a428b9eaba', 'eca3dc31-8fac-4460-8abf-dcf28038a9ba'].map((entry_id) => ({ entry_id, grants: [{ id: 'companion', level: 1, ref: { id: 'pf2e:companion' } }],
+    // "When you Hunt Prey, your animal companion gains the action's benefits and your hunter's edge benefit if you have one."
+    companion_hunts: true })),
+  // The Druid's at 4th and the Ranger's at 6th (p. 159), and the Core Rulebook's (pp. 135 and 173), with the same numbers. Its Stride or Strike without a command is the feat's words, on the companion (fc82.78): the legacy Ranger's is only against your prey.
+  ...['3a5849e0-e8eb-4110-9e6a-f03b20beb907', '18d4ec6d-6336-408d-816b-a5edd6e32727', 'c0dc4d15-6058-4c81-a9bf-22349d21757a', '9c057a38-51ce-4023-890b-3948428c52b5'].map((entry_id) => ({ entry_id, grants: [{ id: 'mature', level: 1, ref: { id: 'pf2e:companion:mature' } }], companion: SAYS })),
+  // Incredible Companion and Specialized Companion, the Druid's and the Ranger's, in both editions (fc82.74).
+  ...['b15d5c47-d540-419f-93b0-5dcbf0575880', '2c14c73e-f75a-4a39-a4c3-1fefa0d49f8e', '13bc0cb9-2b6b-4915-af7a-a234e85a7a5c', '0a7d611f-c811-40dd-af82-cca3fcb927fa'].map((entry_id) => ({ entry_id,
+    choices: [{ id: 'advancement', level: 1, from: { type: 'companion_advancement', kind: 'advanced', access: ['uncommon', 'rare'] }, text: 'It becomes a nimble or savage animal companion (your choice).' }] })),
+  ...['09ccd16e-991c-465b-99e9-da4681080331', 'a9a056ec-e949-46a8-a7ed-778c33770a73', '6ff0a41b-ebce-430f-a996-2aebecbf4a1c', 'c1c11809-dabc-4386-87a9-ca99e6d4e4a4'].map((entry_id) => specialized(entry_id)),
+  // The Animal Trainer's, Pathfinder #152.
+  specialized('e109b8f6-fe74-48f4-8fb5-48bf6bab5215', { companion: { effects: [{ target: 'rank.skills.performance', op: 'rank', value: 4 }] },
+    not_encoded: ['Specialized Companion: its Performance is legendary "instead of one of the specialization\'s skill increases". That skill increase isn\'t taken off'] }),
+  // Companion's Cry, Side by Side (the Druid's and the Ranger's) and Instinctive Support: what they let the companion do is their words (fc82.79).
+  ...['1bc92c6a-079d-4716-9e9e-3760a19a7a5f', '0f82039f-b123-4da0-9f4d-035bf99e8361', '9ee78acc-0b32-4898-b80f-737eba4ede58', 'a7183e6e-e12d-4d22-884f-73699d700452',
+    '13a9ef9a-edc7-409d-b100-36ac28cec355', '15dfbca8-39eb-4427-9473-c955682d4622', '1d575ed7-3690-4edc-aa08-6d4380dee81b'].map((entry_id) => ({ entry_id, companion: SAYS })),
   // Animal Empathy and Plant Empathy, p. 127.
-  line('8fcbc7fc-971c-440d-a919-77e804f6730c', 'Animal Empathy: "You can ask questions of, receive answers from, and use the Diplomacy skill with animals." Not on the sheet'),
+  { entry_id: '8fcbc7fc-971c-440d-a919-77e804f6730c', effects: [{ target: 'abilities.automatic', op: 'add', entry: { id: 'animal_empathy_druid', name: 'Animal Empathy', text: 'You can ask questions of, receive answers from, and use the Diplomacy skill with animals. In most cases, wild animals will give you time to make your case.' } }] },
   line('9dc18eaf-7da1-4417-8676-f210c3ad8dab', 'Plant Empathy: "You can ask questions of, receive answers from, and use the Diplomacy skill with plants and fungus." Not on the sheet'),
   // Verdant Weapon, p. 128.
   line('417945f3-4103-4f6c-a0ec-cb7af25ef24d', 'Verdant Weapon: "imprinting it with the potential of a single level 0 weapon you are trained with and that has no mechanical parts or metal components". Add that weapon as gear; the sheet doesn\'t check it'),
-  // Order Explorer, p. 129. The feat's own prerequisite says whether it's of the order picked (pf2e/prerequisites.js).
-  { entry_id: 'f67f4843-843b-4201-882f-74e00b4fefd1', repeatable: true,
+  // The Advanced Player's Guide's, p. 124.
+  line('d2eb9c99-8136-47d9-b47c-027da824bc11', 'Verdant Weapon: "imprinting it with the potential of a single level 0 weapon you are trained with and that has no mechanical parts or metal components". Add that weapon as gear; the sheet doesn\'t check it',
+    'Verdant Weapon: "It also becomes a primal focus." Not on the sheet'),
+  // Order Explorer, p. 129, and Core Rulebook p. 134, in the same words. The feat's own prerequisite says whether it's of the order picked (pf2e/prerequisites.js).
+  ...['f67f4843-843b-4201-882f-74e00b4fefd1', '760c2660-9e32-46e9-931f-cd84a2b5edd8'].map((entry_id) => ({ entry_id, repeatable: true,
     nodes: { 'druid.orders': { list: true }, ...each('own_order'), ...each('explored') },
     choices: [
       { id: 'order', level: 1, distinct: 'order-explorer', text: 'Choose an order other than your own.', options: ORDERS.map(([id, name]) => ({ id, name, when: { node: `druid.own_order.${id}`, max: 0, off: 'your own order' },
@@ -12170,19 +13567,22 @@ return [
       { id: 'feat', level: 1, feat_kind: 'class', text: 'You gain a 1st-level feat that lists that order as a prerequisite.',
         from: { type: 'feat', names: ['Animal Companion', 'Leshy Familiar', 'Storm Born', 'Untamed Form', 'Wild Shape', 'Fire Lung', 'Steadying Stone', 'Shore Step'] } },
     ],
-    not_encoded: ['Order Explorer: "If you commit acts anathema to your new order, you lose all feats and abilities requiring that order but retain your other druid feats and abilities." Not on the sheet'] },
-  // Order Magic, p. 131.
-  { entry_id: '923b82fb-89fe-424f-859d-ad427afe3950', repeatable: true, nodes: each('explored'),
+    not_encoded: ['Order Explorer: "If you commit acts anathema to your new order, you lose all feats and abilities requiring that order but retain your other druid feats and abilities." Not on the sheet'] })),
+  // Order Magic, p. 131, and Core Rulebook p. 135, with the older orders' spells.
+  ...[['923b82fb-89fe-424f-859d-ad427afe3950', {}], ['5fd776dc-58e1-4545-a4ee-6fe9f1f48d56', OLDER_SPELLS]].map(([entry_id, older]) => ({ entry_id, repeatable: true, nodes: each('explored'),
     choices: [{ id: 'order', level: 1, distinct: 'order-magic', text: 'Choose an order you have selected with Order Explorer.',
-      options: ORDERS.map(([id, name, spell, aonid]) => ({ id, name, when: { node: `druid.explored.${id}`, min: 1, off: 'not an order you selected with Order Explorer' }, effects: [focus(spell, aonid)] })) }] },
-  // Poison Resistance, p. 129, and Fire Resistance, Secrets of Magic p. 199.
+      options: ORDERS.map(([id, name, ...spell]) => ({ id, name, when: { node: `druid.explored.${id}`, min: 1, off: 'not an order you selected with Order Explorer' }, effects: [focus(...(older[id] ?? spell))] })) }] })),
+  // Poison Resistance, p. 129 and Core Rulebook p. 77, and Fire Resistance, Secrets of Magic p. 199.
   resists('e5aef90d-715d-430b-bfa2-3b96337fe890', 'poison', 'status', 'poisons'),
+  resists('482c48b3-592d-4d51-8bca-8c6dfb06f17f', 'poison', 'status', 'poisons'),
   resists('c92f2706-5fd9-4b31-8f91-a1ba4f83c72e', 'fire', 'circumstance', 'fire effects'),
-  // Leshy Familiar Secrets, p. 130: one more a day, from its own three.
-  { entry_id: '66cc9635-53ce-4e28-bd45-d2963a2f8a6c', nodes: { 'familiar.abilities_per_day': { base: 0 } }, effects: [{ target: 'familiar.abilities_per_day', value: 1 }],
-    choices: [{ id: 'ability', level: 1, daily: true, from: { type: 'familiar_ability', traits: ['leshy_familiar'] }, text: 'You can select one additional familiar ability each day, which must be one of the leshy familiar abilities.' }] },
+  // Leshy Familiar Secrets, p. 130, and Advanced Player's Guide p. 124: one more a day, from its own three (Purify Air isn't the same).
+  ...[['66cc9635-53ce-4e28-bd45-d2963a2f8a6c', 'leshy_familiar'], ['94657c4b-1f2e-4f2f-b0ce-a5033ccfcb10', 'leshy_familiar_older']].map(([entry_id, trait]) => ({ entry_id, nodes: { 'familiar.abilities_per_day': { base: 0 } }, effects: [{ target: 'familiar.abilities_per_day', value: 1 }],
+    choices: [{ id: 'ability', level: 1, daily: true, from: { type: 'familiar_ability', traits: [trait] }, text: 'You can select one additional familiar ability each day, which must be one of the leshy familiar abilities.' }] })),
   // Anthropomorphic Shape, p. 129.
   line('4f6fe91e-aa62-477f-b463-f3bb8d7d4707', 'Anthropomorphic Shape: "You add the shapes listed in *humanoid form* to your untamed form list." The forms aren\'t on the sheet'),
+  // Thousand Faces, Core Rulebook p. 135.
+  line('14df2268-bc1a-4662-84a0-dbad00f0100f', 'Thousand Faces: "You add the forms listed in *humanoid form* to your *wild shape* list." The forms aren\'t on the sheet'),
   // Fire Lung, Shore Step and Steadying Stone, Secrets of Magic p. 198.
   line('e9c3fe90-7af3-4ac2-8ebf-c7ad5fea59f8', 'Fire Lung: "You can breathe normally in areas of ash and smoke without risk of suffocation, and you ignore the concealed condition from smoke." Not on the sheet',
     'Fire Lung: "You need only a successful DC 10 flat check to recover from persistent fire damage, rather than DC 15 (and the DC when receiving particularly effective assistance is 5 instead of 10)." Not on the sheet'),
@@ -12216,6 +13616,7 @@ return {
     'spellcasting.ranger.tradition': { list: true },
   },
   effects: [
+    { target: 'class.ranger', value: 1 },
     ...['attack', 'dc'].flatMap((x) => [{ target: `spellcasting.ranger.${x}`, from: 'attributes.wis', bonus_type: 'ability' },
       { target: `spellcasting.ranger.${x}`, compute: PROFICIENCY, args: { rank: 'rank.spellcasting.ranger' } }]),
     { target: 'spells.innate_rank', from: 'rank.spellcasting.ranger', bonus_type: 'spell_rank' },
@@ -12263,11 +13664,13 @@ const WEAPONS = ['simple', 'martial', 'unarmed'];
 const PREY_CHECKS = [['perception', 'to Seek your hunted prey'], ['skills.survival', 'to Track your hunted prey']];
 
 return [
+  // Ranger Dedication and the Avenger give it too, and having it twice is no more.
   feature('hunt-prey', 'Hunt Prey', {
+    repeatable: true,
     effects: [...PREY_CHECKS.map(([target, situation]) => ({ target, value: 2, bonus_type: 'circumstance', situation })),
       text('hunt_prey', 'Hunt Prey', "You ignore the penalty for making ranged attacks within your second range increment against the prey you're hunting.")],
   }),
-  // The Vindication edge is for Vindicators: until the Dedication feat puts it on the list, the GM's call (521-Architect).
+  // The Vindication edge is for Vindicators: the archetype puts it on the list, and for any other Ranger it's the GM's call (521-Architect).
   feature('hunters-edge', "Hunter's Edge", {
     nodes: { 'ranger.vindicator': { list: true } },
     choices: [{ id: 'edge', level: 1, from: { type: 'subclass', class: 'ranger', kind: 'hunters_edge', any: [{ not_traits: ['vindicator'] }, { on_list: { list: 'ranger.vindicator', off: 'for Vindicators' } }] } }],
@@ -12285,7 +13688,7 @@ return [
   feature('ranger-expertise', 'Ranger Expertise', { effects: [rank('class_dc', 2)] }), // and WARDEN's (pf2e/rules.js)
   feature('wardens-endurance', "Warden's Endurance", { effects: [rank('saves.fortitude', 3), degree('fortitude', 'wardens-endurance', 'success', 'critical_success', 'When you roll a success on a Fortitude save, you get a critical success instead.')] }),
   feature('medium-armor-expertise', 'Medium Armor Expertise', { effects: each(ARMOR, 2) }),
-  feature('unimpeded-journey', 'Unimpeded Journey', { effects: [text('unimpeded_journey', 'Unimpeded Journey')] }),
+  feature('unimpeded-journey', 'Unimpeded Journey', { nodes: { 'ranger.unimpeded_journey': { base: 0 } }, effects: [text('unimpeded_journey', 'Unimpeded Journey'), { target: 'ranger.unimpeded_journey', value: 1 }] }),
   feature('martial-weapon-mastery', 'Martial Weapon Mastery', { effects: each(WEAPONS.map((w) => `weapons.${w}`), 3) }),
   feature('greater-natural-reflexes', 'Greater Natural Reflexes', {
     effects: [rank('saves.reflex', 4), degree('reflex', 'greater-natural-reflexes', 'critical_failure', 'failure', 'When you roll a critical failure on a Reflex save, you get a failure instead.'),
@@ -12306,16 +13709,19 @@ return [
 })();
 const edges = (() => {
 // The Ranger's hunter's edges (Player Core p. 154, Core Rulebook p. 168, War of Immortals p. 64). Both editions of an edge say
-// the same. Each has a part at 17th level, Masterful Hunter's.
+// the same. Each has a part at 17th level, Masterful Hunter's, and part names it: a companion that has your edge (pf2e/companion.js)
+// takes the lines with no part, since only Masterful Companion gives it the rest.
 
 
 
 
 const both = (ids, rules) => ids.map((entry_id) => ({ entry_id, ...rules(entry_id) }));
 const prey = (target, value, more) => ({ target, value, bonus_type: 'circumstance', against: HUNTED_PREY, ...more });
-const ranked = (target, rank, by, more) => ({ target, compute: BY_RANK, args: { rank, by }, bonus_type: 'circumstance', level: 17, ...more });
+const MASTER = { level: 17, part: 'masterful_hunter' };
+const ranked = (target, rank, by, more) => ({ target, compute: BY_RANK, args: { rank, by }, bonus_type: 'circumstance', ...MASTER, ...more });
 const FOILS = ['deception', 'intimidation', 'stealth'];
 const RECALLS = ['arcana', 'crafting', 'occultism', 'society', 'medicine', 'nature', 'religion'];
+const penalty = (id, value, more) => ({ target: 'abilities.automatic', op: 'add', entry: { id, name: 'Vindication', text: `Your hunted prey takes a –${value} status penalty to its saving throws against divine spells you cast.` }, ...more });
 const spellAttack = (target, value, more) => ({ target, value, bonus_type: 'status', against: HUNTED_PREY, ...more });
 
 return [
@@ -12324,14 +13730,14 @@ return [
   // flurry.master with its own rank (pf2e/strikes.js).
   ...both(['2945a00b-9310-42fa-abae-d9a7636c724f', '939bb623-b314-423d-931a-9089414dd14c'], () => ({
     effects: [['map2', 2], ['map3', 4]].map(([n, value]) => ({ target: `strikes.*.*.${n}`, value, bonus_type: 'multiple_attack', against: HUNTED_PREY }))
-      .concat([{ target: 'flurry.master', value: 1, level: 17 }]),
+      .concat([{ target: 'flurry.master', value: 1, ...MASTER }]),
   })),
   // Precision: on the first hit in a round only, so a switch of its own; the second (17th) and third (19th) are others.
   ...both(['9bbc3e30-b6f9-47de-950f-52447f757557', 'b7c61f4d-51bd-48bb-acff-c0e8426a8065'], (entry_id) => {
     const hit = (id, level, ...more) => [
       { target: 'strikes.*.*.damage', op: 'append', id, level, value: { count: 1, die: 8, type: 'precision' }, against: `${HUNTED_PREY}, ${id} hit in a round` },
       ...more.map((at) => ({ target: `strikes.*.*.damage.${entry_id}@{app}#${id}.count`, value: 1, level: at }))];
-    return { effects: [...hit('first', 1, 11, 19), ...hit('second', 17, 19), ...hit('third', 19)] };
+    return { effects: [...hit('first', 1, 11, 19), ...[...hit('second', 17, 19), ...hit('third', 19)].map((e) => ({ ...e, part: MASTER.part }))] };
   }),
   // Outwit. At 17th, +4 with a skill you're a master in, and +2 AC if you're a master in what you wear. A Lore's +4 is on the
   // root's own expansion, which knows its rank (rules/character.js).
@@ -12340,46 +13746,682 @@ return [
       ...FOILS.flatMap((s) => [prey(`skills.${s}`, 2), ranked(`skills.${s}`, `rank.skills.${s}`, [0, 0, 0, 4, 4], { against: HUNTED_PREY })]),
       ...RECALL_KNOWLEDGE.map((x) => ({ ...x, value: 2, bonus_type: 'circumstance', situation: RECALL_PREY })),
       ...RECALLS.map((s) => ranked(`skills.${s}`, `rank.skills.${s}`, [0, 0, 0, 4, 4], { situation: RECALL_PREY })),
-      { target: 'outwit.master', value: 1, level: 17 }],
+      { target: 'outwit.master', value: 1, ...MASTER }],
   })),
-  // Vindication, for Vindicators, who "learn warden spells as divine spells instead of primal spells". The trait is ours, for the
+  // Vindication, for Vindicators, whose archetype makes their warden spells divine (archetype/vindicator.js). The trait is ours, for the
   // choice's filter. At 17th only "divine spell attack rolls" go to +2.
   { entry_id: '6fe8a375-5e72-4104-bd38-8cfc5b855416', traits: ['vindicator'], entry: { id: 'vindication', name: 'Vindication' },
-    effects: [...WARDEN, wardenSpell("vindicator's mark", 2148),
-      { target: 'spellcasting.ranger.tradition', op: 'remove', entry: { id: 'primal' } }, { target: 'spellcasting.ranger.tradition', op: 'add', entry: { id: 'divine', name: 'Divine' } },
+    effects: [...[...WARDEN, wardenSpell("vindicator's mark", 2148)].map((e) => ({ ...e, part: 'vindicator' })),
       spellAttack('spellcasting.*.attack', 1), spellAttack('spells.innate_attack', 1),
-      spellAttack('spellcasting.ranger.attack', 2, { level: 17 }), spellAttack('spellcasting.*.attack', 2, { level: 17, where: { tradition: 'divine' } }),
-      { target: 'abilities.automatic', op: 'add', entry: { id: 'vindication', name: 'Vindication', text: 'Your hunted prey takes a –1 status penalty to its saving throws against divine spells you cast, or –2 from 17th level.' } }],
-    not_encoded: ["Vindication: the Vindicator archetype's own adjustments (a deity and its sanctification, Religion instead of Nature, your deity's favored weapon) aren't on the sheet",
-      'Vindication: at 17th level its bonus to "divine spell attack rolls" is +2, but divine innate spells, and those of a class whose tradition is a choice, show +1'] },
+      spellAttack('spellcasting.ranger.attack', 2, MASTER), spellAttack('spellcasting.*.attack', 2, { ...MASTER, where: { tradition: 'divine' } }),
+      penalty('vindication', 1), { target: 'abilities.automatic', op: 'remove', entry: { id: 'vindication' }, ...MASTER }, penalty('vindication_master', 2, MASTER)],
+    not_encoded: ['Vindication: at 17th level its bonus to "divine spell attack rolls" is +2, but divine innate spells, and those of a class whose tradition is a choice, show +1'] },
+];
+
+})();
+const vindicator = (() => {
+// The Vindicator, a Ranger's class archetype (War of Immortals p. 64, fc82.66; 521-Architect's docs/architecture/companions-snares-archetypes.md
+// §3). drops are the parts of the class it replaces and fixes the answers it gives (src/build.js).
+const rank = (n, value, level) => ({ target: `rank.${n}`, op: 'rank', value, ...(level ? { level } : {}) });
+const ref = (name, entry_id, game_id) => ({ name, entry_id, game_id, version: '1.0', book: 'War of Immortals', page: 64 });
+
+return [
+  { entry_id: '0c8a8f0e-36c6-449a-b26b-7cc0e80f6897', ends_with_parent: true,
+    drops: [
+      { name: 'Nature', effects: ['rank.skills.nature', 'skills.class_trains.nature', 'class.ranger.trains.nature'] },
+      { name: 'Trackless Journey', grant: 'trackless-journey' },
+    ],
+    // "You must choose the vindication edge", and "You must select Vindicator Dedication as your 2nd-level class feat".
+    fixes: [
+      { id: 'edge', slot: 'hunters-edge/edge', ref: ref('Vindication', '6fe8a375-5e72-4104-bd38-8cfc5b855416', '29565ba8a8f489d2473127e7668ad9b1') },
+      { id: 'dedication', slot: 'ranger-feat-2', ref: ref('Vindicator Dedication', '6ad801c4-a1d4-4e48-883b-6725b4708f3f', '179af9d25e45a2289b4e676a3120fa00') },
+    ],
+    // Its deity gives its sanctification and favored weapon, not its divine skill, which only a cleric is trained in.
+    choices: [{ id: 'deity', level: 1, from: { type: 'deity' }, without: { effects: ['rank.skills.*', 'deity.trains.*'], choices: ['divine-skill'], lines: ': divine skill ' }, text: 'You must choose a deity to be a follower of.' }],
+    // The class's own, declared again for a Vindicator someone puts on another class.
+    nodes: { 'ranger.vindicator': { list: true }, 'spellcasting.ranger.tradition': { list: true }, 'class.ranger.trains.religion': { base: 0 } },
+    effects: [
+      rank('skills.religion', 1), { target: 'skills.class_trains.religion', value: 1 }, { target: 'class.ranger.trains.religion', value: 1 },
+      // An advanced favored weapon's proficiency "is equal to your proficiency with martial weapons"; any other has its own category's, which
+      // is the same: the Ranger's at 5th and 13th.
+      rank('weapons.favored', 2, 5), rank('weapons.favored', 3, 13),
+      { target: 'ranger.vindicator', op: 'add', entry: { id: 'vindication', name: 'Vindication' } },
+      { target: 'spellcasting.ranger.tradition', op: 'remove', entry: { id: 'primal' } }, { target: 'spellcasting.ranger.tradition', op: 'add', entry: { id: 'divine', name: 'Divine' } },
+    ],
+    grants: [{ id: 'trackless-journey', level: 5, ref: { id: 'pf2e:class-feature:ranger:vindicator-trackless-journey' } }] },
+  // "Vindicators can choose to gain the benefits of this class feature in either urban or natural terrain".
+  { id: 'pf2e:class-feature:ranger:vindicator-trackless-journey', name: 'Trackless Journey', type: 'class_feature', feature: 'Trackless Journey',
+    class: { name: 'Ranger', entry_id: '6adeef88-33ae-44f3-aa02-f7228fccd372', game_id: '638739d6ceb8195e61454a34ee0f0bbb', version: '1.0', book: 'Player Core', page: 152 },
+    choices: [{ id: 'terrain', level: 5, options: ['urban', 'natural'].map((id) => ({ id, effects: [{ target: 'abilities.automatic', op: 'add', entry: { id: 'trackless_journey', name: 'Trackless Journey',
+      text: `When you move through ${id} terrains, you are hard to track. You always gain the benefits of the Cover Tracks action in such terrains, without moving at half your Speed.` } }] })) }] },
+];
+
+})();
+const avenger = (() => {
+// The Avenger, a Rogue's class archetype (War of Immortals p. 58, fc82.66), as the Vindicator (vindicator.js). What its racket gives is on
+// the racket (subclass/rackets.js), and what the deity's favored weapon does is with the deity's (pf2e/records.js).
+const ref = (name, entry_id, game_id, page) => ({ name, entry_id, game_id, version: '1.0', book: 'War of Immortals', page });
+const TRAINS = ['intimidation', 'religion']; // with Stealth, which the Rogue has
+
+return {
+  entry_id: 'f0294fd5-d3cd-47ea-8fad-16078c02feaa', ends_with_parent: true,
+  drops: [{ name: 'Surprise Attack', grant: 'surprise-attack' }],
+  // "You must choose the avenger racket", and "You must select Avenger Dedication as your 2nd-level class feat".
+  fixes: [
+    { id: 'racket', slot: 'rogues-racket/racket', ref: ref('Avenger', '943f24e2-1d20-452b-8355-5ce0eb32f043', '3eb004698973c8bf1a9e0c8f4a741901', 58) },
+    { id: 'dedication', slot: 'rogue-feat-2', ref: ref('Avenger Dedication', 'd8d65127-99c8-4378-81f5-6b271164dbbe', '27132a9cebe6b5bb3af6bffe4867b662', 58) },
+  ],
+  // "a deity to be a follower of": print gives no sanctification, as it does the Vindicator.
+  choices: [{ id: 'deity', level: 1, from: { type: 'deity' }, without: { effects: ['traits', 'abilities.automatic:sanctification'], choices: ['sanctification'], lines: ': its divine sanctification: ' }, text: 'You must choose a deity to be a follower of.' }],
+  // The class's own, declared again for an Avenger someone puts on another class.
+  nodes: { 'rogue.avenger': { list: true }, ...Object.fromEntries(TRAINS.map((s) => [`class.rogue.trains.${s}`, { base: 0 }])) },
+  effects: [
+    ...TRAINS.flatMap((s) => [{ target: `rank.skills.${s}`, op: 'rank', value: 1 }, { target: `skills.class_trains.${s}`, value: 1 }, { target: `class.rogue.trains.${s}`, value: 1 }]),
+    // "3 plus your Intelligence modifier, instead of" the Rogue's 7.
+    { target: 'class.*.skill_slots', value: -4, where: { class: 'rogue' } },
+    { target: 'rogue.avenger', op: 'add', entry: { id: 'avenger', name: 'Avenger' } },
+  ],
+  grants: [{ id: 'hunt-prey', level: 1, ref: { id: 'pf2e:class-feature:ranger:hunt-prey' } }],
+};
+
+})();
+const warriorOfLegend = (() => {
+// The Warrior of Legend, a Fighter's class archetype (War of Immortals p. 66, fc82.66), as the Vindicator (vindicator.js).
+
+
+const ref = (name, entry_id, game_id, page, book) => ({ name, entry_id, game_id, version: '1.0', book, page });
+const feature = (id) => `pf2e:class-feature:fighter:${id}`;
+const TRAINS = ['acrobatics', 'athletics'];
+const TYPES = ['bludgeoning', 'piercing', 'slashing'];
+const HEAVY = { name: 'Heavy armor', effects: ['rank.armor.heavy'] };
+const group = (id, level, value) => ['spear', 'polearm'].flatMap((g) => [['weapon_groups', value], ['weapon_groups_advanced', value - 1]].map(([n, v]) => ({ target: `rank.${n}.${g}`, op: 'rank', value: v, level, if_on: [feature(id)] })));
+
+return {
+  entry_id: 'dc0e30c5-6e29-4c0d-b459-27463a6fa2e5', ends_with_parent: true, // so its weakness goes when it's crossed out
+  drops: [
+    // "The armor expertise and armor mastery class features only improve your proficiency rank for light armor, medium armor, and unarmored defense."
+    HEAVY, { ...HEAVY, grant: 'armor-expertise' }, { ...HEAVY, grant: 'armor-mastery' },
+    { name: 'Shield Block', grant: 'shield-block' },
+    { name: 'Acrobatics or Athletics', choice: 'class-skill', gives: true },
+    // "increased proficiency in both spears and polearms, but you can't choose any other weapon group".
+    { name: 'Weapon group', grant: 'weapon-mastery', choice: 'group' }, { name: 'Weapon group', grant: 'weapon-legend', choice: 'group' },
+  ],
+  // "You must select Warrior of Legend Dedication as your 2nd-level class feat."
+  fixes: [{ id: 'dedication', slot: 'fighter-feat-2', ref: ref('Warrior Of Legend Dedication', '02822996-4c02-4659-9a10-98191d2428ec', 'b708f0ef21ed0fc9b67d6947f0ec227c', 66, 'War of Immortals') }],
+  // The class's own, declared again for one someone puts on another class; and the weaknesses.
+  nodes: Object.fromEntries([...TRAINS.map((s) => `class.fighter.trains.${s}`), ...TYPES.map((t) => `weaknesses.${t}`)].map((n) => [n, { base: 0 }])),
+  choices: [{ id: 'cursed-weakness', level: 1, text: 'Choose one physical damage type, which becomes your cursed weakness.', effects: [{ target: 'weaknesses.{pick}', compute: HALF_LEVEL_MIN_1 }],
+    options: TYPES.map((id) => ({ id, effects: [{ target: 'abilities.automatic', op: 'add', entry: { id: 'cursed_weakness', name: 'Cursed Weakness', text: `You become doomed 2 whenever you take damage from your cursed weakness, ${id} (unless your doomed value is already higher).` } }] })) }],
+  effects: [
+    ...TRAINS.flatMap((s) => [{ target: `rank.skills.${s}`, op: 'rank', value: 1 }, { target: `skills.class_trains.${s}`, value: 1 }, { target: `class.fighter.trains.${s}`, value: 1 }]),
+    ...group('weapon-mastery', 5, 3), ...group('weapon-legend', 13, 4),
+  ],
+  grants: [{ id: 'diehard', level: 1, feat_kind: 'general', ref: ref('Diehard', '3885f116-af47-4f6b-b236-50ad6e8860f4', '7997399761c0c033bf148403c9380631', 254, 'Player Core') }],
+};
+
+})();
+const seneschal = (() => {
+// The Seneschal, a Witch's class archetype (War of Immortals p. 62, fc82.66), as the Vindicator (vindicator.js). Its patron still gives its spell list,
+// skill and familiar; "Instead of your patron's lesson" is the patron's hex cantrip and the spell the familiar learns.
+const ref = (name, entry_id, game_id, page, book) => ({ name, entry_id, game_id, version: '1.0', book, page });
+const [LEARNED, TRADITION] = ['spellcasting.witch.learned', 'spellcasting.witch.tradition'];
+const LESSON = { name: 'Patron’s lesson', at: 'patron/patron' };
+
+return [
+  { entry_id: 'd85d6f34-147b-4749-ab3a-971a6091da17', ends_with_parent: true,
+    drops: [{ ...LESSON, effects: ['spells.focus', LEARNED] }, { ...LESSON, choice: 'lesson-spell' }],
+    // "You must select Seneschal Witch Dedication as your 2nd-level class feat."
+    fixes: [{ id: 'dedication', slot: 'witch-feat-2', ref: ref('Seneschal Witch Dedication', '592791e8-0c13-4e7c-b3e8-915a06fa41f0', 'e60f3db5ace7fe2a8de7c6fe210c987b', 62, 'War of Immortals') }],
+    // The class's own, declared again for one someone puts on another class.
+    nodes: { [LEARNED]: { list: true }, [TRADITION]: { list: true } },
+    // "one common 1st-rank spell of your choice from your spell list".
+    choices: [{ id: 'familiar-spell', level: 1, adds: LEARNED, text: 'Your familiar learns one common 1st-rank spell of your choice from your spell list.',
+      from: { type: 'spell', any_trait: { list: TRADITION, empty: 'choose a patron first' }, not_traits: ['cantrip', 'focus'], level: { min: 1, max: 1 }, access: ['uncommon', 'rare', 'unique'] } }],
+    effects: [{ target: 'spells.focus', op: 'add', entry: { id: 'witch:manifest_will', name: 'manifest will', aonid: 2147, class: 'witch', block: 'Witch Hexes', cantrip: true } }] },
+  // Seneschal Witch Dedication, p. 62: "You gain the Witch's Charge feat".
+  { entry_id: '592791e8-0c13-4e7c-b3e8-915a06fa41f0', grants: [{ id: 'witchs-charge', level: 1, feat_kind: 'class', ref: ref("Witch's Charge", 'bbb09af6-fcf9-4898-bf00-3399413ba946', 'ffc26ccea15cf24233dfb8fd1ae5c886', 188, 'Player Core') }],
+    not_encoded: ['Seneschal Witch Dedication: you "can’t choose your familiar or another creature with the minion trait as a charge". Not on the sheet',
+    'Seneschal Witch Dedication: "When you cast or Sustain manifest will, as long as your charge is within 30 feet, you can choose to center the spell’s emanation on your charge instead of yourself." Not on the sheet'] },
+  // Patron's Glamour, p. 62.
+  { entry_id: '79aeebe2-d474-4be0-854e-1443ad7e0c82', not_encoded: ['Patron\'s Glamour: "You gain illusory disguise as an innate spell of your patron’s tradition, automatically heightened to the rank of your witch cantrips". Not on the sheet'] },
+];
+
+})();
+const battleHarbinger = (() => {
+// The Battle Harbinger, a Cleric's class archetype (Divine Mysteries p. 272, fc82.66), as the Vindicator (vindicator.js). What its creed gives is
+// on the creed (subclass/cleric.js).
+
+
+const ref = (name, entry_id, game_id, page) => ({ name, entry_id, game_id, version: '1.0', book: 'Divine Mysteries', page });
+const TRAIN = { target: 'rank.skills.{pick}', op: 'rank', value: 1 };
+const SLOTS = (r) => `spellcasting.cleric.slots.${r}`;
+const RANKS = [1, 2, 3, 4, 5, 6, 7, 8, 9];
+const slot = (r, value, level) => ({ target: SLOTS(r), value, level });
+// Battle Harbinger Spells per Day: two slots of each of your two highest ranks. The 1st and 2nd ranks come one at a time.
+const table = RANKS.flatMap((r) => [...(r < 3 ? [slot(r, 1, 2 * r - 1), slot(r, 1, 2 * r)] : [slot(r, 2, 2 * r - 1)]), ...(r < 8 ? [slot(r, -2, 2 * r + 3)] : [])]);
+const aura = (id, aonid) => ({ target: 'deity.font', op: 'add', entry: { id, name: id, aonid } });
+const ENHANCED = 'cleric.aura_enhancement';
+
+return [
+  { entry_id: '4a2644f6-a7b6-437f-a2f4-23613abf01a2', ends_with_parent: true,
+    drops: [
+      { name: 'Spell slots', effects: [...RANKS, 10].map(SLOTS) },
+      { name: 'Divine font', at: 'deity/deity', effects: ['deity.font'] }, { name: 'Divine font', grant: 'divine-font', choice: 'font' },
+      { name: 'Resolute Faith', grant: 'resolute-faith' }, { name: 'Miraculous Spell', grant: 'miraculous-spell' },
+    ],
+    // "Instead of choosing a doctrine, you follow the battle creed", and the dedication "as your 2nd-level class feat".
+    fixes: [
+      { id: 'creed', slot: 'doctrine/doctrine', ref: ref('Battle Creed', 'a4800303-2771-4300-80a6-6f993fa2cd74', '6727dfaf7b1d17cefbfa860ece0ea4f4', 272) },
+      { id: 'dedication', slot: 'cleric-feat-2', ref: ref('Battle Harbinger Dedication', '34921528-0860-46e9-8476-4a6c4fd56063', 'fdd937fd01fb593b61d4c7574c697b38', 274) },
+    ],
+    // The class's own, declared again for one someone puts on another class.
+    nodes: { 'cleric.battle_harbinger': { list: true }, [ENHANCED]: { base: 0 }, ...Object.fromEntries(['cleric.battle_font', 'spellcasting.cleric.font_slots', ...RANKS.map(SLOTS)].map((n) => [n, { base: 0 }])) },
+    choices: [{ id: 'prepare-font', level: 1, daily: true, pool: 'spellcasting.cleric.font_slots', prepares: { class: 'cleric', font: true }, text: 'You can prepare only bane or bless in these slots.',
+      options: ['bane', 'bless', ...['benediction', 'malediction'].map((id) => ({ id, when: { node: ENHANCED, min: 1, off: 'only with Aura Enhancement' } }))] }],
+    effects: [...table, aura('bane', 1447), aura('bless', 1451), { target: 'cleric.battle_font', value: 1 },
+      { target: 'cleric.battle_harbinger', op: 'add', entry: { id: 'battle_creed', name: 'Battle Creed' } },
+      { target: 'abilities.automatic', op: 'add', entry: { id: 'battle_font', name: 'Battle Font',
+        text: 'You can prepare only bane or bless in the additional slots from your divine font. Any feats and effects that refer to a battle aura refer to these spells, regardless of whether they were cast with your standard spell slots or your divine font spell slots. Your battle auras use your class DC instead of your spell DC.' } }] },
+  // Battle Harbinger Dedication, p. 274.
+  { entry_id: '34921528-0860-46e9-8476-4a6c4fd56063',
+    nodes: Object.fromEntries(['trained', 'skill', 'other'].map((n) => [`feat.{app}.${n}`, { base: 0 }])),
+    grants: [{ id: 'toughness', level: 1, feat_kind: 'general', instead: 'general-feat', ref: { ...ref('Toughness', 'abb4f413-cb7f-44e6-ad11-5bff25f2354b', '1e36e1844a395d7c04dd838c22eeaeb2', 263), book: 'Player Core' } }],
+    effects: [{ target: 'feat.{app}.trained', compute: ALREADY_TRAINED, args: { skills: ['acrobatics', 'athletics'], picks: true } },
+      ...[['skill', [1, 1, 0]], ['other', [0, 0, 1]]].map(([n, by]) => ({ target: `feat.{app}.${n}`, compute: BY_RANK, args: { rank: 'feat.{app}.trained', by } }))],
+    choices: [
+      { id: 'skill', level: 1, count: { node: 'feat.{app}.skill' }, options: ['acrobatics', 'athletics'], text: 'You become trained in your choice of Athletics or Acrobatics.', effects: [TRAIN] },
+      { id: 'other-skill', level: 1, count: { node: 'feat.{app}.other' }, from: { list: 'skills' }, new: 'skill', text: 'If you are already trained in both Athletics and Acrobatics, you instead become trained in another skill of your choice.', effects: [TRAIN] },
+      { id: 'general-feat', level: 1, feat_kind: 'general', from: { type: 'feat', traits: ['general'], level: { max: 2 } }, text: 'If you already have Toughness, you gain another general feat of your choice.' },
+    ] },
+  // Aura Enhancement, p. 274.
+  { entry_id: '23ce84b6-5d29-43a7-a2d6-698c575811d2', nodes: { [ENHANCED]: { base: 0 } },
+    effects: [{ target: ENHANCED, value: 1 }, ...[aura('benediction', 2345), aura('malediction', 2355)].map((e) => ({ ...e, if_on: ['4a2644f6-a7b6-437f-a2f4-23613abf01a2'] }))] },
+];
+
+})();
+const elementalist = (() => {
+// The elementalist (Rage of Elements p. 58, fc82.66), a class archetype for a caster with the arcane or primal list, as the Vindicator
+// (vindicator.js). Its spell list is spellList in pf2e/rules.js; a wizard's schools are subclass/elemental_schools.js.
+
+
+
+const ref = (name, entry_id, game_id, page, book) => ({ name, entry_id, game_id, version: '1.0', book, page });
+const STORM = ['fa8c1139-0cb2-41ca-9631-4d16748d861a', '9ef0a8c2-cfc2-4dc4-a820-4ed623d650d8']; // both editions
+const title = (e) => e[0].toUpperCase() + e.slice(1);
+const philosophy = (id, name, ours) => ({ id, name, effects: ELEMENTS.map((e) => ({ target: ours.includes(e) ? 'spells.elements' : 'spells.other_elements', op: 'add', entry: { id: e, name: title(e) } })) });
+const inner = philosophy('inner_sea_elementalism', 'Inner Sea Elementalism', ['air', 'earth', 'fire', 'water']);
+
+return [
+  // for_<class>: classes that always have one of those lists. Any other, a Witch by its patron, asks the GM.
+  { entry_id: '24795e6e-1fdd-43e1-a52f-ad687e0210f8', ends_with_parent: true, traits: ['for_wizard', 'for_druid', 'its prerequisite'],
+    fixes: ['druid', 'witch', 'wizard'].map((c) => ({ id: 'dedication', slot: `${c}-feat-2`, ref: ref('Elementalist Dedication', '69074af6-d679-4fba-9bf0-cefec90e0467', 'ca240ad1bb684c6efc64d3dbe36bf87e', 59, 'Rage of Elements') })),
+    nodes: { 'spells.updraft': { base: 0 } },
+    effects: [{ target: 'spells.elementalist', value: 1 }, ...STORM.map((id) => ({ target: 'spells.updraft', value: 1, if_on: [id] }))],
+    choices: [
+      { id: 'philosophy', level: 1, text: 'Choose an elemental philosophy, which determines which elements you can use.',
+        options: [philosophy('elemental_cycle', 'Elemental Cycle', ['earth', 'fire', 'metal', 'water', 'wood']), { ...inner, effects: [...inner.effects, { target: 'spells.updraft', value: 1 }] }] },
+      { id: 'order-spell', level: 1, optional: true, text: "If you're a druid of the storm order and air is in your elemental philosophy, you can choose to replace your starting order spell, tempest surge, with updraft.",
+        options: [{ id: 'updraft', name: 'Updraft', when: { node: 'spells.updraft', min: 2, off: 'for a druid of the storm order with air in its philosophy' }, effects: [
+          { target: 'spells.focus', op: 'remove', entry: { id: 'druid:tempest_surge' } },
+          { target: 'spells.focus', op: 'add', entry: { id: 'druid:updraft', name: 'updraft', aonid: 1304, class: 'druid', block: 'Druid Order Spells' } }] }] },
+    ] },
+  // Elementalist Dedication, p. 59.
+  { entry_id: '69074af6-d679-4fba-9bf0-cefec90e0467',
+    choices: [{ id: 'attunement', level: 1, daily: true, from: { list: 'spells.elements' }, text: 'Each day when you make your daily preparations, you can attune yourself to one element of your choice from your elemental philosophy.',
+      effects: [{ target: 'resistances.{pick}', compute: HALF_LEVEL_MIN_1, bonus_type: 'resistance' }] }],
+    effects: [{ target: 'abilities.automatic', op: 'add', entry: { id: 'elemental_attunement', name: 'Elemental Attunement', text: 'You gain resistance equal to half your level (minimum 1 resistance) against damage dealt by effects with your attuned elemental trait. This attunement lasts until you next make your daily preparations.' } }] },
+  // Elemental Familiar, p. 59: one more a day, from its own six (familiar_ability/abilities.js), as Leshy Familiar Secrets (feat/druid.js).
+  { entry_id: '1b8f9ea4-5c4f-476f-9532-dcd729d78d72', nodes: { 'familiar.abilities_per_day': { base: 0 } }, effects: [{ target: 'familiar.abilities_per_day', value: 1 }],
+    choices: [{ id: 'ability', level: 1, daily: true, from: { type: 'familiar_ability', traits: ['elemental_familiar'], any_trait: { list: 'spells.elements' } },
+      text: "Your familiar gains one additional familiar ability each day, which must be one of the following elemental familiar abilities. You can't select more than one elemental familiar ability at a time." }],
+    not_encoded: ['Elemental Familiar: "Your familiar becomes an elemental spirit capable of taking on aspects of the elements", in "the form of an elemental instead of an animal". Its form isn\'t on the sheet'] },
+];
+
+})();
+const flexibleSpellcaster = (() => {
+// The flexible spellcaster (Secrets of Magic p. 209, fc82.66), a class archetype for the Cleric, the Druid, the Witch and the Wizard. A legacy one with no
+// remastered version, whose rules still work on the remastered classes (Devon): legacy: true says so. The day's collection is each class's own
+// choice (spellCollection in pf2e/rules.js), from what it prepares from.
+
+
+const CLASSES = ['cleric', 'druid', 'witch', 'wizard'];
+const RANKS = [1, 2, 3, 4, 5, 6, 7, 8, 9];
+// "The following feats ... aren't available for a flexible spellcaster". Each has a remastered feat of the same name, which print links: both ids.
+const DISALLOWED = [
+  ["Call of the Wild", 'dc2acd70-867e-47c5-aead-30d157524dcf', 'ceb967c9-4633-46ad-9cfa-623ad75fd624'],
+  ["Clever Counterspell", 'fa580662-fa1d-438d-baf4-b52025b5dfc7', 'de002e46-eb20-4278-bb16-a1e79a8476f3'],
+  ["Infinite Possibilities", '262c1660-e74b-40ab-a165-96180e53b8d9', '1e0d3b0b-742e-403c-9ab6-0a59910ad6ba'],
+  ["Reprepare Spell", 'ad45f659-be3d-437a-b57f-1c83b5d828c9', 'a1988225-8040-4822-8155-f121c8e958c6'],
+  ["Spell Combination", 'eccc95e5-3105-4c63-bba5-884a1ea51a42', '5c8b1f7d-5a28-4b2d-b96b-179dbe4637f1'],
+  ["Elemental Summons", '0a374968-5807-4ab3-996d-10db8a5277c2', '5c4c9745-5280-4a81-b71d-544668adac7c'],
+  ["Miraculous Possibility", '6a9bac61-5684-40bf-9377-9533d379d5c8', '8be1dd0f-59af-4b8d-91ee-3d47cb00aee8'],
+  ["Rites of Convocation", '83fac9d1-c21f-49c9-99e3-83365a8fa32f', '36457633-b75d-4c63-a88e-39801e1eaf2e'],
+  ["Rites of Transfiguration", 'a76a1b53-710a-4504-8572-63fda23cac93', '6836a6b6-e336-4302-b93b-343b85b78487'],
+];
+
+return [
+  { entry_id: FLEXIBLE_SPELLCASTER, legacy: true, ends_with_parent: true, traits: [...CLASSES.map((c) => `for_${c}`), 'its prerequisite'],
+    // The 10th-rank slot, the school's and the font's are prepared as before.
+    drops: CLASSES.flatMap((c) => RANKS.map((r) => ({ name: 'Spells prepared in each slot', grant: `${c}-spellcasting`, choice: `prepare-${r}` }))),
+    fixes: CLASSES.map((c) => ({ id: 'dedication', slot: `${c}-feat-2`, ref: { name: 'Flexible Spellcaster Dedication', entry_id: '2a8e5f13-3a74-40fd-a7d2-b0546bda54b8', game_id: '4b9bec6e967502e5eab10365b40e6c0b', version: '1.0', book: 'Secrets of Magic', page: 209 } })),
+    effects: [
+      // "Your number of spell slots per day don't advance from 2 to 3 spells at even levels"; "Reduce the number of cantrips you gain from your class by 2".
+      ...RANKS.map((r) => ({ target: `spellcasting.*.slots.${r}`, value: -1, level: 2 * r })), { target: 'spellcasting.*.cantrips', value: -2 },
+      ...DISALLOWED.flatMap(([name, ...ids]) => ids.map((id) => ({ target: 'feats.disallowed', op: 'add', entry: { id, name } }))),
+      { target: 'abilities.automatic', op: 'add', entry: { id: 'flexible_spell_preparation', name: 'Flexible Spell Preparation', text: "You can cast any of the spells in your collection by using a spell slot of an appropriate level. Once you gain 2nd-level spells, you can heighten any spell in your spell collection to any level you can cast, similar to a spontaneous spellcaster's signature spells. Some of your class feats or features might rely on the fact that you prepare spells in spell slots: replace “a spell you have prepared” or “a prepared spell” for “a spell in your collection” or “a spell slot.” Extra spell slots you gain that have additional restrictions, like the wizard's specialist school spells or the cleric's divine font spells, don't change due to this archetype, nor do such spells count toward the number of spells you place in your spell collection. Spell Mastery provides additional restricted spells, like divine font or specialist spells; you can take it, but it doesn't add to your collection and works like normal prepared spells." } },
+    ] },
+  // Flexible Spellcaster Dedication: "You now have four cantrips per day instead of three. At 4th level, you have five cantrips per day instead of four."
+  { entry_id: '2a8e5f13-3a74-40fd-a7d2-b0546bda54b8', legacy: true, effects: [1, 4].map((level) => ({ target: 'spellcasting.*.cantrips', value: 1, level, if_on: [FLEXIBLE_SPELLCASTER] })) },
+];
+
+})();
+const wellspringMage = (() => {
+// The Wellspring Mage (Secrets of Magic p. 248, fc82.66), a class archetype for "a class that casts spells with a spell repertoire": of the classes read
+// so far, the Bard. A legacy one with no remastered version (legacy: true), as the Flexible Spellcaster is (flexible_spellcaster.js).
+const DEDICATION = 'faa1ddc3-3cf3-43b3-836d-f8b1fe5b271c';
+const RANKS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+const ability = (id, name, rest) => ({ target: 'abilities.automatic', op: 'add', entry: { id, name, ...rest } });
+
+return [
+  { entry_id: '048ae4ae-17b5-4c0b-9818-31d9f01eb6a1', legacy: true, ends_with_parent: true, traits: ['for_bard', 'its prerequisite'],
+    // "You must select Wellspring Mage Dedication as your 2nd-level class feat."
+    fixes: [{ id: 'dedication', slot: 'bard-feat-2', ref: { name: 'Wellspring Mage Dedication', entry_id: DEDICATION, game_id: '4ea87c399206febd895510b4458de961', version: '1.0', book: 'Secrets of Magic', page: 249 } }],
+    effects: [
+      // "Reduce your number of spell slots of each spell level by 1. Reduce the number of cantrips you gain from your class by 1." Each spell level, so
+      // Magnum Opus's one 10th-rank slot too. The repertoire is the class's table's: "You learn spells as normal for your class".
+      ...RANKS.map((r) => ({ target: `spellcasting.*.slots.${r}`, value: -1, level: 2 * r - 1 })), { target: 'spellcasting.*.cantrips', value: -1 },
+      ability('wellspring_magic', 'Wellspring Magic', { text: "You learn spells as normal for your class, but change your spontaneous spellcasting in the following ways.\n\nYou can cast fewer spells each day unless you gain more spells thanks to your wellspring. Reduce your number of spell slots of each spell level by 1. Reduce the number of cantrips you gain from your class by 1.\n\nWhen you roll initiative for a non-trivial combat encounter, as well as in other high-stress situations of the GM's choice, magic wells up within you. Attempt a DC 6 flat check.\n\n**Critical Success** You temporarily recover an expended spell slot of any level of your choice. The temporary spell slot lasts for 1 minute, and if you don't use it by then, you experience an immediate wellspring surge.\n\n**Success** As critical success, except you randomly determine the level of spell slot from among your top three spell levels (or all your levels of spell slots if you have fewer than three). The slot lasts 3 rounds instead of 1 minute.\n\n**Failure** You generate a wellspring surge, with a spell level chosen randomly among your top three levels of spell slots (or all your levels if you have fewer than three).\n\nIf you would gain a temporary spell slot for a level that has no expended spell slots, there's no effect. If you use a temporary slot to cast a spell with a duration, the spell ends whenever you would have lost the slot if its duration hasn't yet elapsed. If you roll for wellspring magic while you currently have a temporary spell slot, you automatically fail the flat check." }),
+      // Ours, so nobody takes the missing slot for a fault (the PM, 2026-12-31).
+      { ...ability('wellspring_tenth', 'Wellspring Magic (10th Rank)', { text: 'The book reduces "your number of spell slots of each spell level by 1" and makes no exception for 10th, so your one 10th-rank slot is gone. This is the printed rule, not an error; your GM can give the slot back.' }), level: 19 },
+      // Until the dedication lifts it.
+      { ...ability('wellspring_limit', 'Wellspring Magic Limit', { text: 'You can gain a temporary spell slot no more than twice per day.' }), if_off: [DEDICATION] },
+      // As printed, with the legacy schools and damage types the remaster dropped or renamed.
+      ability('wellspring_surges', 'Wellspring Surges', { printed: true }), ability('wellspring_surge_table', 'Table 5-2: Wellspring Surges', { printed: true }),
+    ] },
+  // Wellspring Mage Dedication, p. 249.
+  { entry_id: DEDICATION, legacy: true,
+    effects: [ability('wellspring_mage_dedication', 'Wellspring Mage Dedication', { text: "There's no longer a limit on how many temporary spell slots you can gain per day from wellspring magic." })] },
+  // Wellspring Control, p. 249.
+  { entry_id: 'c643b10a-49aa-43cb-ba78-1d427625b75d', legacy: true,
+    effects: [ability('wellspring_control', 'Wellspring Control', { text: "When you generate a wellspring surge, roll twice on the Wellspring Surges Table and take the result of your choice. This doesn't apply when you cause another creature to generate a wellspring surge." })] },
+];
+
+})();
+const elementalSchools = (() => {
+// An elementalist wizard's school, one for each element (Rage of Elements p. 58, fc82.66), records of our own since print has only this:
+// "your curriculum spells can be any spells that you have access to and that have your chosen element's trait. Your school spells are the
+// elemental focus spells of your chosen element, with the 1st-rank spell as your initial school spell and the 3rd-rank spell as the advanced school spell."
+
+
+const focus = (name, aonid) => ({ target: 'spells.focus', op: 'add', entry: { id: `wizard:${name.replaceAll(' ', '_')}`, name, aonid, class: 'wizard', block: 'Wizard School Spells' } });
+
+// "that you have access to": a common spell on your list. Any other is the GM's call: it is never an entry of spells.elements, so the last branch asks.
+const ACCESS = { any: [...spellList({}), { on_list: { list: 'spells.elements', off: 'not on the elemental spell list, for your philosophy' } }], access: ['uncommon', 'rare', 'unique'] };
+
+return [
+  ['air', 'Air', 'updraft', 1304, 'powerful inhalation', 1305],
+  ['earth', 'Earth', 'crushing ground', 1306, 'stone lance', 1307],
+  ['fire', 'Fire', 'wildfire', 1308, 'combustion', 1309],
+  ['metal', 'Metal', 'serrate', 1380, 'repel metal', 1381],
+  ['water', 'Water', 'rising surf', 1310, 'pulverizing cascade', 1311],
+  ['wood', 'Wood', 'arms of nature', 1418, 'wood walk', 1419],
+].map(([element, name, initial, one, advanced, two]) => ({ id: `pf2e:elemental-school:${element}`, name: `Elemental School (${name})`, type: 'subclass', class: 'wizard', kind: 'arcane_school',
+  source: { book: 'Rage of Elements', page: 58 }, traits: ['elemental_school', element], nodes: schoolSlots.nodes,
+  effects: [focus(initial, one), { ...focus(advanced, two), if_on: [ADVANCED_SCHOOL_SPELL] }, ...schoolSlots.effects],
+  choices: curriculumChoices({ traits: [element] }, ACCESS) }));
+
+})();
+const runelord = (() => {
+// The runelord, a Wizard's class archetype (Rival Academies p. 114, fc82.66), as the Vindicator (vindicator.js). Its sin is a choice of its school's,
+// read from print (schoolRules in pf2e/records.js).
+const ref = (name, entry_id, game_id, page, book) => ({ name, entry_id, game_id, version: '1.0', book, page });
+const ability = (id, name, text) => ({ target: 'abilities.automatic', op: 'add', entry: { id, name, text } });
+
+return {
+  entry_id: '71407019-ed65-43e5-8615-f21e7dc8325f', ends_with_parent: true,
+  drops: [{ name: 'Arcane Thesis', grant: 'arcane-thesis' }],
+  // "You must select the School of Thassilonian Rune Magic", and "you must select Runelord Dedication as your 2nd-level class feat".
+  fixes: [
+    { id: 'school', slot: 'arcane-school/school', ref: ref('School of Thassilonian Rune Magic', '35bf8c37-27a1-4324-a25a-285e7493c859', '22b0c4b1a9325214244514c73b9045a1', 114, 'Rival Academies') },
+    { id: 'dedication', slot: 'wizard-feat-2', ref: ref('Runelord Dedication', '82d069b2-7ca4-466d-8d3c-1e209931f7ab', '70861a2a6801585b6a7e8bff078f173c', 116, 'Rival Academies') },
+  ],
+  grants: [{ id: 'advanced-school-spell', level: 8, feat_kind: 'class', ref: ref('Advanced School Spell', 'aea0a596-dd95-4501-b077-ec7f62bbf92f', 'c9017683e8f242c94ff7c654229754d7', 203, 'Player Core') }],
+  effects: [
+    // "When your proficiency for simple weapons increases, your proficiencies in these weapons increases as well."
+    ...['polearm', 'spear'].map((group) => ({ target: 'strikes.*.*.familiar', value: 1, where: { category: 'martial', group } })),
+    { target: 'languages', op: 'add', entry: { id: 'thassilonian', name: 'Thassilonian' } },
+    ability('runelord_weapons', 'Runelord Weapons', 'You are trained in martial polearms and spears. When your proficiency for simple weapons increases, your proficiencies in these weapons increases as well.'),
+    ability('personal_rune', 'Personal Rune', "You must choose a polearm or spear as your arcane bond. Your personal rune appears on your bonded weapon. The weapon functions as a staff only you can prepare and contains the sin spells from your sin up to the highest rank of spell you can cast (including your cantrips). Your personal rune isn't a property rune and doesn't count against the weapon's limit of such runes. When you prepare your bonded weapon as a staff, you can physically merge one other staff in your possession into it, adding the staff's spells to your bonded weapon until your next daily preparations."),
+    ability('rune_casting', 'Rune Casting', 'When you cast any curriculum spell or school spell from the School of Thassilonian Rune Magic, you do so simply by tracing runes of power in the air. This removes the need to speak incantations aloud. When you Refocus, you do so by contemplating or indulging in your sin.'),
+    ability('sin_anathema', 'Sin Anathema', "If you violate your sin's anathema, you lose the benefits of your personal rune, and whenever you attempt to cast a curriculum spell or school spell, you must succeed at a DC 15 flat check or the spell is lost. This disruption lasts until you complete an atone ritual; unlike a normal atone ritual, Arcana can be used for both the primary and secondary checks. Your curriculum spells (including spells of your own sin) never violate this anathema."),
+  ],
+};
+
+})();
+const warMage = (() => {
+// The War Mage, a Wizard's class archetype (Battlecry! p. 68, fc82.66), as the Vindicator (vindicator.js).
+
+
+const ref = (name, entry_id, game_id, page, book) => ({ name, entry_id, game_id, version: '1.0', book, page });
+const each = (names, value, level) => names.map((n) => ({ target: `rank.${n}`, op: 'rank', value, ...(level ? { level } : {}) }));
+const ability = (id, name, text) => ({ target: 'abilities.automatic', op: 'add', entry: { id, name, text } });
+
+return [
+  { entry_id: '48393ad7-6c55-4892-a4bb-2fdd5dfecaf3', ends_with_parent: true,
+    drops: [['Arcane Bond', 'arcane-bond'], ['Arcane Thesis', 'arcane-thesis'], ['Defensive Robes', 'defensive-robes']].map(([name, grant]) => ({ name, grant })),
+    // "You must choose the school of battle magic", and "you must select War Mage Dedication as your 2nd-level class feat".
+    fixes: [
+      { id: 'school', slot: 'arcane-school/school', ref: ref('School of Battle Magic', '874d9f0d-7b89-492a-90cd-969558b5fc8f', '645e08cbdedd0a5c6a73221b3ce710e1', 199, 'Player Core') },
+      { id: 'dedication', slot: 'wizard-feat-2', ref: ref('War Mage Dedication', '8af3f819-1af8-4f59-ab65-1dfccc67476a', '28f293c1d94cc009fc8f0e44bf191bd1', 68, 'Battlecry!') },
+    ],
+    grants: [{ id: 'shield-block', level: 1, feat_kind: 'general', ref: ref('Shield Block', 'cbf01e14-deb2-4c12-8dd6-ed89c10e6f5c', '57a196f439c8ddbc5b0f51cca763b3c5', 262, 'Player Core') }],
+    effects: [...each(['armor.light', 'armor.medium'], 1), ...each(['armor.light', 'armor.medium', 'armor.unarmored'], 2, 11),
+      { target: 'strikes.*.*.familiar', value: 1, where: { category: 'martial' } },
+      ability('martial_familiarity', 'Martial Weapon Familiarity', 'You have familiarity with martial weapons, treating them as simple weapons for the purposes of proficiency.'),
+      ability('war_magic', 'War Magic', 'As a free action that can be taken once per round at the start of your turn, you can exchange any spell you currently have memorized for sure strike, heightened to the same level as the replaced spell. As normal, you can cast most spells while wielding a weapon in your hands. You can Refocus by studying plans of war, maps of troop movement, and reports from the field for an active conflict in lieu of studying your spellbook.')] },
+  // War Mage Dedication, p. 68.
+  // Already trained: by a background, the class's picks or an Additional Lore from 1st level (fc82.95), each noted in skills.class_picks.
+  { entry_id: '8af3f819-1af8-4f59-ab65-1dfccc67476a', nodes: { 'feat.{app}.replaced': { base: 0 } },
+    grants: [{ id: 'additional-lore', level: 1, once: true, feat_kind: 'general', answers: { lore: { value: 'warfare_lore', name: 'Warfare Lore' } }, ref: ref('Additional Lore', '63c799b2-0e41-44e5-b6e1-59fcb03c5e6f', '6af843f7788d851183d91f86ac158532', 252, 'Player Core') }],
+    effects: [{ target: 'feat.{app}.replaced', compute: BY_RANK, args: { rank: 'skills.class_picks.warfare_lore', by: [0, 1, 1, 1] } }],
+    not_encoded: ['War Mage Dedication: "When you cast a non-cantrip spell that deals damage in an area, choose a number of targets equal to your Intelligence modifier who failed their saving throw against the effect. Move each one up to 10 feet from their original position after they take damage and any other effects from the spell." Not on the sheet'],
+    choices: [{ id: 'lore', level: 1, count: { node: 'feat.{app}.replaced' }, new: 'skill', text: 'If you were already trained in Warfare Lore, you become trained in a Lore skill of your choice.', effects: each(['skills.{pick}'], 1) }] },
+  // Siege Ritualist, p. 68. No rituals on the sheet.
+  { entry_id: 'e0907b55-743e-46ac-a389-beb4abdc9087', not_encoded: [
+    'Siege Ritualist: "When you attempt a Warfare Lore check as one of the casters of a ritual, you gain a +2 circumstance bonus to the check." Not on the sheet',
+    'Siege Ritualist: "You learn a siege ritual of 2nd rank or lower. You must meet all prerequisites to be the primary caster of a ritual to select it." Not on the sheet',
+    'Siege Ritualist: "At 8th level and every 4 levels thereafter, you learn another siege ritual with the same restriction and with a maximum rank of half that level." Not on the sheet'] },
 ];
 
 })();
 const rangerFeats = (() => {
-// Ranger feats (fc82.64). Vindicator Dedication, War of Immortals p. 64: with it, the Vindication edge needs no GM's say.
+// Ranger feats, levels 1 to 4 (Player Core pp. 157-159, fc82.64), and the legacy ones with no remastered version. Each was read
+// in full; those that need nothing on the sheet are in review/no_rules.js. Shared ones are in feat/druid.js (Animal Companion, Companion's Cry) and
+// feat/fighter_human_elf.js (Twin Parry), and Snare Specialist's in feat/snares.js.
+
+
+
+const SAVES = ['fortitude', 'reflex', 'will'];
+// A benefit with no number, in print's words, among the sheet's abilities (fc82.72).
+const says = (id, name, text) => ({ target: 'abilities.automatic', op: 'add', entry: { id, name, text } });
+const circumstance = (target, value, situation, more = {}) => ({ target, value, bonus_type: 'circumstance', situation, ...more });
+const gives = (entry_id, name, aonid, ...not_encoded) => ({ entry_id, effects: [...WARDEN, wardenSpell(name, aonid)], ...(not_encoded.length ? { not_encoded } : {}) });
+
+// The warden spells of a tier: our spells don't name it, and it goes by rank (initial 1st, advanced 2nd, master 3rd, peerless
+// 5th; 521-Architect). A legacy spell is told by its school, a trait the remaster dropped; any other ranger spell is "another you have access to".
+const SCHOOLS = ['abjuration', 'conjuration', 'divination', 'enchantment', 'evocation', 'necromancy', 'transmutation'];
+const warden = (entry_id, tier, rank) => ({ entry_id, nodes: { [`ranger.${tier}_warden`]: { list: true } }, effects: WARDEN,
+  choices: [{ id: 'spell', level: 1, distinct: `${tier}-warden`, adds: PICKED_WARDEN, text: `You gain your choice of one warden spell from the ${tier} warden spells (or another you have access to).`,
+    from: { type: 'spell', traits: ['ranger', 'focus'], any: [{ not_traits: SCHOOLS, level: { min: rank, max: rank } }, { on_list: { list: `ranger.${tier}_warden`, off: `not one of the ${tier} warden spells` } }] } }] });
+
+// Favored Terrain's second benefit, with Unimpeded Journey. Only Plains' number is on the sheet: for a Speed you may already have, print
+// gives one thing or the other, which a line can't tell apart.
+const speedToo = (s) => `you gain a ${s} Speed equal to your Speed, or a +10-foot status bonus to your ${s} Speed if you already had one`;
+const weather = (what, over) => `you need to eat and drink only one-tenth as much as usual, you aren't affected by severe or extreme ${what}, and you can walk ${over} at full Speed without needing to Balance`;
+const TERRAINS = { Aquatic: speedToo('swim'), Arctic: weather('cold', 'across ice and snow'), Desert: weather('heat', 'along sand'), Forest: speedToo('climb'), Mountain: speedToo('climb'),
+  Plains: 'you gain a +10-foot status bonus to your land Speed', Sky: 'you gain a +10-foot status bonus to your fly Speed, if you have one',
+  Swamp: 'you can move across bogs at full Speed, even if they are deep enough to be greater difficult terrain or to normally require you to Swim', Underground: speedToo('climb') };
+
+const ACE = 'with Crossbow Ace, after you Hunt Prey or reload this crossbow';
+const freeHunt = (id, name, one, it) => says(id, name, `When you roll initiative and can see ${one}, you can Hunt Prey as a free action, designating that enemy, even if you haven't identified the ${it} yet with Recall Knowledge. This doesn't apply against such an enemy disguised as another creature, and the GM determines whether it applies against a creature disguised as ${one}.`);
+
 return [
-  { entry_id: '6ad801c4-a1d4-4e48-883b-6725b4708f3f', nodes: { 'ranger.vindicator': { list: true } },
-    effects: [{ target: 'ranger.vindicator', op: 'add', entry: { id: 'vindication', name: 'Vindication' } }],
+  warden('b470e958-d333-420d-a59b-aafc448e13ef', 'initial', 1),
+  warden('de2d877e-0b5e-42e5-a473-a8cd04f7b4b2', 'advanced', 2),
+  // Advanced Player's Guide p. 132: a named warden spell each, the remastered one where there is one.
+  gives('b267e5c8-895a-4d80-9734-d82d5529a39c', 'gravity weapon', 1863),
+  gives('bd4c4815-c20a-4926-b2ed-49040e18a1fc', 'heal companion', 1864),
+  gives('896a4ccb-b1e3-4534-b5a2-417d017d53ce', 'magic hide', 1865),
+  gives('dc420a05-722d-4f13-8099-40ead0e6eb2f', 'snare hopping', 776),
+  gives('ca167877-d2e1-46a3-8db9-63e56bac8e44', 'animal feature', 1866),
+  gives('2b41656a-3fb1-4504-b390-4249ec87e633', "hunter's luck", 1868),
+  gives('244f428e-62cb-473a-a8c3-391458ca3026', 'soothing mist', 1869),
+  // Monster Hunter, p. 157, and Monster Warden, p. 159.
+  ...['9047a506-96b6-493b-8189-98ef3c916cdd', 'b0c63a36-ba60-45fa-a578-240908f3156c'].map((entry_id) => ({ entry_id,
+    effects: ['strikes.*.*.attack', 'spellcasting.*.attack', 'spells.innate_attack'].map((n) => circumstance(n, 1, 'for your next attack roll against your hunted prey, after Monster Hunter')) })),
+  { entry_id: '2face83e-d788-4614-9764-6ec184551a69',
+    effects: ['ac', ...SAVES.map((s) => `saves.${s}`)].map((n) => circumstance(n, 2, "against your hunted prey's next attack or effect, after Monster Hunter")) },
+  // The older one, Core Rulebook p. 170: +1 to both, each for its own next time.
+  { entry_id: '98d4e1f5-880b-481e-acef-4637ea424446', effects: [circumstance('ac', 1, "against your hunted prey's next attack, after Monster Hunter"),
+    ...SAVES.map((s) => circumstance(`saves.${s}`, 1, "for your next save against your hunted prey, after Monster Hunter"))] },
+  // Crossbow Ace, Core Rulebook p. 170; the remastered one is another feat. Older crossbows are in the bow group.
+  { entry_id: 'f64b3765-56da-4788-82a7-23bb55c61219', effects: [{ group: 'crossbow' }, ...['crossbow', 'hand_crossbow', 'heavy_crossbow', 'alchemical_crossbow'].map((weapon) => ({ group: 'bow', weapon }))].flatMap((where) => [
+    circumstance('strikes.*.*.damage.0.flat', 2, ACE, { where: { kind: 'ranged', ...where } }),
+    { target: 'strikes.*.*.damage.0.die', value: 2, bonus_type: 'die_step', situation: ACE, where: { kind: 'ranged', category: 'simple', ...where } }]) },
+  // Animal Empathy, p. 158.
+  ...[['1bbd728b-a2ba-432f-bf81-d3b58cc016cb', 'Animal Empathy'], ['09d92e36-45bc-4777-ad9e-a530bacb1b30', 'Wild Empathy']].map(([entry_id, name]) => ({ entry_id, effects: [says(name.toLowerCase().replace(' ', '_'), name, 'You can use Diplomacy to Make an Impression on animals and to make very simple Requests of them. In most cases, wild animals will give you time to make your case.')] })),
+  // Favored Terrain, p. 158. Unimpeded Journey comes at 11th level.
+  ...[['0eb15731-7d01-4dca-9135-f2dd5eb4a4c1', 'Unimpeded Journey'], ['819131b6-e376-4c36-a909-8f90b1eaa670', 'Wild Stride']].map(([entry_id, feature]) => ({ entry_id, nodes: { 'ranger.unimpeded_journey': { base: 0 } },
+    choices: [{ id: 'terrain', level: 1, text: 'Choose your favored terrain.', options: Object.entries(TERRAINS).map(([name, more]) => ({ id: name.toLowerCase(), name, effects: [
+      says(`favored_terrain_${name.toLowerCase()}${feature === 'Wild Stride' ? '_older' : ''}`, `Favored Terrain (${name})`, `When in your favored terrain (${name.toLowerCase()}), you can ignore the effects of non-magical difficult terrain. If you have ${feature}, while there ${more}.`),
+      ...(name === 'Plains' ? [{ target: 'speed', compute: WHEN_RANKED, args: { rank: 'level', min: 1, node: 'ranger.unimpeded_journey', value: 10 }, bonus_type: 'status', situation: 'in your favored terrain' }] : [])] })) }] })),
+  // Hunter's Aim, p. 158: a ranged weapon Strike, so no unarmed attack.
+  ...[['0a602308-0645-4ba0-b75d-764fb25a80a1', ' and any lesser cover'], ['aea42e67-f31b-49e7-ad91-d4b163dde1a7', '']].map(([entry_id, cover]) => ({ entry_id,
+    effects: [...['simple', 'martial', 'advanced'].map((category) => circumstance('strikes.*.*.attack', 2, "with Hunter's Aim, against your hunted prey", { where: { kind: 'ranged', category } })),
+      says(cover ? 'hunters_aim' : 'hunters_aim_older', "Hunter's Aim", `On Hunter's Aim's ranged weapon Strike against your hunted prey, you ignore its concealed condition${cover}.`)] })),
+  // United Assault, Knights of Lastwall p. 82.
+  { entry_id: 'c6c87c70-1dcf-4b08-9173-a8d0c7f15339', effects: ['1 other creature', '2 other creatures', '3 other creatures', '4 or more other creatures']
+    .map((who, i) => circumstance('strikes.*.*.damage.0.flat', i + 1, `with United Assault, ${who} damaged the target since the end of its last turn`)) },
+  // Far Shot, p. 159.
+  ...['76b0ee40-22bc-4c3a-b2c9-f748c5340386', 'c07de527-fcc5-462b-ab1f-8000225b0d57'].map((entry_id) => ({ entry_id, effects: [{ target: 'weapons.far_shot', value: 1 }] })),
+  // Farabellus Flip, Pathfinder Society Guide p. 119.
+  { entry_id: '32d42713-d6e3-4551-a399-11228df94bb2', effects: [circumstance('ac', 2, 'against the attack that triggers Farabellus Flip')] },
+  // Favored Prey, p. 159, and Giant Hunter, Kingmaker Companion Guide p. 23.
+  ...[['73cb121b-6df7-40c4-bcfe-f0235dcdbc9a', 'Favored Prey'], ['eee0aad1-6feb-4980-92e0-eb1e378d40fe', 'Favored Enemy']].map(([entry_id, feat]) => ({ entry_id,
+    choices: [{ id: feat.split(' ')[1].toLowerCase(), level: 1, text: `Choose your ${feat.toLowerCase()}.`, options: [['animals', 'Animals', 'an animal'], ['beasts', 'Beasts', 'a beast'], ['dragons', 'Dragons', 'a dragon'], ['fungi_and_plants', 'Fungi and plants', 'a fungus or plant']].map(([id, name, one]) => ({ id, name,
+      effects: [freeHunt(`${feat.toLowerCase().replace(' ', '_')}_${id}`, `${feat} (${name})`, one, 'creature')] })) }] })),
+  { entry_id: 'f74d001f-cfd8-4d79-9a9a-e5fc2c891c9b', effects: [freeHunt('giant_hunter', 'Giant Hunter', 'a giant', 'giant')] },
+  // Greenwatch Initiate, Impossible Lands p. 129.
+  { entry_id: 'a55c3688-6e27-4e82-8b1a-da4fb54bcf88', effects: [{ target: 'rank.skills.survival', op: 'rank', value: 2 }],
+    grants: [{ id: 'experienced-tracker', level: 1, feat_kind: 'bonus', ref: { name: 'Experienced Tracker', entry_id: 'c6e34d83-018e-45ad-a1b0-b5cc90065898', game_id: '921b11e399689e90abfbeda962aa4633', version: '1.0', book: 'Player Core', page: 255 } },
+      { id: 'survey-wildlife', level: 1, feat_kind: 'bonus', ref: { name: 'Survey Wildlife', entry_id: '9a5ed3f7-9c46-44d3-a7d3-4ccc2339a91c', game_id: '9d4aae483437e791c08f40e189a2abd3', version: '1.0', book: 'Player Core', page: 263 } }] },
+  // Haft Striker Stance, War of Immortals p. 59: the haft is a mode of the weapon's own (withHaft, pf2e/records.js).
+  { entry_id: 'f49bf896-b326-4a9b-9a94-dbcadec1cdec', effects: [{ target: 'stance.haft_striker', value: 1 },
+    says('haft_striker_stance', 'Haft Striker Stance', "While in this stance, you can use feats and abilities that normally require you to be wielding two melee weapons each in a different hand, treating the haft as the second weapon, but you can't use abilities that require you to be wielding a two-handed weapon.")] },
+  // Ranger Dedication, Player Core p. 217 and Core Rulebook p. 228.
+  ...[['e00a44c4-b323-4da6-adac-3f3a4de3bc8f', ['Ranger Dedication: "If you gain a warden spell through this archetype, you become trained in spell attacks and spell DCs." Not on the sheet']], ['46fb9a45-4140-4718-b1aa-46d201bd7abf', []]].map(([entry_id, more]) => ({ entry_id,
+    nodes: { 'feat.{app}.replaced': { base: 0 } }, grants: [{ id: 'hunt-prey', level: 1, ref: { id: 'pf2e:class-feature:ranger:hunt-prey' } }],
+    effects: [{ target: 'rank.skills.survival', op: 'rank', value: 1 }, { target: 'feat.{app}.replaced', compute: ALREADY_TRAINED, args: { skills: ['survival'], picks: true } }],
+    choices: [{ id: 'skill', level: 1, count: { node: 'feat.{app}.replaced' }, distinct: true, from: { list: 'skills' }, new: 'skill',
+      text: 'If you were already trained in Survival, you instead become trained in another skill of your choice.', effects: [{ target: 'rank.skills.{pick}', op: 'rank', value: 1 }] }],
+    not_encoded: ['Ranger Dedication: "You become trained in ranger class DC." The sheet has only your own class\'s DC', ...more] })),
+  // Vindicator Dedication, War of Immortals p. 64.
+  { entry_id: '6ad801c4-a1d4-4e48-883b-6725b4708f3f',
     not_encoded: ['Vindicator Dedication: "You can use Religion to Coerce, Gather Information, Make an Impression, or make a Request as long as you are in a town or city with a church dedicated to your deity." Not on the sheet, nor its +2 circumstance bonus'] },
+];
+
+})();
+const snareFeats = (() => {
+// Snares (fc82.65; 521-Architect's docs/architecture/companions-snares-archetypes.md): the feats that give snare formulas or
+// prepare snares each day, levels 1 to 5, and the two later ones that double a day's snares. A formula is a snare on the list
+// formulas; a day's snare is a daily pick from it (prepares: { snares: true }), which character.snares lists.
+
+
+const SNARE = { type: 'equipment', traits: ['snare'] };
+const RARE = ['rare', 'unique'];
+// In words among the sheet's abilities (fc82.72).
+const says = (id, name, text) => ({ target: 'abilities.automatic', op: 'add', entry: { id, name, text } });
+const crafting = (target, by, args = {}) => ({ target, compute: BY_RANK, args: { rank: 'rank.skills.crafting', by, ...args } });
+// "common" snares, and the ones a feat gives access to by a trait (Snare Setter's uncommon kobold snares).
+const COMMON = [{ not_traits: ['uncommon', ...RARE] }, { not_traits: RARE, any_trait: { list: 'snares.access' } }];
+
+// Snares prepared for the day: by the rank in Crafting, or in what stands for it, doubled while the node doubled is above 0.
+const prepares = (by, { rank = 'rank.skills.crafting', doubled } = {}) => ({
+  nodes: { 'feat.{app}.prepared': { base: 0 } },
+  effects: [crafting('feat.{app}.prepared', by, { rank }), ...(doubled ? [crafting('feat.{app}.prepared', by, { rank, node: doubled, min: 1 })] : [])],
+  // A snare above your level is offered and marked: Craft needs an item of your level or lower.
+  choice: { id: 'prepared', level: 1, daily: true, count: { node: 'feat.{app}.prepared' }, prepares: { snares: true }, text: 'The snares you prepare today for quick deployment, from your formula book.',
+    from: { list: 'formulas', traits: ['snare'], level: { max: { node: 'level' } } } },
+});
+// Three more formulas at expert, master and legendary.
+const formulas = (from, text, rank = 'rank.skills.crafting') => ({
+  effect: crafting('feat.{app}.formulas', [0, 0, 3, 6, 9], { rank }),
+  choice: { id: 'formulas', level: 1, count: { node: 'feat.{app}.formulas' }, adds: 'formulas', text, from },
+});
+
+const snareCrafting = (entry_id, from, text) => ({ entry_id, effects: [{ target: 'snares.crafting', value: 1 }],
+  choices: [{ id: 'formulas', level: 1, count: 4, adds: 'formulas', text, from: { ...SNARE, ...from, any: COMMON } },
+    // Bought, found or invented: as Learn a Spell does for a spellbook.
+    { id: 'learned', level: 1, count: null, optional: true, adds: 'formulas', text: 'Snare formulas you bought or found.', from: { ...SNARE, access: ['uncommon', ...RARE] } }] });
+const SNARE_CRAFTING = { id: 'snare-crafting', level: 1, feat_kind: 'bonus', ref: { name: 'Snare Crafting', entry_id: '6f2100bd-42a5-4623-b0f9-e96d55699a88', game_id: '825ccacc39b60a633fd30fb01b66bd13', version: '1.0', book: 'Player Core 2', page: 234 } };
+const LEGACY_SNARE_CRAFTING = { id: 'snare-crafting', level: 1, feat_kind: 'bonus', ref: { name: 'Snare Crafting', entry_id: '46cd894b-06e3-469c-9a45-59139f7f6018', game_id: 'a835e304827f7386e2143f2fe65f4b70', version: '1.0', book: 'Core Rulebook', page: 266 } };
+// "the DC of any saving throw it requires uses the higher of your class DC or the snare's DC"
+const CLASS_DC = { target: 'snares.dc_min', from: 'class_dc', bonus_type: 'snares' };
+
+const specialist = prepares([4, 4, 4, 6, 8], { doubled: 'snares.ubiquitous' });
+const specialistFormulas = formulas({ ...SNARE, not_traits: RARE }, 'Three common or uncommon snares; six if you are a master in Crafting, nine if you are legendary.');
+const crafter = prepares([4, 4, 4, 6, 8], { rank: 'feat.{app}.rank', doubled: 'snares.plentiful' });
+const crafterFormulas = formulas({ ...SNARE, level: { max: { node: 'level' } }, any: COMMON }, 'Three snares of your level or lower each time you become an expert, a master and legendary in Crafting.', 'feat.{app}.rank');
+const olderCrafter = prepares([4, 4, 4, 6, 8], { doubled: 'snares.plentiful' });
+const genius = prepares([3, 3, 3, 4, 5]);
+
+return [
+  // Snare Crafting, Player Core 2 p. 234, and Core Rulebook p. 266, which has no level limit.
+  snareCrafting('6f2100bd-42a5-4623-b0f9-e96d55699a88', { level: { max: 1 } }, 'Four common 1st-level snares.'),
+  snareCrafting('46cd894b-06e3-469c-9a45-59139f7f6018', {}, 'Four common snares.'),
+  // Snare Specialist, Core Rulebook p. 172, and Ubiquitous Snares, p. 177: "Double the number of prepared snares from Snare Specialist."
+  { entry_id: 'a41d4df3-73d7-4fcd-a160-f466f9245cd9', nodes: { ...specialist.nodes, 'feat.{app}.formulas': { base: 0 } },
+    effects: [...specialist.effects, specialistFormulas.effect], choices: [specialistFormulas.choice, specialist.choice] },
+  { entry_id: '43bd5dbf-45ab-4972-a921-10307cbeab8f', effects: [{ target: 'snares.ubiquitous', value: 1 }] },
+  // Snarecrafter Dedication, Player Core 2 p. 216, and Plentiful Snares. "If you are a ranger, you can use Survival instead of
+  // Crafting for all prerequisites and functions of feats from this archetype", so the better rank of the two counts. The
+  // formulas go by rank, as Snare Specialist's do.
+  { entry_id: '784d88c4-ab99-4b06-ad89-16f264c1ae48', grants: [SNARE_CRAFTING],
+    nodes: { ...crafter.nodes, 'feat.{app}.formulas': { base: 0 }, 'feat.{app}.rank': { base: 0 } },
+    effects: [{ target: 'feat.{app}.rank', from: 'rank.skills.crafting', bonus_type: 'snares' },
+      { target: 'feat.{app}.rank', compute: BY_RANK, args: { node: 'class.ranger', min: 1, rank: 'rank.skills.survival', by: [0, 1, 2, 3, 4] }, bonus_type: 'snares' },
+      { target: 'snares.survival', from: 'class.ranger', bonus_type: 'snares' }, ...crafter.effects, crafterFormulas.effect, CLASS_DC],
+    choices: [crafterFormulas.choice, crafter.choice] },
+  ...['c82978ff-3b90-40f8-983a-54105b704d3d', '619afc6d-b9ca-45cd-bca2-dcf7ed0caaf6'].map((entry_id) => ({ entry_id, effects: [{ target: 'snares.plentiful', value: 1 }] })),
+  // The older Dedication, Advanced Player's Guide p. 194, prepares as many; it needs Snare Crafting, and gives no formulas or class DC.
+  { entry_id: '7ee45326-c1ae-4b79-8055-55c4cec7ef3f', nodes: olderCrafter.nodes, effects: olderCrafter.effects, choices: [olderCrafter.choice] },
+  // Snare Genius, Player Core 2 p. 22.
+  { entry_id: '165c8d76-eb7e-46b6-8359-ea9256e49ae4', nodes: genius.nodes, effects: [...genius.effects, says('snare_genius', 'Snare Genius', 'When a creature critically fails its saving throw against and takes damage from the initial effect of a snare you Crafted and deployed, that creature is off-guard until the end of its next turn.')], choices: [genius.choice] },
+  // The older one, Advanced Player's Guide: the same, for a snare that deals damage.
+  { entry_id: '7989abec-8735-44ed-8392-ee9f0eb1c763', nodes: genius.nodes, effects: [...genius.effects, says('snare_genius_older', 'Snare Genius', "When you Craft and deploy a snare that deals damage, any creature that critically fails its saving throw against the snare's initial effect and takes damage becomes flat-footed until the end of its next turn.")], choices: [genius.choice] },
+  // Snare Setter, Player Core 2 p. 22, and the older one, which gives the older Snare Crafting.
+  ...[['376c1f66-5756-4e27-a3e9-f361f1e8c329', SNARE_CRAFTING], ['ef1970d2-4434-4b1e-8e8a-7e5e13848fad', LEGACY_SNARE_CRAFTING]].map(([entry_id, crafting]) => ({ entry_id, nodes: { 'feat.{app}.replaced': { base: 0 } }, grants: [crafting],
+    effects: [{ target: 'rank.skills.crafting', op: 'rank', value: 1 }, { target: 'feat.{app}.replaced', compute: ALREADY_TRAINED, args: { skills: ['crafting'], picks: true } },
+      { target: 'snares.access', op: 'add', entry: { id: 'kobold', name: 'Kobold' } }],
+    choices: [{ id: 'skill', level: 1, count: { node: 'feat.{app}.replaced' }, distinct: true, from: { list: 'skills' }, new: 'skill',
+      text: 'If you were already trained in Crafting, you instead become trained in a skill of your choice.', effects: [{ target: 'rank.skills.{pick}', op: 'rank', value: 1 }] }] })),
+  // Snare Expert, Battlecry! p. 60.
+  { entry_id: 'cbaf3ae1-d340-45be-b253-4b40ba2f1a8b', grants: [SNARE_CRAFTING], effects: [CLASS_DC, says('snare_expert', 'Snare Expert', 'Snares you set within your favored location increase their Stealth DC by 2.')] },
+  // Powerful Snares, Core Rulebook p. 174.
+  { entry_id: '775dd8df-338a-457d-9ebf-4ad2e4a5f573', effects: [CLASS_DC] },
+  // Vicious Snares, Player Core 2 p. 23, Ancestry Guide p. 39: "an additional 1d6 precision damage", 2d6 if legendary in Crafting.
+  ...['5e94ce12-011f-4cc1-93e9-cb53fe5a0b64', 'c93615da-a4da-4aa7-a1eb-536b6b5614d0'].map((entry_id) => ({ entry_id, effects: [{ ...crafting('snares.vicious', [1, 1, 1, 1, 2]), bonus_type: 'snares' }], // both editions count once
+   
+    not_encoded: ["Vicious Snares: its precision damage is shown on snares that print damage of their own. Add it yourself to one that takes its damage from something else (Bomb Snare)"] })),
+  // Trapsmith Dedication and Gear Gnash, Guns & Gears p. 54, and Big Game Trapper, Pathfinder #175 p. 81.
+  { entry_id: 'b3e982cb-3215-4f14-8b41-d48daeb0f220', effects: [says('trapsmith_dedication', 'Trapsmith Dedication', 'If you choose to construct a snare using gears and a creature fails their saving throw against the snare, all creatures are concealed to that creature for 1 round, as a burst of steam obscures its vision.')] },
+  { entry_id: '5b4e7845-09c0-4eab-b336-4a5f07c080f2', effects: [says('gear_gnash', 'Gear Gnash', "Creatures attempting to Disable your snares that use gears must succeed at an additional Thievery check in order to disable the snare. On a failed check, while the snare doesn't fully trigger, the grinding mechanisms deal bludgeoning damage to the creature equal to half your level. The snare still triggers on a critical failure, as normal.")] },
+  { entry_id: 'd7c50fef-b6e9-4e4d-8233-b621700d1af5', effects: [says('big_game_trapper', 'Big Game Trapper', 'Each time you set a snare, you can choose Small, Medium, Large, or Huge. That snare can be triggered only by creatures of that size or larger.')] },
+];
+
+})();
+const companion = (() => {
+// An animal companion (Player Core p. 206, Core Rulebook p. 214), fc82.56. What gives one grants pf2e:companion; its choices are
+// the owner's steps. The creature is a second build (pf2e/companion.js), on the character's root and pf2e:rules:companion, since it
+// "calculates its modifiers and DCs just as you do" with numbers of its own.
+
+const rank = (target, value) => ({ target: `rank.${target}`, op: 'rank', value });
+
+const source = { book: 'Player Core', page: 206 };
+return [
+  { id: 'pf2e:rules:companion', name: 'Animal companion rules', type: 'rule', source, stacking: { companion_stage: 'highest' },
+    // "The only item bonuses an animal companion can benefit from are to Speed and AC (their maximum item bonus to AC is +3)", every Speed.
+    limits: { item: { on: ['ac', 'speed', 'speed.*'], max: { ac: 3 }, reason: 'a companion benefits from item bonuses only to Speed and AC, at most +3 to AC' } },
+    // stage: 1 young, and mature adds 1, nimble 2, savage 3, unseen 4, genie-touched 5, indomitable 6, specialized 7 (the highest counts; pf2e/companion.js STAGES). added_damage: nimble's or savage's. grows: how many times it "grows by
+    // one size" if Medium or smaller.
+    nodes: { 'companion.stage': { base: 1 }, 'companion.grows': { base: 0 }, 'companion.added_damage': { base: 0 }, 'companion.specialized': { base: 0 }, 'companion.advanced': { base: 0 },
+      // Barding has a rank of its own: Ambusher and Daredevil raise only unarmored defense. swims: its type has a swim Speed.
+      'rank.armor.barding': { base: 0, data: { fold: 'rank' } }, 'companion.swims': { base: 0 }, 'companion.no_swim': { base: 1 } },
+    // "It's trained in its unarmed attacks, unarmored defense, barding, all saving throws, Perception, Acrobatics, and Athletics."
+    effects: ['weapons.unarmed', 'armor.unarmored', 'armor.barding', 'saves.fortitude', 'saves.reflex', 'saves.will', 'perception', 'skills.acrobatics', 'skills.athletics'].map((n) => rank(n, 1)) },
+  { id: 'pf2e:companion', name: 'Animal Companion', type: 'companion', source, wears: true, ends_with_parent: true,
+    // What it wears (pf2e/barding.js): one suit, as armor, and "A companion can have up to two items invested."
+    nodes: { 'companions.megafauna': { base: 0 }, 'companions.{app}.barding': { base: 0, data: { max: 1 } }, 'companions.{app}.invested': { base: 0, data: { max: 2 } } }, choices: [
+    { id: 'type', level: 1, from: { type: 'animal_companion', level: { max: { node: 'level' } },
+      // "You are a member of the leaf order" (the arboreal sapling): companionType's entry names the order.
+      any: [{ on_list: { list: 'druid.orders', only: true } }, { access: ['uncommon', 'rare', 'unique'] }] }, text: 'The species of animal you choose is called your companion\'s type.' },
+    // What you call it, in your words: a pick's name.
+    { id: 'name', level: 1, optional: true, effects: [] },
+    // World Guide p. 117: "When you pick your animal companion, you can choose to have it be a megafauna animal companion."
+    { id: 'megafauna', level: 1, optional: true, text: 'Megafauna look different, and become savage or indomitable, not nimble.', options: [{ id: 'megafauna', name: 'Megafauna', effects: [{ target: 'companions.megafauna', value: 1 }] }] },
+  ] },
+  // "Increase its proficiency ranks in Intimidation, Stealth, and Survival to trained, and if it was already trained in one of
+  // those skills from its type, increase its proficiency rank in that skill to expert": one step up either way.
+  { id: 'pf2e:companion:mature', name: 'Mature Animal Companion', type: 'companion', ends_with_parent: true, source: { ...source, page: 211 }, companion: { effects: [
+    { target: 'companion.stage', value: 1, bonus_type: 'companion_stage' }, { target: 'companion.grows', value: 1 },
+    ...['str', 'dex', 'con', 'wis'].map((a) => ({ target: `attributes.${a}`, value: 1 })),
+    { target: 'strikes.*.*.damage.0.count', where: { main: true }, value: 1 },
+    ...['perception', 'saves.fortitude', 'saves.reflex', 'saves.will'].map((n) => rank(n, 2)),
+    ...['intimidation', 'stealth', 'survival'].map((s) => ({ target: `rank.skills.${s}`, op: 'increase' })),
+  ] } },
+  // "The first time an animal gains a specialization, it also gains the following": every Specialized Companion feat grants this, and it counts once.
+  { id: 'pf2e:companion:specialized', name: 'Specialized Animal Companion', type: 'companion', ends_with_parent: true, source: { ...source, page: 211 }, repeatable: true, companion: { effects: [
+    { target: 'companion.stage', value: 7, bonus_type: 'companion_stage' }, { target: 'companion.specialized', value: 1 },
+    { target: 'attributes.dex', value: 1 }, { target: 'attributes.int', value: 2 }, rank('weapons.unarmed', 2),
+    ...['perception', 'saves.fortitude', 'saves.reflex', 'saves.will'].map((n) => rank(n, 3)),
+    { target: 'strikes.*.*.damage.0.count', where: { main: true }, value: 1 },
+    // "from 2 to 4 or from 3 to 6": the same again.
+    { target: 'strikes.*.*.damage.0.flat', where: { main: true }, from: 'companion.added_damage' },
+  ] } },
+];
+
+})();
+const barding = (() => {
+// Barding (fc82.75), read by bardingRecord (pf2e/barding.js) when the item is merged with its grade. Magic barding says which
+// barding it is ("This light barding ..."), and is invested; plain barding isn't.
+
+
+const NOBODY = 'Nobody wears this barding: name the companion that does';
+const both = (ids, barding, not_encoded) => ids.map((entry_id) => ({ entry_id, barding, unworn: NOBODY, ...(not_encoded ? { not_encoded } : {}) }));
+// "A +2 item bonus to its Fortitude DC and Reflex DC against attempts to Grapple, Reposition, Shove, or Trip it". specific: the
+// item names the companion, so its own words beat the limit on a companion's item bonuses.
+const spikes = (bonus, damage) => ({ weight: 'light', effects: [
+  ...['fortitude', 'reflex'].map((s) => ({ target: `saves.${s}`, value: bonus, bonus_type: 'item', specific: true, situation: 'to its DC against attempts to Grapple, Reposition, Shove, or Trip it' })),
+  { target: 'abilities.automatic', op: 'add', entry: { id: 'anti_dragon_barding', name: 'Anti-Dragon Barding', text: `A creature that successfully Grapples the animal companion takes ${damage} piercing damage.` } }] });
+const RIDDEN = 'Even without the mount special ability, the companion can still use that Speed while being ridden. Not on the sheet';
+
+return [
+  // Player Core and Core Rulebook, Table 6-18.
+  ...both(['27d54a69-bbdd-4f88-8b27-c90af8158f63', '9b8bab2b-5749-4191-be82-b6d1986b8976'], { by_grade: 'printed' }),
+  // Barding of the Zephyr, GM Core and Core Rulebook.
+  ...both(['887da54f-1ded-4c8d-acc2-fa211c47f97c', 'd774b5d9-6a51-4875-91bf-dd9197f17e50'],
+    { weight: 'light', invested: true, effects: [{ target: 'speed.fly', value: 30, bonus_type: 'speed', situation: 'with Barding of the Zephyr activated' }] },
+    [RIDDEN, "When your companion falls, it gains the effects of gentle landing (feather fall before the remaster). Not on the sheet"]),
+  // Waverider Barding, Grand Bazaar: a swim Speed of 30 feet, or "If your companion already had a swim Speed, ... a +10-foot item
+  // bonus to its swim Speed ... instead".
+  ...both(['94343d95-6f65-4b75-bf0c-1131fd9d53fb'], { weight: 'light', invested: true, effects: [
+    { target: 'speed.swim', compute: WHEN_NODE, args: { node: 'companion.no_swim', value: 30 }, bonus_type: 'speed', situation: 'with Waverider Barding activated' },
+    { target: 'speed.swim', compute: WHEN_NODE, args: { node: 'companion.swims', value: 10 }, bonus_type: 'item', situation: 'with Waverider Barding activated' }] }, [RIDDEN]),
+  // Anti-Dragon Barding, Draconic Codex.
+  ...both(['8f2c1ad0-4647-421d-ab52-55c31aae301a'], { invested: true, by_grade: { 'Anti-Dragon Barding': spikes(2, '1d4'), 'Greater Anti-Dragon Barding': spikes(4, '3d4') } }),
+  // Barding Saddle, Battlecry! and Knights of Lastwall: heavy barding once unfolded, which "has no effect" over other barding.
+  ...both(['0a9c27bf-81cb-4bb1-b36b-6d50a2169b9b', 'ad547a4c-833e-4e75-8238-86e066ae1a7c'], { weight: 'heavy', invested: true, folds: true })
+    .map((o) => ({ ...o, choices: [{ id: 'form', level: 1, optional: true, options: ['saddle', 'barding'], text: 'Unfolded, it covers your mount in heavy barding.' }] })),
 ];
 
 })();
 const familiar = (() => {
 // A familiar (Player Core p. 212): "You gain the Pet general feat, except that your pet has special abilities." What gives one
-// grants this record; pf2e/familiar.js writes character.familiar from it. Its base is Pet's (p. 259), for Pet to use later.
+// grants this record; pf2e/familiar.js writes character.familiar from it. The Pet feat's own (p. 259) is made from it below, with nodes
+// of its own under pet., since you can have both.
 
 
 const add = (list, id, name) => ({ target: `familiar.${list}`, op: 'add', entry: { id, name } });
-return {
-  id: FAMILIAR.id, name: 'Familiar', type: 'familiar', source: { book: 'Player Core', page: 212 },
+const familiar = {
+  id: FAMILIAR.id, name: 'Familiar', type: 'familiar', ends_with_parent: true, source: { book: 'Player Core', page: 212 },
   nodes: {
-    ...FAMILIAR_ABILITIES,
+    ...FAMILIAR_ABILITIES, ...SPECIFIC_FEWER, ...FAMILIAR_FORMS,
     // Those (once, however many sources: root stacking) and any a feat adds beside the pool (Leshy Familiar Secrets).
     'familiar.abilities_per_day': { base: 0 },
     // Abilities it always has, beside the picks (a patron's).
     'familiar.fixed': { list: true },
-    ...Object.fromEntries(['traits', 'senses', 'languages', 'skills', 'resistances', 'immunities'].map((l) => [`familiar.${l}`, { list: true }])),
-    'familiar.hp_per_level': { base: 5 }, 'familiar.major_resistance': { base: 0 }, 'familiar.trait_changes': { base: 0 }, 'familiar.amphibious': { base: 0 }, 'familiar.aquatic': { base: 0 },
+    ...Object.fromEntries(['traits', 'senses', 'languages', 'skills', 'resistances', 'immunities', 'weaknesses', 'specific'].map((l) => [`familiar.${l}`, { list: true }])),
+    'familiar.hp_per_level': { base: 5 }, 'familiar.extra_hp': { base: 0 }, 'familiar.low_ac': { base: 0 }, 'familiar.all_languages': { base: 0 }, 'familiar.resistance_types': { base: 2 }, 'familiar.greater_resistance': { base: 0 }, 'familiar.major_resistance': { base: 0 }, 'familiar.trait_changes': { base: 0 }, 'familiar.amphibious': { base: 0 }, 'familiar.aquatic': { base: 0 },
     'familiar.speed.land': { base: 25 }, ...Object.fromEntries(['swim', 'climb', 'fly', 'burrow'].map((s) => [`familiar.speed.${s}`, { base: 0 }])),
   },
   effects: [{ target: 'familiar.abilities_per_day', from: 'familiar.abilities', bonus_type: 'familiar_abilities' }, add('traits', 'minion', 'Minion'), add('traits', 'animal', 'Animal'), add('senses', 'low_light_vision', 'Low-Light Vision'),
@@ -12391,25 +14433,33 @@ return {
     { id: 'animal', level: 1, optional: true, effects: [] },
     { id: 'form', level: 1, optional: true, text: 'You can choose to instead have an aquatic pet, which breathes in water instead of air and has the aquatic trait, no land Speed, and a swim Speed of 25 feet.',
       options: [{ id: 'land', name: 'Land' }, { id: 'aquatic', name: 'Aquatic', effects: [add('traits', 'aquatic', 'Aquatic'), { target: 'familiar.speed.land', value: -25 }, { target: 'familiar.speed.swim', value: 25, bonus_type: 'speed' }, { target: 'familiar.aquatic', value: 1 }] }] },
-    { id: 'abilities', level: 1, daily: true, pool: 'familiar.abilities', from: { type: 'familiar_ability', not_traits: ['leshy_familiar'] },
+    { id: 'specific', level: 1, optional: true, from: { type: 'specific_familiar', access: ['uncommon', 'rare'] },
+      text: "Any character can gain a specific familiar so long as they already have a familiar with at least the required number of abilities. Once you've selected a specific familiar, you can't change it without losing your familiar. You can never swap out any of its granted or unique abilities. If your familiar gains more abilities than are necessary for that specific familiar, you can use the remaining abilities to select familiar and master abilities as normal." },
+    { id: 'abilities', level: 1, daily: true, pool: 'familiar.abilities', from: { type: 'familiar_ability', not_traits: ['leshy_familiar', 'leshy_familiar_older', 'elemental_familiar'] },
       text: "If your pet is an animal that naturally has one of these abilities (for instance, an owl has a fly Speed), you must select that ability. Your pet can't be an animal that naturally has more pet abilities than the maximum. You can't swap out abilities that are innate to your familiar. For example, you couldn't choose not to give a raven familiar flying." },
   ],
 };
 
+const pet = asPet(familiar);
+const familiarOnly = (e) => e.target === 'pet.abilities_per_day' || e.entry?.id === 'communication';
+return [familiar, { ...pet, id: PET.id, name: 'Pet', source: { book: 'Player Core', page: 259 }, effects: pet.effects.filter((e) => !familiarOnly(e)), choices: pet.choices.filter((c) => !['abilities', 'specific'].includes(c.id)) }];
+
 })();
 const familiarAbilities = (() => {
-// Player Core's familiar and master abilities (pp. 212-214) and the Pet feat's (p. 259), which a familiar can have too: 41
-// records of our own until pfsrd2-data has them (PFSRD2-Parser-4yyx; bd_521Studios-jylja). Each has its AoN Familiars id,
-// so a published one can take its place. needs: what print says you or the familiar must have, checked beside the feats'
-// prerequisites (pf2e/prerequisites.js). Other books' abilities are on bd_521Studios-fc82.60.
+// Familiar and master abilities: Player Core's (pp. 212-214), the Pet feat's (p. 259), which a familiar can have too, and those only
+// other books have (fc82.60). Records of our own until pfsrd2-data has them (bd_521Studios-jylja). Each has its AoN Familiars
+// id, so a published one can take its place. An older version of one here has no record: the newest stands for it. needs: what print
+// says you or the familiar must have, checked beside the feats' prerequisites (pf2e/prerequisites.js); infused reagents and
+// Quick Alchemy wait for the Alchemist, and are only in the text. The Pet feat is at the end, since its options are these.
 
 
 
 const has = (ability) => ({ ability: `pf2e:familiar-ability:${ability}`, text: ability.replaceAll('_', ' ') });
 const level = (min) => ({ node: 'level', min, text: `${min}th level` });
-const slots = (rank) => ({ node: `spellcasting.*.slots.${rank}`, min: 1, text: `${rank}th-rank spell slots` });
+// Of that rank or higher: a Battle Harbinger loses its low ones, and "still qualif[ies]" (Divine Mysteries p. 272).
+const slots = (rank) => ({ any: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10].filter((r) => r >= rank).map((r) => ({ node: `spellcasting.*.slots.${r}`, min: 1 })), text: `${rank}th-rank spell slots` });
 const add = (list, id, name) => ({ target: `familiar.${list}`, op: 'add', entry: { id, name } });
-const speed = (kind, value) => ({ effects: [{ target: `familiar.speed.${kind}`, value }] });
+const speed = (kind, value) => ({ effects: [{ target: `familiar.speed.${kind}`, value, bonus_type: 'speed' }] });
 const sense = (id, name, rest) => ({ effects: [{ target: 'familiar.senses', op: 'add', entry: { id, name, ...rest } }] });
 // "A familiar can have no more than one ability that changes its creature trait", p. 212.
 const swap = (id, name, { effects = [], needs = [], ...rest } = {}) => ({
@@ -12419,6 +14469,7 @@ const swap = (id, name, { effects = [], needs = [], ...rest } = {}) => ({
 const immune = (names) => names.map((n) => add('immunities', n.replaceAll(' ', '_'), n));
 const title = (s) => s.charAt(0).toUpperCase() + s.slice(1);
 const SKILLS = Object.keys(SKILL_ATTRIBUTES).filter((s) => !['acrobatics', 'stealth'].includes(s));
+const SHADOW = { any: [{ list: 'familiar.traits', id: 'shadow' }, { feat: 'Shadowcaster Dedication' }], text: 'a shadow familiar, or to be a shadowcaster' };
 
 const RULES = {
   accompanist: { effects: [{ target: 'skills.performance', compute: BY_RANK, args: { rank: 'rank.skills.performance', by: [1, 1, 1, 2, 2] }, bonus_type: 'circumstance', situation: 'with your familiar nearby to accompany you' }] },
@@ -12435,7 +14486,7 @@ const RULES = {
   // The Spore order: "Your familiar must be a fungus leshy."
   plant: swap('plant', 'Plant', { needs: [{ node: 'druid.own_order.spore', max: 0, text: 'a fungus leshy, for the Spore order' }] }),
   plant_form: { needs: [{ list: 'familiar.traits', id: 'plant', text: 'the plant trait' }] },
-  resistance: { choices: [{ id: 'types', level: 1, count: 2, distinct: true, options: ['acid', 'cold', 'electricity', 'fire', 'poison', 'sonic'].map((r) => ({ id: r, name: r, effects: [add('resistances', r, r)] })) }] },
+  resistance: { choices: [{ id: 'types', level: 1, count: { node: 'familiar.resistance_types' }, distinct: true, options: ['acid', 'cold', 'electricity', 'fire', 'poison', 'sonic'].map((r) => ({ id: r, name: r, effects: [add('resistances', r, r)] })) }] },
   // A Lore too, if you have it.
   skilled: { repeatable: true, choices: [{ id: 'skill', level: 1, distinct: 'familiar-skilled', made: 'skill', options: SKILLS, effects: [{ target: 'familiar.skills', op: 'add', entry: { id: '{pick}' } }] }] },
   speech: { needs: [{ list: 'languages', pick: 'language', text: 'a language you know' }], choices: [{ id: 'language', level: 1, from: { list: 'languages' }, effects: [{ target: 'familiar.languages', op: 'add', entry: { id: '{pick}' } }] }] },
@@ -12460,6 +14511,16 @@ const RULES = {
   flier: speed('fly', 25),
   scent: sense('scent', 'Scent', { acuity: 'imprecise', range: 30 }),
   tough: { effects: [{ target: 'familiar.hp_per_level', value: 2 }] },
+  // Other books'. "This ability is for a shadow familiar. A shadowcaster, however, can select this ability for any kind of familiar."
+  darkeater: { needs: [SHADOW] },
+  shadow_step: { needs: [level(7), SHADOW] },
+  greater_resistance: { needs: [has('resistance')], effects: [{ target: 'familiar.greater_resistance', value: 1 }] },
+  item_delivery: { needs: [has('manual_dexterity')] },
+  lab_assistant: { needs: [has('manual_dexterity')] },
+  poison_reservoir: { needs: [{ list: 'familiar.specific', id: 'homunculus', text: 'a homunculus familiar' }] },
+  tremorsense: sense('tremorsense', 'Tremorsense', { acuity: 'imprecise', range: 30 }),
+  versatile_form: { needs: [{ list: 'familiar.traits', id: 'construct', text: 'the construct trait' }, { node: 'rank.skills.crafting', min: 1, text: 'trained in Crafting' }] },
+  wavesense: sense('wavesense', 'Wavesense', { acuity: 'imprecise', range: 30 }),
   verdant_burst: { needs: [{ ...slots(2), text: '2nd-rank spell slots' }] },
 };
 
@@ -12508,6 +14569,33 @@ const ABILITIES = [
   ["tough", "Tough", 148, 259, "familiar", "Your familiar's max HP increase by 2 per level."],
 ];
 
+// Only in other books: the same, then the book.
+const OTHERS = [
+  ["alchemical_gut", "Alchemical Gut", 90, 51, "familiar", "Your familiar can act as a bomb coagulant alembic by swallowing the bomb to be affected, which takes two Interact actions from it and one from you. Your familiar regurgitates the concentrated item 1 minute later. If your familiar tries to distill a bomb that's level is higher than your own –1, it instead takes damage as though it were successfully struck with the bomb.", "Treasure Vault"],
+  ["ambassador", "Ambassador", 61, 34, "familiar", "Your familiar knows how to act cute or focused on cue, helping you make a good impression. Despite being a minion, your familiar gains 1 reaction at the start of its turns, which it can use only to Aid you on a Diplomacy check to Make an Impression (it still has to prepare to help you as normal for the Aid reaction, which requires it to participate throughout the activity). It automatically succeeds at its check to Aid you with those skills or automatically critically succeeds if you're a master of the skill in question.", "Grand Bazaar"],
+  ["darkeater", "Darkeater", 51, 229, "familiar", "Your familiar naturally recovers in the shadows. After spending 10 consecutive minutes in an area of dim light or darkness, your familiar recovers a number of Hit Points equal to half your level. This ability is for a shadow familiar. A shadowcaster, however, can select this ability for any kind of familiar.", "Secrets of Magic"],
+  ["extra_alchemy", "Extra Alchemy", 152, 170, "master", "Your familiar helps you brew items at the start of the day. You can create one additional item with advanced alchemy during your daily preparations.", "Player Core 2"],
+  ["extra_reagents", "Extra Reagents", 14, 218, "master", "Your familiar grows extra infused reagents on or in its body. You gain an additional batch of infused reagents. You must have the infused reagents ability to select this ability.", "Core Rulebook"],
+  ["extra_vial", "Extra Vial", 153, 170, "master", "Your familiar accretes alchemical liquids in its body. Once per day, you can Interact when your familiar is adjacent to you to gain a versatile vial.", "Player Core 2"],
+  ["gills", "Gills", 62, 34, "familiar", "Your familiar grows a set of gills, allowing it to breathe water in addition to air.", "Grand Bazaar"],
+  ["greater_resistance", "Greater Resistance", 63, 34, "familiar", "Your familiar increases the resistance it gains from its resistance familiar ability to 3 + half your level. Your familiar must have the resistance ability to select this.", "Grand Bazaar"],
+  ["item_delivery", "Item Delivery", 149, 170, "familiar", "If your familiar is adjacent to you, you can Command it to deliver an item. Instead of its normal 2 actions, your familiar Interacts to take an item you're holding of light Bulk or less, then takes one move action, then finally Interacts to pass off the item to another willing creature. It can instead administer the item to the creature if it can do so with 1 action and has an appropriate type of item (such as alchemical elixir). If your familiar doesn't reach the target this turn, it holds the item until commanded otherwise. Your familiar must have the manual dexterity ability to select this.", "Player Core 2"],
+  ["jet", "Jet", 94, 42, "familiar", "Your familiar can use bursts of elemental energy or magic to Leap up to 30 feet in any direction, even if that would exceed its normal maximum distance for leaping. The Leap must begin and end on a solid surface capable of supporting the familiar.", "Rage of Elements"],
+  ["kindling", "Kindling", 169, 124, "master", "You can immolate your familiar's body for a surge of power. Once per day as a free action, when you Cast a Spell that has the fire trait, deals damage, and doesn't have a duration, you can sacrifice your familiar to empower the spell. Your familiar is immediately slain, and you gain a status bonus to that spell's damage equal to twice the spell level.", "Tian Xia Character Guide"],
+  ["lab_assistant", "Lab Assistant", 9, 218, "familiar", "It can use your Quick Alchemy action. You must have Quick Alchemy, and your familiar must be in your space. This has the same cost and requirement as if you used it. It must have the manual dexterity ability to select this.", "Core Rulebook"],
+  ["levitator", "Levitator", 95, 42, "familiar", "Using magnetism, magic, or other forces, your familiar can float up to 3 feet above solid and liquid surfaces while moving at a Speed of 25 feet. This allows it to ignore difficult terrain and damaging effects related to coming into direct contact with the surface. It typically allows the familiar to also avoid triggering the reactions of hazards that require you to step on them or an attached pressure plate.", "Rage of Elements"],
+  ["play_dead", "Play Dead", 167, 124, "familiar", "Your familiar pretends to be inanimate, hiding its supernatural capabilities. It can Hide without any cover or concealment from creatures that don't realize it's alive, so long as it's in a location where it wouldn't seem out of place. If the familiar succeeds, onlookers still see it, but they mistake it for an inanimate object. After being fooled once, they realize your familiar is alive, and it can't Hide from them in that way again.", "Tian Xia Character Guide"],
+  ["poison_reservoir", "Poison Reservoir", 150, 170, "familiar", "Your familiar has a reservoir for poison, allowing it to apply an injury poison to an adjacent ally's exposed weapon with a single Interact action. You must supply the poison and instill it into this reservoir using two consecutive Interact actions. You must have a homunculus familiar to select this ability.", "Player Core 2"],
+  ["second_opinion", "Second Opinion", 151, 170, "familiar", "Your familiar is your academic confidant. Despite being a minion, your familiar gains 1 reaction at the start of its turns, which it can use only to Aid you on a Recall Knowledge skill check for a skill in which it has the skilled familiar ability (it still has to prepare to help you as normal for the Aid reaction). It automatically succeeds at its check to Aid you with those skills or automatically critically succeeds if you're a master of the skill in question.", "Player Core 2"],
+  ["shadow_step", "Shadow Step", 52, 229, "familiar", "This ability is for a shadow familiar. A shadowcaster, however, can select this ability for any kind of familiar. Your familiar gains the Shadow Step action. You must be at least 7th level to select this familiar ability for your familiar. Shadow Step [one-action] (conjuration, shadow, teleportation) Requirements The familiar is in dim light or darkness. Effect The familiar teleports itself up to 30 feet. The destination must be in dim light or darkness and must be within your familiar's line of sight and line of effect. This action has the trait matching your tradition of magic, or occult if you aren't a spellcaster.", "Secrets of Magic"],
+  ["snoop", "Snoop", 66, 34, "familiar", "Your familiar keeps its eyes and ears open, ready to relay every snippet of gossip it catches, helping you gather information. Despite being a minion, your familiar gains 1 reaction at the start of its turns, which it can use only to Aid you on a Diplomacy check to Gather Information (it still has to prepare to help you as normal for the Aid reaction, which requires it to participate throughout the activity). It automatically succeeds at its check to Aid you with those skills or automatically critically succeeds if you're a master of the skill in question.", "Grand Bazaar"],
+  ["tattoo_transformation", "Tattoo Transformation", 72, 34, "master", "Your familiar can transform into a tattoo you carry on your flesh. When transformed into a tattoo, the familiar looks like a colorful and stylized version of itself and can't act except to turn back into a familiar. It isn't affected by area effects and must be targeted separately to affect it, which requires knowledge that it's a creature. This means you and your allies can heal or assist the familiar while most enemies stay unaware of its true nature. Creatures must attempt a DC 20 Perception check to Seek to realize a tattoo is actually a familiar (which few foes will try). Your familiar can still communicate its feelings empathically. Transforming into a tattoo or back to familiar form is a 1-minute activity that has the concentrate trait.", "Grand Bazaar"],
+  ["threat_display", "Threat Display", 67, 34, "familiar", "Your familiar helps you convey wordless threats through body language. Whenever you attempt an Intimidation check to Demoralize a creature, if your familiar is within 30 feet of your target and can act, it accompanies you with snarls, hisses, or raising its hackles. If it can do so, you don't take the normal –4 penalty on the Intimidation check if your target doesn't understand the language you're speaking.", "Grand Bazaar"],
+  ["tremorsense", "Tremorsense", 68, 34, "familiar", "Your familiar is keenly aware of any vibrations traveling through a surface. It gains imprecise tremorsense with a range of 30 feet.", "Grand Bazaar"],
+  ["versatile_form", "Versatile Form", 168, 124, "familiar", "The crafted body of your familiar allows you to make adjustments to it when required. Once per day, you can spend 10 minutes to change one familiar or master ability your familiar possesses. To select this ability, your familiar must be a construct, and you must be at least trained in Crafting.", "Tian Xia Character Guide"],
+  ["wavesense", "Wavesense", 69, 34, "familiar", "Your familiar can sense vibrations in the water. It gains imprecise wavesense with a range of 30 feet.", "Grand Bazaar"],
+];
+
 // The leshy familiar abilities of the druid feat Leshy Familiar Secrets (p. 130), which only its own choice offers: the trait, ours,
 // keeps them out of the day's others. Their AoN ids aren't known.
 const LESHY = [
@@ -12515,12 +14603,184 @@ const LESHY = [
   ["purify_air", "Purify Air", "Your familiar recycles air, providing enough oxygen for a Medium creature in areas with stale air, such as a sealed chamber or extradimensional space. Creatures within a 15-foot emanation of the leshy gain a +2 circumstance bonus to their saving throws against inhaled poison effects, olfactory effects, or other effects that rely on breathing (such as toxic cloud), at the GM’s discretion."],
   ["verdant_burst", "Verdant Burst", "When your familiar dies, it releases its primal energy to cast the 3-action version of heal, heightened to a rank 1 lower than your highest-rank spell slot. The heal spell gains a status bonus equal to twice the spell’s rank to the Hit Points it restores to plants. You must be able to cast 2nd-rank spells using spell slots to select this familiar ability."],
 ];
+// The Advanced Player's Guide's (p. 124), for its own Leshy Familiar Secrets; Grasping Tendrils is in the same words.
+const OLDER_LESHY = [
+  ["purify_air_older", "Purify Air", "Your familiar recycles air, providing enough oxygen for a Medium creature in areas with stale air, such as a sealed chamber or extradimensional space. If the leshy is within the area of an inhaled poison effect or an effect that relies on smell, creatures within a 15-foot emanation from the leshy gain a +2 circumstance bonus to their saving throws against the effect."],
+  ["verdant_burst_older", "Verdant Burst", "When your familiar dies, it releases its primal energy to cast the 3-action version of heal, heightened to a level 1 lower than your highest-level spell slot. The heal spell gains a status bonus equal to twice the spell's level to the Hit Points it restores to plants. You must be able to cast 2nd-level spells using spell slots to select this familiar ability.", RULES.verdant_burst.needs],
+];
 
-const record = (id, name, page, kind, text, rest) => ({ id: `pf2e:familiar-ability:${id}`, name, type: 'familiar_ability', kind, text, source: { book: 'Player Core', page }, ...rest, ...RULES[id] });
+// The elementalist's (Elemental Familiar, Rage of Elements p. 59, fc82.66), which only that feat's choice offers.
+const ELEMENTAL = [
+  ["Air", "If your familiar stays completely still for 1 round, it becomes invisible until it next takes an action. Any motion, even being moved or carried by another creature, ends this effect."],
+  ["Earth", "Your familiar gains resistance to physical damage (except adamantine) equal to half your level."],
+  ["Fire", "Your familiar sheds bright light in a 20-foot radius (and dim light for the next 20 feet) and emits warmth. Creatures who remain within a 15-foot emanation don't take damage from severe environmental cold."],
+  ["Metal", "Your familiar gains resistance to physical damage from metal weapons equal to half your level."],
+  ["Water", "Your familiar can move through a gap at least 2 inches wide without Squeezing and can Squeeze through a gap at least 1 inch wide."],
+  ["Wood", "If your familiar remains in bright light for 1 round, it gains fast healing equal to half your level. Once it is out of bright light, this effect ends."],
+];
+
+const record = (id, name, page, kind, text, rest, book = 'Player Core') => ({ id: `pf2e:familiar-ability:${id}`, name, type: 'familiar_ability', ends_with_parent: true, kind, text, source: { book, page }, ...rest, ...RULES[id] });
+
+// Pet, p. 259: its own creature, beside a familiar (rules/familiar.js), with two of page 259's abilities for good.
+const pets = asPet({ options: ABILITIES.filter(([, , , page]) => page === 259).map(([id, name, , , , text]) => ({ id, name,
+  effects: [...(RULES[id]?.effects ?? (id === 'fast_movement' ? [{ target: 'familiar.fast_movement', value: 1 }] : [])), { target: 'familiar.fixed', op: 'add', entry: { id, name, text: text.replaceAll('Your familiar', 'Your pet').replaceAll("your familiar's", "your pet's") } }] })),
+fast: RULES.fast_movement.choices[0].options });
+const PET_FEAT = { entry_id: '8afff8a9-82f0-4379-87d7-2a23fdaf3f61', nodes: { 'pet.fast_movement': { base: 0 } }, grants: [{ id: 'pet', level: 1, ref: PET }],
+  choices: [{ id: 'pet-abilities', level: 1, count: 2, distinct: true, access: true, text: 'When you gain your pet, choose two of the following abilities. If your pet is an animal that naturally has one of these abilities, you must select that ability. The GM might add some familiar abilities.', options: pets.options },
+    { id: 'fast-movement', level: 1, count: { node: 'pet.fast_movement' }, text: "Increase one of the pet's Speeds from 25 feet to 40 feet.", options: pets.fast }] };
+
 return [
   ...ABILITIES.map(([id, name, aonid, page, kind, text]) => record(id, name, page, kind, text, { aonid })),
-  ...LESHY.map(([id, name, text]) => record(id, name, 130, 'familiar', text, { traits: ['leshy_familiar'] })),
+  ...OTHERS.map(([id, name, aonid, page, kind, text, book]) => record(id, name, page, kind, text, { aonid }, book)),
+  ...LESHY.map(([id, name, text]) => record(id, name, 130, 'familiar', text, { traits: ['leshy_familiar', ...(id === 'grasping_tendrils' ? ['leshy_familiar_older'] : [])] })),
+  ...OLDER_LESHY.map(([id, name, text, needs]) => record(id, name, 124, 'familiar', text, { traits: ['leshy_familiar_older'], ...(needs ? { needs } : {}) }, "Advanced Player's Guide")),
+  ...ELEMENTAL.map(([name, text]) => record(`elemental_${name.toLowerCase()}`, name, 59, 'familiar', text, { traits: ['elemental_familiar', name.toLowerCase()], effects: [add('traits', name.toLowerCase(), name)] }, 'Rage of Elements')),
+  PET_FEAT,
 ];
+
+})();
+const specificFamiliars = (() => {
+// Specific familiars (fc82.60; Player Core 2 pp. 170-171, Advanced Player's Guide p. 148), records of our own until pfsrd2-data has
+// them, picked on the familiar (rules/familiar.js). Each takes its required number of familiar abilities out of the day's, and always
+// has the abilities it grants and its own. aonid is its page on AoN's list of specific familiars, a list of its own. An older
+// version is _older. The rules by hand are RULES; what has no number is in print's words.
+
+
+const add = (list, id, name, more) => ({ target: `familiar.${list}`, op: 'add', entry: { id, name, ...more } });
+const has = (id) => ({ id, level: 1, ref: { id: `pf2e:familiar-ability:${id}` } });
+const immune = (names) => names.map((n) => add('immunities', n.replaceAll(' ', '_'), n));
+const speed = (kind, value) => ({ target: `familiar.speed.${kind}`, value, bonus_type: 'speed' });
+const land = (value) => ({ target: 'familiar.speed.land', value });
+// Weakness and a resistance of its own: your level, and half of it.
+const weak = (name) => add('weaknesses', name, name);
+const resist = (name) => add('resistances', name, name);
+// An id of its own, so the Resistance ability's for the same type counts too, and the higher shows.
+const half = (name) => add('resistances', `own_${name}`, name, { half: true });
+const CONSTRUCTED = immune(['bleed', 'death effects', 'disease', 'doomed', 'drained', 'fatigued', 'healing', 'necromancy', 'nonlethal attacks', 'paralyzed', 'poison', 'sickened', 'unconscious']);
+const UNDEAD = immune(['death effects', 'disease', 'poison', 'unconscious']);
+// The Resistance ability asks for two types; a familiar that prints one, or a type it doesn't offer, answers for the rest.
+const resistance = (type) => ({ ...has('resistance'), answers: { types: type } });
+const ONE_TYPE = { target: 'familiar.resistance_types', value: -1 };
+const skilled = (...skills) => skills.map((s, i) => ({ ...has('skilled'), id: i ? `skilled-${i + 1}` : 'skilled', ...(s ? { answers: { skill: s } } : {}) }));
+// "Air wisps gain flier, earth wisps gain burrower, fire wisps gain jet, metal wisps gain levitator, water wisps gain amphibious, and wood wisps gain climber."
+const AMPHIBIOUS = [add('traits', 'amphibious', 'Amphibious'), { target: 'familiar.amphibious', value: 1 }, speed('swim', 25), { target: 'familiar.speed.land', compute: WHEN_NODE, args: { node: 'familiar.aquatic', value: 25 } }];
+const MOBILITY = { air: [speed('fly', 25)], earth: [speed('burrow', 5)], fire: [], metal: [], water: AMPHIBIOUS, wood: [speed('climb', 25)] };
+const NAMES = { air: 'Air', earth: 'Earth', fire: 'Fire', metal: 'Metal', water: 'Water', wood: 'Wood' };
+// Its element for good, which the Elemental ability takes as its own.
+const element = (text, more = {}) => ({ id: 'element', level: 1, text, options: Object.entries(MOBILITY).map(([id, effects]) => ({ id, name: NAMES[id], effects: [...effects, ...(more[id] ?? [])] })) });
+const OF_ELEMENT = { ...has('elemental'), answers: { element: { pick: '{app}/element' } } };
+const only = (x) => ({ ...has('elemental'), answers: { element: x } });
+const without = (grants, ...ids) => grants.filter((g) => !ids.includes(g.id));
+const spellslime = { effects: [{ target: 'familiar.low_ac', value: 1 }, ...immune(['critical hits', 'precision damage']), add('senses', 'magic_scent', 'Magic Scent', { acuity: 'imprecise', range: 30 })],
+  needs: [{ node: 'spellcasting.*.slots.1', min: 1, text: 'to cast spells using spell slots' }] };
+// "You can use one familiar ability to reinforce the poppet's construction, removing this weakness for the day."
+const poppet = { choices: [{ id: 'reinforced', level: 1, optional: true, daily: true, text: "You can use one familiar ability to reinforce the poppet's construction, removing its weakness to fire for the day.",
+  options: [{ id: 'reinforced', name: 'Reinforced', effects: [{ target: 'familiar.abilities', value: -1 }, { target: 'familiar.weaknesses', op: 'remove', entry: { id: 'fire' } }] }] }] };
+const pipefox = (...skills) => ({ effects: [{ target: 'familiar.all_languages', value: 1 }], choices: [{ id: 'language', level: 1, from: { list: 'languages' }, effects: [], text: "One common language you don't know." }],
+  grants: (g) => [...without(g, 'skilled', 'speech'), ...skilled(...skills), { ...has('speech'), answers: { language: { pick: '{app}/language' } } }] });
+const spiritGuide = { effects: [{ target: 'familiar.extra_hp', value: 10 }], choices: [{ id: 'attack', level: 1, text: 'You choose whether it has a jaws or claws unarmed attack when you first gain the spirit guide as your familiar.',
+  options: [['jaws', 'Jaws', 'deals 1d6 piercing damage'], ['claws', 'Claws', 'deals 1d4 slashing damage, has the agile trait,']].map(([id, name, does]) => ({ id, name, effects: [add('fixed', id, name, { text: `An unarmed attack using your normal melee attack bonus. It ${does} and is in the brawling group.` })] })) }] };
+const wyrm = { grants: (g) => [...without(g, 'skilled'), ...skilled('arcana', 'society')] };
+
+const RULES = {
+  imp_older: { effects: [ONE_TYPE, resist('fire')], grants: (g) => [...without(g, 'resistance', 'skilled'), resistance('poison'), ...skilled('deception')] },
+  imp: { effects: [ONE_TYPE], grants: (g) => [...without(g, 'resistance', 'skilled'), resistance('poison'), ...skilled('deception')] },
+  spellslime_older: spellslime, spellslime,
+  aeon_wyrd_older: { effects: [land(-25), ...CONSTRUCTED, weak('sonic')] },
+  aeon_wyrd: { effects: [land(-25), weak('sonic')] },
+  calligraphy_wyrm_older: wyrm, calligraphy_wyrm: wyrm,
+  poppet_older: { ...poppet, effects: [...CONSTRUCTED, weak('fire')] },
+  poppet: { ...poppet, effects: [weak('fire')] },
+  shadow_familiar: { effects: [ONE_TYPE, resist('negative')], grants: (g) => [...without(g, 'resistance'), resistance('cold')] },
+  clockwork_familiar: { effects: [...CONSTRUCTED, weak('electricity')] },
+  // "Air wisps gain flight, earth wisps gain burrower, fire wisps gain greater resistance (fire), and water wisps gain amphibious."
+  elemental_wisp_older: { choices: [{ id: 'element', level: 1, text: 'Choose air, earth, fire, or water. Your wisp is a wisp of that element and gains that trait.', options: ['air', 'earth', 'fire', 'water'].map((id) => ({ id, name: NAMES[id],
+    effects: [add('traits', id, NAMES[id]), ...MOBILITY[id], ...(id === 'fire' ? [resist('fire'), { target: 'familiar.greater_resistance', value: 1 }] : [])] })) }] },
+  nosoi: { effects: [half('negative'), half('poison')] },
+  pipefox_older: pipefox(undefined, undefined), pipefox: pipefox(undefined),
+  crawling_hand: { effects: UNDEAD }, old_friend: { effects: UNDEAD },
+  polong: { effects: UNDEAD, grants: (g) => [...without(g, 'skilled'), ...skilled('society')] },
+  talking_head: { effects: [...UNDEAD, land(-10)],
+    choices: [{ id: 'skill', level: 1, options: ['arcana', 'occultism'], made: 'skill', effects: [], text: 'Your choice of arcana, occultism, or one kind of lore.' }],
+    grants: (g) => [...without(g, 'skilled'), { ...has('skilled'), answers: { skill: { pick: '{app}/skill' } } }] },
+  // Two cantrips by one Cantrip Connection.
+  ceru: { effects: [{ target: 'spellcasting.*.cantrips', value: 1 }] },
+  spirit_guide_older: spiritGuide, spirit_guide: spiritGuide,
+  mood_cloud: { grants: (g) => [...without(g, 'elemental'), only('air')] },
+  cullitox_shardling: { effects: [add('senses', 'crystal_scent', 'Crystal Scent', { acuity: 'imprecise', range: 60 })], grants: (g) => [...without(g, 'elemental'), only('earth')] },
+  elemental_wisp: { choices: [element("You choose the element when you gain the specific familiar and can't change it each day.")], grants: (g) => [...without(g, 'elemental'), OF_ELEMENT] },
+  gennayn: { effects: [add('skills', 'diplomacy', 'Diplomacy')], choices: [element('Your gennayn gains a familiar ability depending on its element.')], grants: (g) => [...without(g, 'elemental'), OF_ELEMENT] },
+  elemental_scamp: { choices: [element("You choose a type of scamp and can't change the element each day.", { wood: [add('traits', 'plant', 'Plant')] })], grants: (g) => [...without(g, 'elemental'), OF_ELEMENT] },
+  sweet_beasts_chocolate_mouse: { grants: (g) => [...without(g, 'fast_movement'), { ...has('fast_movement'), answers: { speed: 'land' } }] },
+  homunculus: { choices: [{ id: 'porter', level: 1, from: { type: 'familiar_ability', names: ['Item Delivery', 'Valet'] }, text: 'You can choose for your homunculus to have either item delivery or valet.' }] },
+  lantern_wisp: { effects: [ONE_TYPE, resist('fire')], grants: (g) => [...without(g, 'resistance'), resistance('cold')] },
+  dust_bunny: { grants: (g) => [...without(g, 'skilled'), ...skilled('arcana')] },
+  // Perception is at least as good without Skilled.
+  grindle_drake: { grants: (g) => [...without(g, 'skilled'), ...skilled('survival')] },
+};
+
+// [id, name, AoN id, book, page, required number of abilities, traits, granted abilities, what it is, [[ability of its own, text]]]
+const SPECIFIC = [
+  ["faerie_dragon", "Faerie Dragon", 1, "Advanced Player's Guide", 147, 6, ["Dragon"], ["amphibious", "darkvision", "flier", "manual_dexterity", "speech", "touch_telepathy"], "These tiny, mischievous dragons make natural allies for benevolent or capricious characters.", [["Breath Weapon", "[two-actions] (arcane, evocation, poison) Frequency once per hour; Effect The faerie dragon breathes euphoric gas in a 10-foot cone. Each creature in the area must attempt a Fortitude save against your class DC or spell DC, whichever is higher. A creature that fails its save is stupefied 2 and slowed 1 for 1d4 rounds; on a critical failure, the duration is 1 minute."]]],
+  ["imp_older", "Imp", 2, "Advanced Player's Guide", 147, 8, ["LE", "Devil", "Fiend"], ["darkvision", "flier", "manual_dexterity", "resistance", "skilled", "speech", "touch_telepathy"], "Imp familiars pretend to be subservient in order to trick their masters into losing their souls to Hell.", [["Imp Invisibility", "Once per hour, your imp familiar can cast 2nd-level invisibility on itself as a divine innate spell."], ["Infernal Temptation", "[one-action] (concentrate, divine, enchantment, evil, fortune) Frequency once per day; Effect The imp offers a non-fiend within 15 feet a bargain, granting a boon of good luck if the creature accepts. The boon lasts for 1 hour once accepted. If the creature dies while the boon is in place, its soul travels to Hell, where it is bound for eternity and unable to be raised or resurrected except by wish or similar magic. Once during the hour, the creature can roll an attack roll or saving throw twice and use the higher result."]]],
+  ["spellslime_older", "Spellslime", 3, "Advanced Player's Guide", 147, 4, ["Ooze"], ["climber", "darkvision", "tough"], "These friendly, colorful oozes congeal from the essences left over from casting spells. They are extremely loyal to their masters. You can select a spellslime familiar only if you can cast spells using spell slots.", [["Magic Scent", "Your spellslime familiar gains an imprecise sense with a range of 30 feet that enables it to smell magic of the same tradition as your own."], ["Ooze Defense", "Your spellslime familiar is easy to hit, but it lacks weak points. It is immune to critical hits and precision damage, but its AC is only 10 + your level (instead of an AC equal to yours)."], ["Slime Rejuvenation", "Your spellslime familiar gains the focused rejuvenation ability, but it recovers 2 Hit Points per level when you Refocus instead of 1."]]],
+  ["aeon_wyrd_older", "Aeon Wyrd", 4, "PFS Guide", 122, 3, ["Construct"], ["flier"], "An aeon wyrd is a floating swarm of gemstones surrounding a larger stone. It grants the power of its internal aeon stone to its master.", [["Aeon Stone Reservoir", "Your aeon wyrd can hold any aeon stone as a powerfully resonant nucleus that holds it together. You gain the aeon stone's benefits without needing to use one of your investiture slots for the day, and you also gain the aeon stone's resonant power, without interfering with any wayfinder you invest."], ["Can't Walk", "Your aeon wyrd has no land Speed."], ["Constructed", "Your aeon wyrd is immune to bleed, death effects, disease, doomed, drained, fatigued, healing, necromancy, nonlethal attacks, paralyzed, poison, sickened, and unconscious. It can recover Hit Points only via the Repair action and other methods that fix items, not from any form of Hit Point healing. It's destroyed at 0 HP."], ["Crystalline", "Your aeon wyrd's crystalline structure makes it vulnerable to sonic attacks. It gains weakness to sonic damage equal to your level."]]],
+  ["calligraphy_wyrm_older", "Calligraphy Wyrm", 5, "PFS Guide", 122, 6, ["Beast"], ["darkvision", "flier", "manual_dexterity", "scent", "skilled", "speech"], "Calligraphy wyrms are curious dragons constantly in search of new lore and writing. They make natural allies for Pathfinders. While knowledgeable, calligraphy wyrms can also be know-it-alls. Their chirpy, high-pitched voices make this attitude humorous to some and insufferable to others.", [["Ink Spray", "[one-action] (arcane, evocation) Frequency once per 10 minutes; Effect The wyrm splatters ink in a 10-foot cone. Each creature in the area must succeed at a Reflex save or become covered in ink. Ink spray has the effects of glitterdust except the creature isn't dazzled, and it can remove its blindness by spending a single action, which has the manipulate trait, to wipe off the ink from their face."], ["Stylus Claws", "Your calligraphy wyrm has stylus-shaped claws that it can fill with its natural ink, using its claw as a pen without having to purchase ink."]]],
+  ["dweomercat_cub", "Dweomercat Cub", 6, "PFS Guide", 122, 4, ["Beast"], ["darkvision", "scent", "speech"], "Pathfinder agent Arianrhod Thriceborn, an adherent of the Eldest Magdh, raised a litter of these intelligent mystical felines from the First World. Dweomercat cubs are curious and love exploring ley lines and traveling the world. At only 1 foot tall and weighing 15 pounds, dweomercat cubs are smaller than their egos and curiosity imply.", [["Alter Dweomer", "[one-action] (abjuration, arcane) Frequency once per 10 minutes; Requirements The dweomercat cub was targeted by a spell or was within the area of a spell as it was cast since its last turn; Effect The dweomercat cub gains an effect related to the school of the triggering spell. Other than the damage, the effect lasts for 1d4 rounds or until the dweomercat cub Dismisses the effect, whichever comes first. Abjuration The cub gains a +1 status bonus to AC. Conjuration A cloud of fog appears in a 5-foot burst centered on a corner of the cub's space. Anything in the cloud is concealed. Divination The cub gains a +1 status bonus to skill checks. Enchantment The cub gains a +1 status bonus to saves. Evocation Magical feedback deals 1d6 force damage for every 2 levels you have to the triggering spellcaster (basic Reflex save using your class DC or spell DC, whichever is higher). Illusion The cub becomes invisible. This effect ends if the cub uses a hostile action, in addition to the normal end conditions. Necromancy The cub gains temporary HP equal to your level. Transmutation The cub gains a +1 status bonus to attack rolls."], ["Detect Magic", "Your dweomercat cub can cast 1st-level detect magic as an arcane innate spell."]]],
+  ["poppet_older", "Poppet", 7, "PFS Guide", 123, 1, ["Construct"], [], "Endlessly modifiable, poppet familiars made of wicker and wood are among the most basic construct familiars available to Pathfinder agents across the globe.", [["Constructed", "Your poppet is immune to bleed, death effects, disease, doomed, drained, fatigued, healing, necromancy, nonlethal attacks, paralyzed, poison, sickened, and unconscious. It can recover Hit Points only via the Repair action and other methods that fix items, not from any form of Hit Point healing. It's destroyed at 0 HP."], ["Flammable", "Your poppet's components make it particularly vulnerable to fire. It gains weakness to fire equal to your level. You can spend an additional familiar ability, either permanently or on a per-day basis, to reinforce the poppet's construction, removing this weakness."]]],
+  ["shadow_familiar", "Shadow Familiar", 8, "Secrets of Magic", 229, 7, ["Uncommon", "Shadow"], ["darkvision", "manual_dexterity", "masters_form", "resistance", "shadow_step"], "Some spellcasters and ritualists don't just summon and bind a familiar, but instead transform their own shadow into a familiar. These casters can be identified by their lack of a shadow regardless of the level of light in the area and by the strange muted appearance of any article of clothing or jewelry they wear. Occasionally mistaken for vampires or other undead by the cautious or superstitious, these spellcasters nonetheless find the trade worth it in exchange for the unique abilities their shadow familiar can possess. Shadow familiars are a type of specific familiar. While all shadowcasters have access to these familiars, there are other paths to learn the proper magic to obtain a shadow familiar.", [["Become Shadow", "[one-action] (shadow, transmutation) The shadow familiar transforms its body into barely tangible shadow. It gains resistance to all damage (except force) equal to half your level but can't use any actions requiring a physical form. The familiar can also slip through gaps at least 2 inches wide, or 1 inch wide if it Squeezes. It can use this action again to return to its normal form. This action has the trait matching your tradition of magic, or occult if you aren't a spellcaster."], ["Slink In Shadows", "The shadow familiar can Hide or end its Sneak in a creature's or object's shadow."], ["Steal Shadow", "[one-action] (necromancy) Frequency once per 10 minutes; Effect The shadow familiar makes a melee attack with an attack roll modifier equal to your spell attack roll modifier. If the Strike is successful, the target is enfeebled 1 and its shadow disappears. After 24 hours, the enfeebled condition ends, and they regain their shadow once more. Any effect that reduces or removes the enfeebled condition restores their shadow as well. This action has the trait matching your tradition of magic, or occult if you aren't a spellcaster."]]],
+  ["clockwork_familiar", "Clockwork Familiar", 9, "Grand Bazaar", 23, 3, ["Uncommon", "Clockwork", "Construct"], ["darkvision"], "A clockwork creature is typically composed entirely of turning gears and small bronze steam pipes. It can take the form of any Tiny animal, such as a small mammal, reptile, or bird. Its eyes are cut from glittering glass, with many facets within to help it process what it sees. Any teeth, beak, and tongue are rendered out of iron. When it moves, its joints emit little croaks and whistles, and it occasionally emits electrical sparks if perturbed. Clockwork creatures who live near the sea, or are otherwise exposed to water often, might squeeze lemons and use the juice to wash themselves. They can also blow steam out of the pipes on their bodies to intimidate an enemy or put up a smokescreen. Your clockwork familiar is a specific familiar. Specific familiars (Advanced Player's Guide 147) are familiars with unique abilities. In order for you to choose a specific familiar, your familiar must be capable of having the template's required number of familiar abilities. A specific familiar gains the listed traits and several abilities, including abilities it can gain only as a specific familiar. Much like a familiar that naturally has a familiar ability, you can never swap out any of these granted or unique abilities. Once you've selected a specific familiar, you can't change it without losing your familiar—this uses the same rules as if your familiar had died. If your familiar gains more abilities than necessary to become a specific familiar, you can spend the remaining abilities normally. If your clockwork familiar is destroyed, it can be brought back to life through any conventional means that would bring back a living familiar, such as through resurrection magic.", [["Clockwork", "You need to keep your clockwork familiar wound, but the process isn't particularly onerous or time consuming. If you spend 1 minute winding up your clockwork familiar with a unique key only you can use, it can remain active for 24 hours, after which time it becomes unaware of its surroundings and can't act until it's wound again. Enemies can attempt to disable the clockwork familiar, with a standard DC for your level to Disable a Device, to reduce the remaining operational time by 1 hour (or 2 hours on a critical success). Certain other abilities that adversely affect technology might also reduce the clockwork familiar's remaining operational time. Some abilities, like Steam Screen, require your clockwork familiar to spend some of its remaining operational time. It can't spend more than it has and shuts down immediately once it has no time remaining. You can wind your clockwork familiar for 1 minute at any time to return it to the maximum 24 hours of operational time."], ["Constructed", "Your clockwork familiar is made of metal rather than flesh and bone, although it is still delicate enough in certain places to be vulnerable to violence in the same manner as a living creature. It is immune to bleed, death effects, disease, doomed, drained, fatigued, healing, necromancy, nonlethal attacks, paralyzed, poison, sickened, and unconscious. It can recover Hit Points only via the Repair action and other methods that fix items, not from any form of Hit Point healing. It's destroyed at 0 Hit Points."], ["Electricity Vulnerability", "The metal components of a clockwork familiar conduct electricity and are easily disrupted by an electric current. It gains weakness to electricity damage equal to your level."], ["Steam Screen", "[one-action] Frequency once per minute; Effect Your clockwork familiar blows a billowing plume of steam into its square around itself. It gains a +1 circumstance bonus to its Intimidation checks, and any creature in the familiar's square has concealment, though creatures in the square can't use this concealment to Hide or Sneak. The steam and its effects remain for 1 round. To use this ability, your clockwork familiar must spend 1 hour of operational time."], ["Toggle Standby Mode", "[two-actions] Your clockwork familiar enters standby mode. Its operational time doesn't decrease in standby, but it can sense its surroundings (with a –2 penalty to Perception). It can't act, with one exception: when you Command it to exit standby mode, it does so, by using this action again."]]],
+  ["elemental_wisp_older", "Elemental Wisp", 10, "Grand Bazaar", 35, 3, ["Elemental"], ["accompanist", "speech"], "Wisps are tiny elemental beings that often act as familiars to spellcasters attuned to the elements. They each usually have different personalities: air wisps are playful and capricious, earth wisps are timid but loyal, fire wisps are carefree and boisterous, and water wisps are gentle and nurturing.", [["Elemental", "Choose air, earth, fire, or water. Your wisp is a wisp of that element and gains that trait. Your wisp gains a familiar ability depending on its element. Air wisps gain flight, earth wisps gain burrower, fire wisps gain greater resistance (fire), and water wisps gain amphibious."], ["Resonance", "(aura) 30 feet. Your wisp vibrates at a frequency attuned to their element, resonating with and empowering all effects sharing that trait. Creatures in the area gain a +1 status bonus to damage rolls for effects with the same elemental trait as your wisp (air, earth, fire, or water)."]]],
+  ["nosoi", "Nosoi", 11, "Grand Bazaar", 35, 5, ["N", "Monitor", "Psychopomp"], ["darkvision", "flier", "manual_dexterity", "speech"], "A nosoi's physical appearance is that of a bird—usually a crow, sparrow, or whippoorwill—though it wears a funerary mask that accentuates its beak. Nosois measure about 1 foot in length but are unusually heavy, weighing between 10 and 15 pounds.", [["Haunting Melody", "[two-actions] (auditory, concentrate, divine, enchantment, incapacitation, mental) Frequency once per hour; Effect The nosoi croons an entrancing song. Each living or undead creature within a 60-foot emanation must attempt a Will save against your class DC or spell DC, whichever is higher, or be fascinated for 1 round. A nosoi can use a 2-action activity, which has the auditory, concentrate, divine, enchantment, and mental traits, to force affected creatures to attempt another Will save; on a failure, they are fascinated for an additional round. A creature that succeeds at any save or has its fascination broken is temporarily immune for 24 hours. Despite being a mental effect, this ability affects mindless undead. Psychopomps are immune to this ability."], ["Nosoi Resistance", "A nosoi has resistance to negative and poison damage equal to half your level."]]],
+  ["pipefox_older", "Pipefox", 12, "Grand Bazaar", 35, 5, ["Beast"], ["climber", "darkvision", "second_opinion", "skilled", "speech"], "A pipefox is a tiny magical fox with a thin, limbless body that is about a foot long. Pipefoxes are secretive, shy, evasive, and they love to acquire knowledge, using innate divination magic to learn facts and languages over time. They can bond with a person sharing their scholarly pursuits after a long period of observation and careful social interactions.", [["Divinatory Linguist", "Thanks to its innate tendency for divinations, your pipefox speaks and understands all languages you know (instead of just one) as well as one common language you don't know."]]],
+  ["crawling_hand", "Crawling Hand", 17, "Book of the Dead", 40, 5, ["Undead"], ["manual_dexterity", "spell_delivery", "valet"], "Crawling hands make grisly but striking familiars, popular among necromancers with an eye for aesthetics. They also tend to be convenient, due to many available spare parts. Crawling hands can be skeletal or fleshy, like a zombie.", [["Lend a Hand", "The crawling hand assists an ally in the same space to attack a foe, crawling over the enemy and grabbing to distract them. Despite being a minion, it gains 1 reaction at the start of its turns, which it can use only to Aid an attack roll by an ally that shares the hand's space (it still has to prepare to help as normal for the Aid reaction). This attempt automatically succeeds. If the crawling hand has a similar ability, like partner in crime, it still gains only 1 reaction and can choose how to spend it."], ["Undead", "Your familiar is undead. It has negative healing and is immune to death effects, disease, poison, and unconscious. It's destroyed at 0 HP."]]],
+  ["old_friend", "Old Friend", 18, "Book of the Dead", 40, 4, ["Incorporeal", "Spirit", "Undead"], ["flier"], "Sometimes, the spirit of a cherished pet returns from the Boneyard to continue aiding its beloved owner. These tiny animal ghosts tend to be bound to anchors such as favorite toys, collars, or carved representations of who they were in life. An old friend is less likely to be evil than other undead familiars, as is its master.", [["Anchored Incorporeality", "While most ghosts are bound to the site where they died or were buried, some instead find themselves bound to specific items, such as a particular piece of jewelry, article of clothing, pet's collar, or a stone from a building in which it dwelled. These items, known as anchors, were important to the ghost in life, or critical to the events of their death and haunting. A creature with anchored incorporeality has the incorporeal trait, meaning it can move through physical creatures and such creatures can move through it. It can't attempt Strength-based checks (such as Grapple) against corporeal creatures and corporeal creatures can't attempt such checks against it. Though incorporeal, a creature with anchored incorporeality can travel no more than 60 feet from its anchor and must maintain line of effect to the anchor. This typically prevents it from moving through walls. Unlike many other incorporeal creatures, a creature with anchored incorporeality doesn't have resistance to all damage or immunity to precision damage. A character with an animal companion or familiar that has anchored incorporeality can transfer the anchor to a new item with a special ritual. This requires spending 1 week in concert with the companion to create a new anchor. A character who knows this technique might be able to adapt it to transfer a ghost's Site Bound ability (or similar restriction) to tie it to an anchor instead of a place."], ["Undead", "Your familiar is undead. It has negative healing and is immune to death effects, disease, poison, and unconscious. It's destroyed at 0 HP."], ["Invisibility", "Once per hour, your familiar can cast 2nd-level invisibility on itself as a divine innate spell."]]],
+  ["polong", "Polong", 19, "Book of the Dead", 40, 8, ["Incorporeal", "Undead"], ["flier", "lifelink", "skilled", "speech", "spellcasting"], "Polongs are wicked, invisible spirits created from the blood of murder victims, bound to glass bottles, and fed with the blood of their master. They're often used to possess and sicken their master's enemies. Polongs can't be found or acquired, only created, a process that can take up to two weeks. If a polong's bottle is ever destroyed, or if its master fails to provide its daily feeding of blood, the polong withers and dies.", [["Anchored Incorporeality", "Anchor must be a bottle. While most ghosts are bound to the site where they died or were buried, some instead find themselves bound to specific items, such as a particular piece of jewelry, article of clothing, pet's collar, or a stone from a building in which it dwelled. These items, known as anchors, were important to the ghost in life, or critical to the events of their death and haunting. A creature with anchored incorporeality has the incorporeal trait, meaning it can move through physical creatures and such creatures can move through it. It can't attempt Strength-based checks (such as Grapple) against corporeal creatures and corporeal creatures can't attempt such checks against it. Though incorporeal, a creature with anchored incorporeality can travel no more than 60 feet from its anchor and must maintain line of effect to the anchor. This typically prevents it from moving through walls. Unlike many other incorporeal creatures, a creature with anchored incorporeality doesn't have resistance to all damage or immunity to precision damage. A character with an animal companion or familiar that has anchored incorporeality can transfer the anchor to a new item with a special ritual. This requires spending 1 week in concert with the companion to create a new anchor. A character who knows this technique might be able to adapt it to transfer a ghost's Site Bound ability (or similar restriction) to tie it to an anchor instead of a place."], ["Polong Possession", "[two-actions] (incapacitation, mental, necromancy, occult, possession) The polong attempts to possess an adjacent corporeal creature. The creature must attempt a Will save against your class DC or spell DC, whichever is higher. On a failure, the polong merges into the creature's body for 1 minute (24 hours on a critical failure). The polong can observe through the creature's senses but is unable to control the creature. The possessed creature is drained 1 while the possession lasts. While possessing a creature, a polong can ignore the distance and line of effect limitation from its anchored incorporeality ability; when the possession ends, it immediately returns to the bottle if it's beyond range."], ["Undead", "Your familiar is undead. It has negative healing and is immune to death effects, disease, poison, and unconscious. It's destroyed at 0 HP."]]],
+  ["talking_head", "Talking Head", 20, "Book of the Dead", 40, 3, ["Undead"], ["cantrip_connection", "skilled", "speech"], "Similar to beheaded, these disembodied, reanimated heads (with or without skin) retain some of their arcane wisdom, making for invaluable study partners. However, they also tend to be mouthy, opinionated, or downright obnoxious with their constant chattering, leading some annoyed masters to sew their mouths shut in punishment.", [["Undead", "Your familiar is undead. It has negative healing and is immune to death effects, disease, poison, and unconscious. It's destroyed at 0 HP."], ["Heads Will Roll", "Unless its master gives the talking head the flier ability, a talking head is able to move only by rolling along the ground, reducing its speed to 15 feet. Alternatively, a creature can, as a single action, kick or throw the head 30 feet. This can't be used as an attack; the head bounces harmlessly off anything it hits."]]],
+  ["house_drake", "House Drake", 21, "Shadows at Sundown", 53, 6, ["Uncommon", "Dragon"], ["darkvision", "flier", "manual_dexterity", "speech"], "House drakes are loyal and friendly, but prefer to be treated as equals rather than pets.", [["Breath Weapon", "[one-action] (arcane, conjuration, mental) The house drake breathes a 10-foot cone of silver mist. Each creature in the area must attempt a Will save against your class DC or spell DC, whichever is higher. A creature that fails its save is stupefied 2 for 1 round. The house drake can't use Breath Weapon or Silver Infusion for 1d4 rounds."], ["Silver Infusion", "[two-actions] (arcane, transmutation) Your house drake breathes on one of your weapons. Until the start of your next turn, that weapon counts as silver instead of its normal material for any physical damage it deals. The house drake can't use Breath Weapon or Silver Infusion for 1d4 rounds."], ["Tenacious Mind", "Once per day, as long as your house drake took no actions on the previous round, you gain the following. Ferocious Will [reaction] (abjuration, arcane, mental) Trigger You succeed at a saving throw against a magical mental effect; Effect You send a blast of magical feedback at the effect's source, dealing 2d6 mental damage (basic Will save against your class DC or spell DC, whichever is higher) to that creature. On a failed save, the creature is also slowed 1 for 1 round."]]],
+  ["ceru", "Ceru", 22, "Impossible Lands", 220, 4, ["N", "Beast"], ["cantrip_connection", "darkvision", "touch_telepathy"], "Cerus are mortal-made creatures in the shape of tiny, blue elephants with spikes on their feet, tail, and ears. They're highly sought-after amongst circles of the affluent.", [["Created Magic", "Your ceru familiar grants you the mage hand and guidance cantrips via the cantrip connection granted ability. If one or more of these cantrips isn't on your spell list, you can replace the cantrip or cantrips not on your spell list with a cantrip or cantrips from your spell list instead."], ["Turn of Fate", "[two-actions] (divination) Frequency once per day; Range 30 feet; Effect Your ceru shifts the scales of fortune for one target's next attempt at an attack roll, saving throw, or skill check. If targeted with bad fortune, the target attempts a Will save against your class DC or spell DC, whichever is higher, with effects depending on the result of their save; this is a misfortune effect. If targeted with good fortune, the target rolls twice and uses the better result; this is a fortune effect. Regardless of outcome, targets are immune to Turn of Fate for one day. Success The target is unaffected. Failure The target rolls twice and uses the worse result. Critical Failure As failure, except the target is affected for the next three attempts."]]],
+  ["spirit_guide_older", "Spirit Guide", 23, "Pathfinder #188: They Watched the Stars", 83, 3, ["Rare", "Beast", "Spirit"], ["independent", "lifelink", "speech"], "Spirit guide familiars typically take the form of cunning guides or nimble guide.", [["Spiritual Recall", "[reaction] (magical, occult) Frequency once per day; Trigger An attack would reduce your familiar to 0 Hit Points; Effect You use your bond to rescue your familiar. The familiar survives the attack with 1 Hit Point remaining and becomes incorporeal until the end of your next turn."], ["Bound to Mortal", "Your familiar gains unique benefits from its bond to you. Your familiar gains an additional 10 Hit Points and can make an either a jaws or claws unarmed attack using your normal melee attack bonus. You choose whether it has a jaws or claws unarmed attack when you first gain the spirit guide as your familiar. If it has a jaws unarmed attack, the attack deals 1d6 piercing damage and is in the brawling group. If you choose the claws unarmed attack, it deals 1d4 slashing damage, has the agile trait, and is in the brawling group"]]],
+  ["mood_cloud", "Mood Cloud", 24, "Rage of Elements", 42, 3, ["Air", "Elemental"], ["elemental", "flier"], "This air elemental is little more than a tiny cloud with just enough internality to have emotions. Elemental scholars believe mood clouds to be related to despairing palls, though far less evolved.", [["Emote", "[one-action] Frequency once per round; Effect The cloud of sentiment changes the expression on its miniature face. It prepares to Aid you on a skill check for a skill matching its expression: Deception for an inscrutable expression, Diplomacy for a friendly expression, or Intimidation for an angry expression. It gains a reaction this round, which it can use only to Aid you in this way. It automatically succeeds at its check to Aid you with the skill or automatically critically succeeds if you're a master of the skill in question."]]],
+  ["cullitox_shardling", "Cullitox Shardling", 25, "Rage of Elements", 42, 3, ["Earth", "Elemental"], ["burrower", "elemental", "speech"], "A cullitox shardling is a younger, smaller version of cullitox. When acting as a familiar, a shardling's hunger for crystals is sated by magic, turning an urgent need into a mere interest.", [["Crystal Scent", "A cullitox can sense crystals or gems within 60 feet as if using the scent ability."]]],
+  ["elemental_wisp", "Elemental Wisp", 26, "Rage of Elements", 43, 3, ["Elemental"], ["accompanist", "elemental", "speech"], "Wisps are tiny elementals that often act as familiars. They each usually have different personalities: air wisps are playful and capricious, earth wisps are timid but loyal, fire wisps are carefree and boisterous, metal wisps are serious and morose, water wisps are gentle and nurturing, and wood wisps are fierce and controlling.", [["Elemental Mobility", "Your wisp gains a familiar ability depending on its element. Air wisps gain flier, earth wisps gain burrower, fire wisps gain jet, metal wisps gain levitator, water wisps gain amphibious, and wood wisps gain climber."], ["Innate Element", "An elemental wisp's element is set. You choose the element when you gain the specific familiar and can't change it each day."], ["Resonance", "(aura) 30 feet. Your wisp vibrates at a frequency attuned to their element, resonating with and empowering all effects sharing that trait. Creatures in the area gain a +1 status bonus to damage rolls for alchemical and magical effects with the same elemental trait as your wisp. If your wisp is a wood wisp, the status bonus also applies to damage rolls for effects with the plant trait."]]],
+  ["gennayn", "Gennayn", 27, "Rage of Elements", 43, 5, ["Elemental"], ["elemental", "speech"], "Minor genies, gennayn are elementally adaptable and personable. They look like miniature humanoids with elemental energy surrounding them, and frequently carry messages or announce the arrival of their allies.", [["Elemental Mobility", "Your gennayn gains a familiar ability depending on its element. Air gennayns gain flier, earth gennayns gain burrower, fire gennayns gain jet, metal gennayns gain levitator, water gennayns gain amphibious, and wood gennayns gain climber."], ["Little Wish", "[reaction] (fortune) Frequency once per day; Effect Trigger A creature the gennayn can see that is within 60 feet attempts a saving throw or skill check; Effect The gennayn reshapes reality in a small way to twist fate, allowing the creature to reroll the saving throw or skill check."], ["Elemental Diplomat", "A gennayn's modifier for Diplomacy is equal to your level plus your key spellcasting attribute modifier, rather than just your level. The gennayn gets a +1 circumstance bonus to Diplomacy checks against elementals and grants you the same bonus if you're in the same space."]]],
+  ["elemental_scamp", "Elemental Scamp", 28, "Rage of Elements", 43, 5, ["Elemental"], ["elemental", "flier", "speech"], "The elementals called scamps look similar to bats, but their bodies are made primarily of elemental matter. They have large, staring eyes and small, curved fangs. An elemental scamp familiar is a bit smaller than other scamps but makes up for it by being more mischievous. Driven by ego, scamps often take on long names with many titles and insist on being addressed in full.", [["Elemental Breath", "[two-actions] (arcane) Frequency once per hour; Effect The scamp breathes elemental matter in a 10-foot cone. Each creature in the area takes 1d6 damage for every 2 levels you have, with a basic Reflex save against your class DC or spell DC, whichever is higher. The damage type depends on the type of scamp."], ["Scamp Elements", "An elemental scamp's element or elements are set. You choose a type of scamp and can't change the element each day. This determines the scamp's elemental traits and the damage type of their Elemental Breath. Air (air) slashing damage; earth (earth) bludgeoning damage; fire (fire) fire damage; metal (metal) slashing damage; water (water) acid damage; wood (plant, wood) poison damage."], ["Elemental Mobility", "Your scamp gains a familiar ability depending on its element. Air scamps gain flier, earth scamps gain burrower, fire scamps gain jet, metal scamps gain levitator, water scamps gain amphibious, and wood scamps gain climber."]]],
+  ["sweet_beasts_chocolate_mouse", "Sweet Beasts (Chocolate Mouse)", 30, "Wake the Dead #3", 25, 3, ["Uncommon", "N", "Beast"], ["fast_movement", "scent"], "The ways of wizards are strange and mysterious, and nowhere is this more obvious than in the arcane predilection for animating random pieces of candy and using them as familiars. The Winter Witches of Irrisen are known for weaving sparrows or nightingales from gingerbread, while in Arcadia, sorcerers mold mice from spiced chocolate. Most famous, however, are the hard candy beetles of Nex, though a few radical scholars claim that they are in fact a demi-natural species, a product of the Mana Wastes' wild magic. Most mages dismiss such wild claims, however.", [["Sorcerous Sweets", "During your daily preparations, your sweetened familiar conducts an unusual little ritual. Your familiar find a small non-magical object (a flower or piece of fallen fruit by preference, but a pebble or even a coin will do in a pinch) and then does a curious ritual dance around—gingerbread sparrows hop and chirp, while hard candy beetles turndle in increasingly complex geometric patterns and chocolate mice make arcane sigils with their paws. At the rite's conclusion, the object turns into a piece of candy, usually of the same sort as the familiar. The candy is an item with the arcane, consumable and transmutation traits. Anyone who eats the candy as an Interact action gains a +1 item bonus to Deception, Diplomacy, and Performance checks for 1 hour (this increases to +2 at level 9, and +3 at level 17). The candy maintains its enchantment until your next daily preparations."]]],
+  ["sweet_beasts_gingerbread_sparrow", "Sweet Beasts (Gingerbread Sparrow)", 31, "Wake the Dead #3", 25, 3, ["Uncommon", "N", "Beast"], ["flier", "independent"], "The ways of wizards are strange and mysterious, and nowhere is this more obvious than in the arcane predilection for animating random pieces of candy and using them as familiars. The Winter Witches of Irrisen are known for weaving sparrows or nightingales from gingerbread, while in Arcadia, sorcerers mold mice from spiced chocolate. Most famous, however, are the hard candy beetles of Nex, though a few radical scholars claim that they are in fact a demi-natural species, a product of the Mana Wastes' wild magic. Most mages dismiss such wild claims, however.", [["Sorcerous Sweets", "During your daily preparations, your sweetened familiar conducts an unusual little ritual. Your familiar find a small non-magical object (a flower or piece of fallen fruit by preference, but a pebble or even a coin will do in a pinch) and then does a curious ritual dance around—gingerbread sparrows hop and chirp, while hard candy beetles turndle in increasingly complex geometric patterns and chocolate mice make arcane sigils with their paws. At the rite's conclusion, the object turns into a piece of candy, usually of the same sort as the familiar. The candy is an item with the arcane, consumable and transmutation traits. Anyone who eats the candy as an Interact action gains a +1 item bonus to Deception, Diplomacy, and Performance checks for 1 hour (this increases to +2 at level 9, and +3 at level 17). The candy maintains its enchantment until your next daily preparations."]]],
+  ["sweet_beasts_hard_candy_beetle", "Sweet Beasts (Hard Candy Beetle)", 32, "Wake the Dead #3", 25, 3, ["Uncommon", "N", "Beast"], ["burrower", "tremorsense"], "The ways of wizards are strange and mysterious, and nowhere is this more obvious than in the arcane predilection for animating random pieces of candy and using them as familiars. The Winter Witches of Irrisen are known for weaving sparrows or nightingales from gingerbread, while in Arcadia, sorcerers mold mice from spiced chocolate. Most famous, however, are the hard candy beetles of Nex, though a few radical scholars claim that they are in fact a demi-natural species, a product of the Mana Wastes' wild magic. Most mages dismiss such wild claims, however.", [["Sorcerous Sweets", "During your daily preparations, your sweetened familiar conducts an unusual little ritual. Your familiar find a small non-magical object (a flower or piece of fallen fruit by preference, but a pebble or even a coin will do in a pinch) and then does a curious ritual dance around—gingerbread sparrows hop and chirp, while hard candy beetles turndle in increasingly complex geometric patterns and chocolate mice make arcane sigils with their paws. At the rite's conclusion, the object turns into a piece of candy, usually of the same sort as the familiar. The candy is an item with the arcane, consumable and transmutation traits. Anyone who eats the candy as an Interact action gains a +1 item bonus to Deception, Diplomacy, and Performance checks for 1 hour (this increases to +2 at level 9, and +3 at level 17). The candy maintains its enchantment until your next daily preparations."]]],
+  ["aeon_wyrd", "Aeon Wyrd", 34, "Player Core 2", 170, 3, ["Construct"], ["construct", "flier"], "An aeon wyrd is a floating swarm of gemstones surrounding a larger stone. It grants the power of its internal aeon stone to its master.", [["Aeon Stone Reservoir", "Your aeon wyrd can house any aeon stone as a powerfully resonant nucleus that holds it together. You gain the aeon stone's benefits without needing to invest it, and you gain the aeon stone's resonant power. This doesn't interfere with any wayfinder you invest."], ["Can't Walk", "Your aeon wyrd has no land Speed."], ["Crystalline", "Your aeon wyrd's crystalline structure makes it vulnerable to sonic attacks. It gains weakness to sonic equal to your level."]]],
+  ["fey_dragonet", "Fey Dragonet", 35, "Player Core 2", 170, 5, ["Dragon"], ["darkvision", "flier", "manual_dexterity", "speech", "touch_telepathy"], "These tiny, mischievous dragons make natural allies for benevolent or capricious characters.", [["Euphoric Breath", "[two-actions] Frequency once per hour; Effect (arcane, poison) The fey dragonet breathes euphoric gas in a 10-foot cone. Each creature in the area must attempt a Fortitude save against your class DC or spell DC, whichever is higher. A creature that fails its save is stupefied 2 and slowed 1 for 1d4 rounds; on a critical failure, the duration is 1 minute."]]],
+  ["homunculus", "Homunculus", 36, "Player Core 2", 171, 6, ["Construct"], ["construct", "darkvision", "manual_dexterity", "poison_reservoir"], "Homunculi are tiny servitor constructs created by a crafter to serve as a spy, scout, messenger, or assistant. A homunculus is crafted using a drop of its creator's blood in addition to any other components used in crafting its body.", [["Blood Link", "(mental) A homunculus is telepathically linked to its creator using their shared blood as a conduit, allowing it to share information back and forth at a range of 1,500 feet, including its master's knowledge and everything the homunculus hears. If you become unconscious and dying, your homunculus senses the waning power in your blood, allowing it to automatically act on the next turn as if you Commanded it. If the homunculus is destroyed, the master takes 2d10 mental damage."], ["Porter", "You can choose for your homunculus to have either item delivery or valet."]]],
+  ["imp", "Imp", 37, "Player Core 2", 171, 7, ["Fiend", "Unholy"], ["darkvision", "flier", "manual_dexterity", "resistance", "skilled", "speech", "touch_telepathy"], "Imp familiars pretend to be subservient in order to trick their master into losing their soul or finding an early grave.", [["Fiendish Temptation", "[one-action] Frequency once per day; Effect (concentrate, divine, fortune, unholy) The imp offers a non-fiend within 15 feet a bargain, granting a boon of good luck if the creature accepts. The boon lasts for 1 hour once accepted. Once during the hour, the creature can roll an attack roll or saving throw twice and use the higher result. If the creature dies while the boon is in place, the imp decides where the creature's soul travels. This typically makes the soul bound for eternity in the imp's home plane, and the creature is unable to be raised or resurrected except by the wish ritual or similar magic."], ["Imp Invisibility", "Frequency once per hour; Effect Once per hour, your imp familiar can cast invisibility on itself as a divine innate spell."]]],
+  ["pipefox", "Pipefox", 38, "Player Core 2", 171, 5, ["Beast"], ["climber", "darkvision", "second_opinion", "skilled", "speech"], "A pipefox is a tiny magical fox with a thin, limbless body that is about a foot long. Pipefoxes are secretive, shy, evasive, and love to acquire knowledge.", [["Scholarly Linguist", "Thanks to its innate erudition, your pipefox speaks and understands all languages you know (instead of just one) as well as one common language you don't know."]]],
+  ["poppet", "Poppet", 39, "Player Core 2", 171, 1, ["Construct"], ["construct"], "Endlessly modifiable, poppet familiars made of wood and wicker are among the most basic construct familiars available to Pathfinder agents across the globe.", [["Flammable", "Your poppet's components make it particularly vulnerable to fire. It gains weakness to fire equal to your level. You can use one familiar ability to reinforce the poppet's construction, removing this weakness for the day."]]],
+  ["spellslime", "Spellslime", 40, "Player Core 2", 171, 4, ["Ooze"], ["climber", "darkvision", "tough"], "These friendly, colorful oozes congeal from the essences left over from casting spells. They are extremely loyal.", [["Magic Scent", "Your spellslime familiar gains an imprecise sense with a range of 30 feet that enables it to smell magic of the same tradition as your own."], ["Ooze Defense", "Your spellslime familiar is easy to hit, but it lacks weak points. It is immune to critical hits and precision damage, but its AC is only 10 + your level (instead of an AC equal to yours)."], ["Slime Rejuvenation", "Your spellslime familiar gains the focused rejuvenation ability, but it recovers 2 Hit Points per level when you Refocus instead of 1."]]],
+  ["kinnars", "Kinnars", 46, "Tian Xia Character Guide", 124, 6, ["Uncommon", "Celestial"], ["darkvision", "independent", "lifelink", "manual_dexterity", "speech"], "The kinnari seats herself, pressing an instrument of gourds and strings to her shoulder. The kinnara stands ready, with his tail upright, preparing for his beloved's rhythm. Kinnars are half-human, half-songbird lovers who sing, dance, and perform for and with each other, forever accompanying each other in their arts. Severance creates suffering, and neither can stay apart from the other else they both become heartbroken and die. While most kinnar pairings serving as familiars include a female kinnari and male kinnara, kinnar pairings of different genders aren't uncommon. Kinnar familiars have access to all of their familiar abilities regardless of the genders of the kinnars.", [["Dazzling Show", "[two-actions] Frequency once per minute; Effect Your kinnara flashes his brilliant feathers. Each creature within a 30-foot emanation must attempt a Will save against your class DC or spell DC, whichever is higher, or be dazzled for 2 rounds."], ["Soul Bond", "Your kinnars' spirits are intrinsically linked. While they're two beings, they're still considered a single creature, act as a single creature, use normal familiar statistics, and are subject to all of the normal effects that come with being a single creature. Their linked spirits allow them to stave off attacks against their mind. If your kinnars are subjected to a mental effect that allows a saving throw, they roll twice and take the higher result; this is a fortune effect."], ["Vina Song", "[two-actions] Frequency once per hour; Effect Your kinnari elegantly plays her instrument. Each creature within a 30-foot emanation must attempt a Will save against your class DC or spell DC, whichever is higher, or be fascinated for 1 round. A kinnar can use this ability again on the next round to continue the song and force affected creatures to attempt another Will save; on a failure, a creature is fascinated for an additional round. Once the kinnar stops playing, they can't use this ability again for 1 hour. A creature that succeeds at any save or has its fascination broken is temporarily immune to that kinnar's Vina Song for 24 hours. Kinnars are immune to this ability."]]],
+  ["lantern_wisp", "Lantern Wisp", 47, "Tian Xia Character Guide", 125, 6, ["Construct"], ["construct", "flier", "kindling", "resistance", "tough"], "Lantern wisps appear as colorful, hand-made lanterns aimlessly floating around in the dark of the night, seemingly always with its flame lit in full. They house harmless, little wisps that have settled into forgotten children's playthings.", [["Stunning Flare", "[one-action] Frequency once per 10 minutes; Effect Your lantern wisp unleashes a large burst of flame, casting an unnaturally bright light. Each creature within a 15-foot emanation must attempt a Fortitude save against your class DC or spell DC, whichever is higher, or be blinded for 1 round and then dazzled for 2 rounds after."]]],
+  ["makhluk_wayang", "Makhluk Wayang", 48, "Tian Xia Character Guide", 125, 8, ["Construct"], ["construct", "manual_dexterity", "play_dead", "speech", "tough", "versatile_form"], "Makhluk wayangs are shadow puppets, pieces of show and tell made animate, carrying no more than the personalities they were crafted to inhabit. Unlike the wayang people, your familiar is a shadowy incorporeal being without a body of its own. A makhluk wayang possesses a simple puppet made of leather or, sometimes, from thick parchment.", [["Shadow Projection", "[one-action] Your makhluk wayang projects its shadow into a larger silhouette of itself, allowing it to grasp things outside of its obvious reach. It increases its reach to 10 feet for the purposes of taking non-hostile Interact actions until the end of your turn."]]],
+  ["shikigami", "Shikigami", 49, "Tian Xia Character Guide", 125, 6, ["Construct"], ["construct", "flier", "kindling", "play_dead", "tough", "versatile_form"], "Shikigami are small spirits typically summoned and bound to a paper figure, so confined to carry out the deeds and embody the will of their masters. More often than not, the naivete of these amateur practitioners of esoteric magics means they'll find themselves at the mercy of their own shikigami.", [["Flatten", "Your familiar can flatten itself to the width of a sheet of paper, easily fitting through the smallest of cracks and gaps. So long as a door or other obstacle has a gap that can fit a sheet of paper, your familiar can move through it without needing to Squeeze."], ["Mass-Produced", "If your shikigami dies, you can rebind its spirit to another paper doll during your next daily preparations."], ["Seal-Bearer", "During your daily preparations, you can inscribe a symbol or seal upon your shikigami that corresponds to the air, earth, fire, metal, water, or wood element. If you use the shikigami's kindling ability that day, it applies to a spell that deals damage with the relevant trait to the chosen element, instead of only the fire trait."]]],
+  ["tapir_sage", "Tapir Sage", 50, "Tian Xia Character Guide", 125, 6, ["Uncommon", "Beast"], ["darkvision", "kinspeech", "speech", "toolbearer", "valet"], "Tapir sages are intelligent creatures that desire to protect the natural world. They carry large rattan baskets on their backs.", [["Pot of Tea", "Your tapir sage is trained in the art of herbal medication and can prepare a pot of healing tea. Once per day, your familiar can spend 10 minutes to brew fine tea leaves and herbs. The tapir sage must focus on the tea during this time—if it performs any other action, the tea is ruined, though the tapir sage can start over again. Once the pot of tea is brewed, the tapir sage can serve two cups of tea with each of the below actions; each time, it gives 1 cup to an adjacent ally, and it drinks 1 cup itself. The three infusions must be poured and offered in order (for example, the tapir sage can't serve the second infusion until it has served the first). The tea remains good for 1 hour after brewing; if not drunk by this point, the pot goes cold, and any remaining tea loses its power. First Infusion [two-actions] The infusion restores a number of Hit Points equal to 1d8 times half your level (minimum 1d8) and grants a +4 circumstance bonus to the next saving throw against disease or poison attempted within 24 hours. Second Infusion [two-actions] The infusion restores a number of Hit Points equal to 1d4 times half your level (minimum 1d4) and grants a +2 circumstance bonus to the next saving throw against disease or poison attempted within 24 hours. Third Infusion [two-actions] The infusion grants temporary Hit Points equal to your level for 1 hour."]]],
+  ["calligraphy_wyrm", "Calligraphy Wyrm", 52, "Rival Academies", 44, 6, ["Uncommon", "Dragon"], ["darkvision", "flier", "manual_dexterity", "scent", "skilled", "speech"], "Calligraphy wyrms are curious dragons constantly in search of new lore and writing. They make natural allies for academics of all stripes, whether remaining in the towers of Cobyslarni or heading into fieldwork like the Pathfinder Society, but are also found working with witches contracted to draconic powers or wizards who've somehow managed to impress the tiny creatures. While knowledgeable, calligraphy wyrms can also be know-it-alls. Their chirpy, high-pitched voices make this attitude humorous to some and insufferable to others.", [["Ink Spray", "[one-action] (arcane) Frequency once per 10 minutes; Effect The wyrm splatters ink in a 10-foot cone. Each creature in the area must attempt a Reflex save with a DC equal to its master's spell DC or class DC, whichever is higher. Critical Success The creature is unaffected. Success If the creature was invisible, it is concealed instead for 2 rounds. Failure As success, but for 1 minute. Critical Failure As success, but for 10 minutes. The creature is also blinded for 1 round or until it wipes the ink from its eyes using an Interact action."], ["Stylus Claws", "The wyrm has stylus-shaped claws that it can fill with its natural ink, using its claw as a pen without having to purchase ink."]]],
+  ["mockingfey", "Mockingfey", 53, "Rival Academies", 45, 4, ["Uncommon", "Fey"], ["flier", "independent", "speech"], "Mockingfey are tiny fey with the heads of humanoids and the bodies of colorful parrots. Though they're mischievous and unruly, mockingfeys are very loyal to those they consider friends. They can speak and understand language, but typically communicate in pantomime instead, as they find verbal speech restrictive. Some spellcasters ally with mockingfey as familiars, as they're highly curious and keen—if distractable— students. Cobyslarni students and faculty, being used to the bizarre nature of the First World, are more tolerant than most of a mockingfey's antics, and the little creatures are a common sight flitting around the school's towers. Naturally, any pranks a mockingfey pulls on a student's rivals are merely the unsanctioned work of an excitable familiar. Cobyslarni representatives have found their familiars' antics are less appreciated by the students of other schools. In part, this is because a small or feathered student doesn't seem out of place among the Traveling Academy's student body. Even without that confusion, many Cobyslarni students are finding they must teach their mockingfey familiars the most difficult lessons of all: when not to insult people and who to leave alone.", [["Gibe", "[one-action] (concentrate, illusion, mental, occult, visual) Frequency once per round; Effect The mockingfey takes on the imperfect, illusory appearance of a creature it can see within 60 feet, pantomiming their mannerisms in a derisive fashion. This illusion doesn't make the mockingfey look any larger and lasts until the end of your next turn. The creature must attempt a Will save against your class DC or spell DC, whichever is higher. Regardless of the result, the creature is temporarily immune for 1 minute. Success The creature is unaffected. Failure The creature is off-guard until the start of your next turn, as it's distracted by your familiar's taunts. Critical Failure The creature is off-guard until the end of your next turn."]]],
+  ["dust_bunny", "Dust Bunny", 54, "Foolish Housekeeping and Other Articles", 0, 4, ["Construct"], ["construct", "independent", "play_dead", "skilled"], "If you, despite the warning, desire a dust bunny companion, or perhaps you have one by accident and are willing to care for it, this section is for you. Dust bunnies greatly enjoy company and will often desire to lie on your lap or desk. Wherever they keep you company, ensure the area is regularly cleaned of any new or shed debris; otherwise, another dust bunny may form. To feed your dust bunny, simply keep the collections from your daily housekeeping. However, if you notice they begin growing to an unreasonable size, be sure to limit their portions, as they have been known to grow to the size of large dogs. It's important to remember that having formed of their own accord, dust bunnies are highly independent. While this makes them great companions and assistants, this also makes dust bunnies prone to making mischief, often spreading dirt out of spite or simply by wasting away. One should be vigilant for such things, for more dust and debris creates the perfect environment for new dust bunnies to form, and one can quickly be overrun with an infestation of dust bunnies!", [["Kick Up Dust", "[two-actions] (manipulate) Frequency once per hour; Effect Your dust bunny shakes and kicks to stir up dust in a 5-foot emanation. Each creature in the area must attempt a Fortitude save against the higher of your class DC or spell DC. A creature that fails its save begins sneezing uncontrollably and is slowed 1 and cannot take reactions for 1 round; on a critical failure they are slowed 2."]]],
+  ["grindle_drake", "Grindle-Drake", 55, "Shining Kingdoms", 100, 4, ["Rare"], ["darkvision", "skilled", "touch_telepathy"], "Grindlegrubs have been an essential, if unglamorous, part of the Five Kings Mountains' food system for millennia, playing an especially important role in populous cities where enormous pits of them break down all organic waste. In these pits, the large white grubs eat voraciously, breed quickly, and provide a ready source of protein up and down the food chain. The grindlegrubs within the Five Kings Mountains were specially bred millennia ago to enhance their size and other favorable traits. This domesticated breed of grindlegrub evolved to grow to enormous sizes and eventually metamorphosize into nigh-useless large black flies too heavy to fly. Knowledge of the origins of grindlegrubs and their original forms was lost to time as the creatures' usefulness in their modified state proved invaluable to all settlements in the region. Centuries ago, Ylivsach Taarghan, a young scholar at the Tar-Kazmukh arcane library undertook a deep study of grindlegrubs, encouraging their metamorphosis under conditions both magical and mundane in an attempt to recreate the grindlegrubs of old. With the right combination of arcane energy and a sulfurous steam vent for incubation, Ylivsach succeeded in bringing back the scaly, foot-long creatures with bright orange and red hues as well as six legs, pointy tails, and sharp beaks. Naming these creatures grindle-drakes, Ylivsach provoked controversy with her discovery, from those who insist that these creatures aren't related to drakes to those who insist that they aren't metamorphosed grindlegrubs. To this day, grindle-drakes are bred in Tar-Kazmukh and sometimes gifted to friends of the Blue Warders.", [["Forage", "[two-actions] (concentrate, manipulate) Frequency once per 10 minutes; Effect A grindle-drake is adept at finding sustenance for itself in almost any environment. The grindle-drake recovers a number of Hit Points equal to half your level."], ["Sure and Steady", "[two-actions] (concentrate, detection, primal) When placing all six legs on any ground or on stone flooring, a grindle-drake can extract knowledge about the surface under its feet in a 10-foot emanation in all directions. This knowledge can include whether the ground is enchanted, hollow, treacherous, or otherwise different than it appears. The grindle-drake can then communicate this information through touch telepathy."]]],
+  ["spirit_guide", "Spirit Guide", 56, "Gatewalkers (Hardcover)", 241, 3, ["Rare", "Beast", "Spirit"], ["independent", "lifelink", "speech"], "The spirit guide is a specific familiar you can gain during this adventure. Spirit guide familiars typically take the form of cunning guides or nimble guides.", [["Spiritual Recall", "[reaction] (magical, occult) Frequency once per day; Trigger An attack would reduce your familiar to 0 Hit Points; Effect You use your bond to rescue your familiar. The familiar survives the attack with 1 Hit Point remaining and becomes incorporeal until the end of your next turn."], ["Bound to Mortal", "Your familiar gains unique benefits from its bond to you. Your familiar gains an additional 10 Hit Points and can make an either a jaws or claws unarmed attack using your normal melee attack bonus. You choose whether it has a jaws or claws unarmed attack when you first gain the spirit guide as your familiar. If it has a jaws unarmed attack, the attack deals 1d6 piercing damage and is in the brawling group. If you choose the claws unarmed attack, it deals 1d4 slashing damage, has the agile trait, and is in the brawling group."]]],
+];
+
+const NOT_KINDS = ['Uncommon', 'Rare', 'N', 'LE'];
+const slug = (s) => s.toLowerCase().replaceAll("'", '').replaceAll(' ', '_');
+return SPECIFIC.map(([id, name, aonid, book, page, count, traits, granted, text, own]) => {
+  const { effects = [], choices, needs = [], grants = (g) => g } = RULES[id] ?? {};
+  // Construct and Elemental put their own trait in place of animal.
+  const swapped = granted.includes('construct') || granted.includes('elemental');
+  const kinds = traits.filter((t) => !NOT_KINDS.includes(t));
+  return { id: `pf2e:specific-familiar:${id}`, name, type: 'specific_familiar', ends_with_parent: true, aonid, text, source: { book, page }, traits: traits.map((t) => t.toLowerCase()),
+    needs: [{ node: 'familiar.abilities', min: 0, text: `${count} familiar abilities a day` }, ...needs],
+    effects: [{ target: 'familiar.forms', value: 1 }, { target: 'familiar.abilities', value: -count }, { target: 'familiar.abilities', compute: WHEN_NODE, args: { node: 'familiar.specific_fewer', value: Math.min(2, count) } }, { target: 'familiar.specific', op: 'add', entry: { id: id.replace('_older', ''), name } },
+      ...(kinds.length && !swapped ? [{ target: 'familiar.traits', op: 'remove', entry: { id: 'animal' } }, { target: 'familiar.trait_changes', value: 1 }] : []),
+      ...(swapped ? [] : kinds.map((t) => add('traits', t.toLowerCase(), t))), ...effects, ...own.map(([n, t]) => add('fixed', slug(n), n, { text: t }))],
+    grants: grants(granted.map(has)), ...(choices ? { choices } : {}) };
+});
 
 })();
 const toughness = (() => {
@@ -12564,6 +14824,8 @@ return [
   // Core Rulebook p. 258 (legacy) says the same.
   ...['63c799b2-0e41-44e5-b6e1-59fcb03c5e6f', '655cba39-ecaf-42c1-b7b0-28123b1d01d6'].map((entry_id) => ({ entry_id,
     choices: [{ id: 'lore', level: 1, new: 'skill', distinct: 'additional_lore', text: 'Choose a Lore skill subcategory.', effects: [rank('skills.{pick}', 1),
+      // Noted as the class's own picks are, for War Mage Dedication at 2nd level.
+      { target: 'skills.class_picks.{pick}', value: 1, tally: true, taken_by: 1 },
       ...[3, 7, 15].map((level) => ({ target: 'rank.skills.{pick}', op: 'increase', level }))] }] })),
   // Adopted Ancestry, p. 252.
   { entry_id: '8c341888-6206-455c-bd9e-bc1249e2388d',
@@ -12650,11 +14912,7 @@ return [
   // Oddity Identification, p. 259.
   { entry_id: '64c5a043-0839-4b53-9d32-9af5af07ccc2',
     effects: [circumstance('skills.occultism', 2, 'to Identify Magic or Recall Knowledge about magic that twists minds, fights against fortune, or reveals secrets')] },
-  // Pet, p. 259.
-  { entry_id: '8afff8a9-82f0-4379-87d7-2a23fdaf3f61',
-    choices: [{ id: 'pet-abilities', level: 1, count: 2, distinct: true, access: true, text: 'When you gain your pet, choose two of the following abilities. If your pet is an animal that naturally has one of these abilities, you must select that ability. The GM might add some familiar abilities.',
-      options: ['amphibious', 'burrower', 'climber', 'darkvision', 'echolocation', 'fast_movement', 'flier', 'manual_dexterity', 'scent', 'tough'] }],
-    not_encoded: ["Pet: the pet's own numbers aren't on the sheet"] },
+  // Pet, p. 259, is in familiar_ability/abilities.js.
   // Recognize Spell, p. 261. "**Critical Success** You ... gain a +1 circumstance bonus to your saving throw or your AC against it."
   { entry_id: '30fe5986-49a4-4e88-b764-5556a8449095',
     effects: ['ac', ...SAVES.map((s) => `saves.${s}`)].map((n) => circumstance(n, 1, 'against a spell you critically succeeded at recognizing')) },
@@ -12730,6 +14988,15 @@ const weapons = (part, kind, line) => ['simple', 'martial', 'advanced'].map((cat
 const CONTROL = 'effects that would control you';
 
 return [
+  // Heroic Defiance, War of Immortals p. 67, the Warrior of Legend's.
+  { entry_id: '438ad67c-516f-412c-9d1d-3c0e36a40e55', effects: SAVES.map((s) => ({ target: `saves.${s}`, value: 1, bonus_type: 'status', situation: 'with Heroic Defiance' })),
+    not_encoded: ['Heroic Defiance: "You gain temporary Hit Points equal to your level". Not on the sheet'] },
+  // Warrior of Legend Dedication, War of Immortals p. 66. Its damage is a switch for each doomed value, of which the highest on counts:
+  // with Diehard you die at dying 5, so 4 is the most you live with.
+  { entry_id: '02822996-4c02-4659-9a10-98191d2428ec', stacking: { doomed: 'highest' }, effects: [
+    circumstance('ac', 1, 'parrying with a spear or polearm, without heavy armor or a shield'), circumstance('ac', 2, 'parrying with a spear or polearm that has parry, without heavy armor or a shield'),
+    ...['spear', 'polearm'].flatMap((group) => [1, 2, 3, 4].map((value) => ({ target: 'strikes.*.*.damage.0.flat', value, bonus_type: 'doomed', where: { group }, situation: `while doomed ${value}` }))),
+  ], not_encoded: ['Warrior of Legend Dedication: "spears and polearms you wield gain the parry trait". It isn\'t among the weapon\'s traits; the bonus to AC is a switch'] },
   // Ageless Patience, p. 48.
   { entry_id: 'fdf9d128-b493-4f13-9a8d-34fd805ceb00',
     effects: ['perception', 'skills.*'].map((n) => circumstance(n, 2, 'when you spend twice as much time as normal')),
@@ -12760,8 +15027,8 @@ return [
     not_encoded: ['Dual-Handed Assault: with a two-hand weapon, "you gain the benefit of that trait and a circumstance bonus to damage equal to the weapon\'s number of damage dice". Not on the sheet'] },
   // Dueling Parry, p. 141, and Twin Parry, p. 144.
   { entry_id: '91d28693-85e5-49a0-9b20-5bf6c26c62dd', effects: [circumstance('ac', 2, 'with Dueling Parry')] },
-  { entry_id: 'c79c54dd-66eb-4dab-914b-131e467e57f1',
-    effects: [circumstance('ac', 1, 'with Twin Parry'), circumstance('ac', 2, 'with Twin Parry, a weapon with parry')] },
+  ...['c79c54dd-66eb-4dab-914b-131e467e57f1', '565eb620-ae5a-4e4a-83cb-0206764805ac'].map((entry_id) => ({ entry_id,
+    effects: [circumstance('ac', 1, 'with Twin Parry'), circumstance('ac', 2, 'with Twin Parry, a weapon with parry')] })),
   // Elven Lore, p. 48. Its own rule for a skill you'd be trained in anyway takes the place of the class's (Player Core
   // p. 92), so it writes no skills.before_class.
   { entry_id: '1c1bb049-858c-4161-be8e-603474a7074b',
@@ -12833,6 +15100,9 @@ const circumstance = (target, value, situation) => ({ target, value, bonus_type:
 const trap = (target, label) => ({ target, compute: BY_RANK, args: { rank: 'rank.skills.thievery', by: [1, 1, 1, 2, 2] }, bonus_type: 'circumstance', ...label });
 
 return [
+  // Avenger Dedication, War of Immortals p. 58.
+  { entry_id: 'd8d65127-99c8-4378-81f5-6b271164dbbe', effects: SAVES.map((n) => ({ target: n, value: 1, bonus_type: 'status', against: 'divine spells and effects that deal spirit damage' })),
+    not_encoded: ['Avenger Dedication: "You can use Religion to Coerce, Gather Information, or Track as long as you are in a town or city with a church dedicated to your deity". Not on the sheet'] },
   // Nimble Dodge, p. 169.
   { entry_id: '16f6e088-1794-4500-a7ba-4bd14ad20ff4', effects: [circumstance('ac', 2, 'with Nimble Dodge')] },
   // Trap Finder, p. 169. What it lets you find and disable changes no number.
@@ -12865,16 +15135,21 @@ return [
   // Cantrip Expansion, p. 101: two more to prepare, or two more in a repertoire, which is the same number. Any class's: a
   // character has one that casts.
   // ponytail: one with two casting classes gets it on both; give it a choice of class when a build can have two.
-  { entry_id: '7366f2e8-f2a5-4b53-bb8e-9d0b426a0004', effects: [{ target: 'spellcasting.*.cantrips', value: 2 }] },
+  // The older one says the same (fc82.59).
+  ...['7366f2e8-f2a5-4b53-bb8e-9d0b426a0004', 'cce60adc-e873-475c-9505-91e31ce54fbe'].map((entry_id) => ({ entry_id, effects: [{ target: 'spellcasting.*.cantrips', value: 2 }] })),
   // Bespell Strikes, p. 202.
   { entry_id: '2c15ba47-cca3-4200-9a99-60a0adbdf9af',
     effects: [{ target: 'strikes.*.*.damage', op: 'append', value: { count: 1, die: 6, type: 'force' }, situation: 'with Bespell Strikes' }],
     not_encoded: ['Bespell Strikes: it "gains the associated trait (see below) if it didn’t have it already", and "If the spell dealt a different type of damage, the Strike deals this type of damage instead". The sheet shows force damage, and not the trait. It goes on "one weapon you’re wielding" or "one of your unarmed attacks", so turn the switch on only for that one'] },
+  // Runelord Dedication, Rival Academies p. 116 (fc82.66).
+  { entry_id: '82d069b2-7ca4-466d-8d3c-1e209931f7ab', effects: [{ target: 'abilities.automatic', op: 'add', entry: { id: 'runelord_dedication', name: 'Runelord Dedication', text: 'When you contemplate or indulge in your sin to Refocus, you can also exchange one spell you have prepared for one of your curriculum or sin spells of the same rank.' } }] },
+  // Aeon Resonance, Rival Academies p. 116 (fc82.66).
+  { entry_id: '2fbe0904-0257-4a93-9a85-4d7743fd4821', not_encoded: ['Aeon Resonance: "You gain the resonant power of one embedded aeon stone as if it were placed in a wayfinder. While you can embed multiple aeon stones in your flesh, you can gain the resonance power from only one embedded stone at a time, selected each day when you make your daily preparations." Not on the sheet'] },
   // Energy Ablation, p. 201.
   { entry_id: '4db0ddbf-1102-4a18-ae81-47cc4cf685b7', not_encoded: ['Energy Ablation: "you gain resistance to an energy damage type of your choice equal to the spell’s rank. The resistance lasts until the end of your next turn." Not on the sheet'] },
-  // Familiar, p. 201, and Enhanced Familiar, p. 129.
+  // Familiar, p. 201, and Enhanced Familiar, p. 129, in both editions.
   { entry_id: '15a1fa59-5c91-4e36-965d-db8c05a2c37d', grants: [{ id: 'familiar', level: 1, ref: FAMILIAR }] },
-  { entry_id: 'f5b0961b-ed52-4759-b0ec-b9c4ce587557', nodes: FAMILIAR_ABILITIES, effects: [{ target: 'familiar.abilities', value: 2 }] },
+  ...['f5b0961b-ed52-4759-b0ec-b9c4ce587557', 'db8bf26b-c31a-426c-990b-68e398116bc2'].map((entry_id) => ({ entry_id, nodes: FAMILIAR_ABILITIES, effects: [{ target: 'familiar.abilities', value: 2 }] })),
   // Spell Protection Array, p. 202.
   { entry_id: 'a195bf9c-57eb-4641-92c7-cdf7a18e2e6e', effects: ['fortitude', 'reflex', 'will'].map((s) => ({ target: `saves.${s}`, value: 1, bonus_type: 'status', situation: 'against magic, in a Spell Protection Array' })) },
   // Spellbook Prodigy, p. 201.
@@ -13084,17 +15359,27 @@ return [
   { entry_id: 'eae7ed54-f5df-4ddb-8c97-0787615913bc', name: 'Sympathetic Strike' },
   { entry_id: '593dc829-f253-4b1e-a040-f49e41e9a831', name: 'Portents of the Haruspex' },
   { entry_id: 'c2a9adf5-7331-4a91-bbe9-b8f69a381008', name: 'Scatter Swarm' },
-  // Druid feats, levels 1 to 4 (Player Core pp. 128-131, Howl of the Wild p. 56, fc82.61), and the legacy ones with no remastered
-  // version (Secrets of Magic pp. 198-199, Dark Archive p. 64, Absalom p. 185) or that the legacy Storm order gives.
+  // The older ones a Witch shares (Advanced Player's Guide pp. 79 and 100-101), and one of Living Hair's (Pathfinder #166 p. 74), fc82.59.
+  { entry_id: 'c8b07b8d-ba3c-4db4-ac72-b22f5ad38e8a', name: 'Counterspell' },
+  { entry_id: '7ccce418-5c8d-4b2d-865a-e521227ee4e0', name: 'Conceal Spell' },
+  { entry_id: '191d5205-f846-43f9-b600-30c0e8661c13', name: 'Reach Spell' },
+  { entry_id: '4031b179-8c2e-4101-9ee7-8f87c78bbdb8', name: 'Widen Spell' },
+  { entry_id: '9ab3b7b6-3edd-4714-bc38-e7526d90ff7a', name: "Syu Tak-Nwa's Skillful Tresses" },
+  // Druid feats, levels 1 to 4 (Player Core pp. 128-131, Howl of the Wild p. 56, fc82.61), the older versions of them (Core Rulebook pp. 131-135,
+  // Advanced Player's Guide p. 124, fc82.63), and the legacy ones with none (Secrets of Magic pp. 198-199, Dark Archive p. 64, Absalom p. 185).
   // Weather's penalties, or difficult terrain, that you ignore: neither is on the sheet.
   { entry_id: '6e610651-0bda-41ef-ae1c-a950abaf52a5', name: 'Storm Born' },
   { entry_id: 'db0f323b-41e8-4891-a501-721b46afcd99', name: 'Storm Born' },
   { entry_id: '897fb172-a336-4771-ae0e-5b05ea445b48', name: 'Forest Passage' },
+  { entry_id: 'cc2f9424-24e5-440d-af5b-8b1d9a31720c', name: 'Woodland Stride' },
   // "replace a spell you’ve prepared ... with a summon animal or summon plant or fungus spell": that's changing its pick.
   { entry_id: 'ceb967c9-4633-46ad-9cfa-623ad75fd624', name: 'Call of the Wild' },
   { entry_id: '5c4c9745-5280-4a81-b71d-544668adac7c', name: 'Elemental Summons' },
+  { entry_id: 'dc2acd70-867e-47c5-aead-30d157524dcf', name: 'Call of the Wild' },
+  { entry_id: '0a374968-5807-4ab3-996d-10db8a5277c2', name: 'Elemental Summons' },
   // What it changes is the spell you cast next, or happens inside its action, reaction or activity.
   { entry_id: 'a7164a4f-28ba-47f7-8a56-af518b79a3f7', name: 'Form Control' },
+  { entry_id: '830cbae7-f0bd-4923-a900-31f4ab7cacf5', name: 'Form Control' },
   { entry_id: 'e1ff7df8-da49-44ad-aae4-c95e6014e482', name: 'Snowdrift Spell' },
   { entry_id: 'f33342bb-838d-431f-ab6a-7a10bcc42a48', name: 'Brutal Crush' },
   { entry_id: 'e1da6769-01ae-4b3c-9fc5-fe009c786311', name: 'Creature Comforts' },
@@ -13103,6 +15388,43 @@ return [
   { entry_id: 'b718dd53-0b4f-481a-85f3-0aa7190d4ef1', name: 'Sheltering Cave' },
   // "recover 1 Focus Point": spent and regained points aren't on the sheet.
   { entry_id: '653746fd-06c9-4a7f-b372-437a12a19e56', name: 'Irezoko Tattoo' },
+  // Ranger feats, levels 1 to 4 (Player Core pp. 157-159, fc82.64): inside an action or reaction, or the spell cast next.
+  { entry_id: '02d72d21-652c-4dd9-bca1-991390b79d2a', name: 'Crossbow Ace' },
+  // Their Core Rulebook versions say the same (fc82.71).
+  { entry_id: 'b839994f-6918-496f-8630-121d874c9107', name: 'Hunted Shot' },
+  { entry_id: 'd52f14b5-70b1-4232-91f7-5c1bf1625b71', name: 'Twin Takedown' },
+  { entry_id: '1f47fe41-c302-42e7-8af8-f757d810abad', name: 'Quick Draw' },
+  { entry_id: '2205edc1-3c69-4e21-888a-61e5df1f6a56', name: 'Disrupt Prey' },
+  { entry_id: 'e172b735-cd8d-439e-94a5-fea841fdff97', name: 'Running Reload' },
+  { entry_id: '6125d13a-fba2-4404-aec3-aded9695a7e8', name: "Scout's Warning" },
+  { entry_id: '4efe92d7-aedd-4dbf-8536-8270460e3a02', name: 'Hunted Shot' },
+  { entry_id: 'cb994a75-53bd-410e-8346-d70fe5e3f212', name: 'Twin Takedown' },
+  { entry_id: '7c1e6a5b-aaea-4c84-a63a-00e68351efe2', name: 'Disrupt Prey' },
+  { entry_id: '72097624-8016-4c35-bb00-27d430bc6432', name: 'Running Reload' },
+  { entry_id: 'f8496028-a6d0-4c3b-ad2a-80ba988ad107', name: 'Relentless Stalker' },
+  { entry_id: 'aabdbe6a-3504-4a6a-b0e6-e9c09d19274a', name: 'Natural Conduit' },
+  // Surprise Snare (Player Core 2 p. 216) and Snare Commando (Ancestry Guide p. 39): inside the action or reaction.
+  { entry_id: '907f5ba2-0412-4651-8dea-715ef6b434ea', name: 'Surprise Snare' },
+  { entry_id: 'ecaefc98-11b7-49e7-94e2-ec005270ae1d', name: 'Snare Commando' },
+  // What you can Impersonate, not a number.
+  { entry_id: '3d1f1fdc-dfcd-4b66-9b17-0f2adea5b8fe', name: "Wolf in Sheep's Clothing" },
+  // Witch's Charge (Player Core p. 188) and Seneschal Spell (War of Immortals p. 62), the Seneschal's (fc82.66): knowing how your charge fares, and
+  // the range or source of a spell you cast.
+  { entry_id: 'bbb09af6-fcf9-4898-bf00-3399413ba946', name: "Witch's Charge" },
+  { entry_id: '7f18747e-102d-48e1-9e39-bd4752b99f51', name: 'Seneschal Spell' },
+  // Reactive Strike (Player Core 2 p. 80), which the battle creed gives (fc82.66): the reaction, listed from its own record.
+  { entry_id: '542de492-2cb7-411f-a098-f63c79060577', name: 'Reactive Strike' },
+  // Tandem Onslaught (Divine Mysteries p. 274): a hit Sustains a battle aura.
+  { entry_id: '628c1c8b-d2ff-4e3c-9ce1-cb74951c3fc7', name: 'Tandem Onslaught' },
+  // Mage's Field Dressing and Shield Spell Reinforcement (Battlecry! p. 68), the War Mage's (fc82.66): inside the action.
+  { entry_id: 'cda473a4-66d9-43a0-9ecc-5757797bc47f', name: "Mage's Field Dressing" },
+  { entry_id: '4891ec9e-32fb-46d6-a040-a135fe687f74', name: 'Shield Spell Reinforcement' },
+  // Dousing Spell (Rage of Elements p. 59), the elementalist's (fc82.66): inside the action.
+  { entry_id: '85474378-b313-4ec9-9a83-64134f3c7019', name: 'Dousing Spell' },
+  // The runelord's (Rival Academies p. 116, fc82.66). An embedded
+  // stone works as one worn does. The school has Advanced School Spell's spell (Player Core p. 203; schoolRules).
+  { entry_id: 'cc3e3620-fd2a-4d5b-a3eb-1e32f49cd843', name: 'Embed Aeon Stone' },
+  { entry_id: 'aea0a596-dd95-4501-b077-ec7f62bbf92f', name: 'Advanced School Spell' },
 ];
 
 })();
@@ -13110,8 +15432,8 @@ return [
 // nothing loads code at runtime (test/no-eval.test.js), and goja's bundle reads this list to find the files.
 
 const OVERLAYS = [character, skilledHuman, versatileHuman, ancientElf, arcticElf, cavernElf, seerElf, whisperElf, woodlandElf, aiuvarin, dhampir, ...playerCoreHeritages, ...playerCoreAncestries, ...heritageAttacks, ...witchsArmaments,
-  climbingAnimal, flyingAnimal, runningAnimal, swimmingAnimal, awakenedAnimal, fist, fistLegacy, ...shieldBash, ...animalAttacks, ...swimmingAnimalForms,
-  fighter, ...fighterFeatures, rogue, ...rogueFeatures, ...rackets, wizard, ...wizardFeatures, ...wizardSubclasses, bard, ...bardFeatures, ...muses, cleric, ...clericFeatures, ...doctrines, ...clericFeats, witch, ...witchFeatures, ...witchFeats, druid, ...druidFeatures, ...druidFeats, ranger, ...rangerFeatures, ...edges, ...rangerFeats, familiar, ...familiarAbilities, toughness, naturalAmbition, ...generalAndSkill, ...fighterHumanElf, ...rogueFeats, ...bardFeats, ...wizardFeats];
+  climbingAnimal, flyingAnimal, runningAnimal, swimmingAnimal, awakenedAnimal, fist, fistLegacy, ...shieldBash, ...animalAttacks, ...swimmingAnimalForms, ...companionAdvancements, ...animalCompanions,
+  ...barding, fighter, ...fighterFeatures, rogue, ...rogueFeatures, ...rackets, wizard, ...wizardFeatures, ...wizardSubclasses, bard, ...bardFeatures, ...muses, cleric, ...clericFeatures, ...doctrines, ...clericFeats, witch, ...witchFeatures, ...witchFeats, druid, ...druidFeatures, ...druidFeats, ranger, ...rangerFeatures, ...edges, ...vindicator, avenger, warriorOfLegend, ...seneschal, ...battleHarbinger, ...warMage, runelord, ...elementalist, ...flexibleSpellcaster, ...wellspringMage, ...elementalSchools, ...rangerFeats, ...snareFeats, ...companion, ...familiar, ...familiarAbilities, ...specificFamiliars, toughness, naturalAmbition, ...generalAndSkill, ...fighterHumanElf, ...rogueFeats, ...bardFeats, ...wizardFeats];
 // Published feats, heritages and subclasses reviewed as needing nothing on the sheet (fc82.39).
 const NO_RULES = noRules;
 
