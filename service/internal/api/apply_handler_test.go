@@ -238,6 +238,37 @@ func TestApplyToItemPost_BoundaryStillEnforced(t *testing.T) {
 	}
 }
 
+// c5234: an item that can't take the effect is the caller's fault when they posted it, ours when it's from S3.
+func TestApply_ItemThatCannotTakeTheEffect(t *testing.T) {
+	setupTestDB(t)
+	const badBonus = `{"stat_block":{"ac_bonus":"x"}}`
+	r := newTestRouterWithS3(&mockS3{objects: map[string][]byte{
+		"json/weapons/1.3/b/rapier.json": []byte(badBonus),
+		"json/equipment/1.3/b/potency.json": []byte(`{"name":"Potency","stat_block":{"variants":[{"level":2,
+			"effects":[{"operation":"adjustment","target":"$.stat_block.ac_bonus","value":1}]}]}}`),
+	}})
+	insertEntry(t, "rap", "weapons", "Rapier", "json/weapons/1.3/b/rapier.json", "remastered", `{"weapon_types":["Melee"]}`)
+	insertEntry(t, "pot", "equipment", "Weapon Potency", "json/equipment/1.3/b/potency.json", "remastered",
+		`{"rune_form":"fundamental","rune_slot":"weapon_potency","rune_host":"weapon"}`)
+	insertEntry(t, "mat", "equipment", "Dawnsilver Weapon", "json/equipment/1.3/b/x.json", "remastered", `{"material_use_host":"weapon"}`)
+	insertEntry(t, "wand", "equipment", "Magic Wand", "json/equipment/1.3/b/wand.json", "remastered", `{"spell_holder":"wand","spell_max_rank":9}`)
+	insertSpell(t, "fireball", "Fireball", `3`, `{}`)
+	for _, c := range []struct {
+		method, path, body string
+		want               int
+	}{
+		{"POST", "rap/apply/pot", badBonus, http.StatusBadRequest},
+		{"GET", "rap/apply/pot", "", http.StatusInternalServerError},
+		{"POST", "rap/apply/mat", `{}`, http.StatusBadRequest},
+		{"POST", "wand/apply/fireball", `{}`, http.StatusBadRequest},
+		{"POST", "wand/apply/fireball", `{"stat_block":{}}`, http.StatusBadRequest},
+	} {
+		if w := do(r, c.method, "/api/pfsrd2/entries/"+c.path, c.body); w.Code != c.want {
+			t.Errorf("%s %s %s: got %d %s, want %d", c.method, c.path, c.body, w.Code, w.Body, c.want)
+		}
+	}
+}
+
 func TestApplyMaterialAndSpell(t *testing.T) {
 	setupTestDB(t)
 	mock := &mockS3{objects: map[string][]byte{

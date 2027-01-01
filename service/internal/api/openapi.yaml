@@ -89,7 +89,7 @@ paths:
             enum: [legacy, remastered]
         - name: traits
           in: query
-          description: Comma-separated trait names to filter by
+          description: Comma-separated trait names to filter by, at most 50
           schema:
             type: string
         - $ref: "#/components/parameters/Category"
@@ -104,6 +104,7 @@ paths:
           schema:
             type: integer
             default: 20
+            maximum: 1000
         - name: offset
           in: query
           schema:
@@ -330,7 +331,7 @@ paths:
               type: string
         - name: trait
           in: query
-          description: Already-selected traits. Results co-occur with all of them.
+          description: Already-selected traits, at most 50. Results co-occur with all of them.
           explode: true
           schema:
             type: array
@@ -855,7 +856,7 @@ paths:
           $ref: "#/components/responses/TemplateApplyResult"
         "400":
           description: |
-            Invalid request: an unreadable body, no creature or template, an inline
+            Invalid request: an unreadable body or one over 1 MiB, no creature or template, an inline
             template that can't be applied, or a bad selection (an unknown or repeated
             id, or an answer the choice doesn't allow)
           content:
@@ -1039,6 +1040,7 @@ paths:
           schema:
             type: integer
             default: 20
+            maximum: 1000
         - name: offset
           in: query
           schema:
@@ -2126,7 +2128,7 @@ components:
     Traits:
       name: traits
       in: query
-      description: Comma-separated trait names; every one must match
+      description: Comma-separated trait names, at most 50; every one must match
       schema:
         type: string
     Category:
@@ -2261,7 +2263,7 @@ components:
 
     ItemApplyError:
       description: |
-        400 bad body, malformed `choices`, or the effect is not a rune/material/spell; 409 the effect
+        400 a body that is unreadable, over 1 MiB or can't take the effect, malformed `choices`, or the effect is not a rune/material/spell; 409 the effect
         is ineligible for the item, or several entries share a game_id in the
         path (then with `candidates`, as in SharedID); 422 the rune has no usable variant for the
         requested grade; 502 an item or rune document could not be fetched

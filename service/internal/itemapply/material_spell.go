@@ -49,7 +49,7 @@ func ApplyMaterial(itemDoc map[string]any, ref Ref, materialAttrs json.RawMessag
 	}
 	sb, ok := itemDoc["stat_block"].(map[string]any)
 	if !ok {
-		return fmt.Errorf("item has no stat_block")
+		return fmt.Errorf("%w: item has no stat_block", ErrBadItem)
 	}
 	traits, _ := sb["traits"].([]any)
 
@@ -240,11 +240,11 @@ func ApplySpell(holderDoc map[string]any, holderAttrs json.RawMessage, spellName
 	}
 	sb, ok := holderDoc["stat_block"].(map[string]any)
 	if !ok {
-		return fmt.Errorf("holder has no stat_block")
+		return fmt.Errorf("%w: holder has no stat_block", ErrBadItem)
 	}
 	ss, ok := sb["spell_slots"].(map[string]any)
 	if !ok {
-		return fmt.Errorf("holder has no spell_slots")
+		return fmt.Errorf("%w: holder has no spell_slots", ErrBadItem)
 	}
 	spell := map[string]any{"name": spellName, "rank": spellRank}
 	if spellAonID != 0 {
@@ -270,7 +270,7 @@ func TakeSpellRarity(holderDoc map[string]any, holderAttrs, spellAttrs json.RawM
 	}
 	sb, ok := holderDoc["stat_block"].(map[string]any)
 	if !ok {
-		return fmt.Errorf("holder has no stat_block")
+		return fmt.Errorf("%w: holder has no stat_block", ErrBadItem)
 	}
 	traits, _ := sb["traits"].([]any)
 	names := make([]string, len(traits))

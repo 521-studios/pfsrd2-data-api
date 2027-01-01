@@ -66,13 +66,27 @@ func requestLogger(next http.Handler) http.Handler {
 	})
 }
 
-const maxQueryLength = 200
+const (
+	maxQueryLength = 200
+	maxTraits      = 50
+	maxPageSize    = 1000
+	maxBodyBytes   = 1 << 20 // the largest creature with six templates on it is about 264 KB
+)
 
-// limitQuery refuses a q longer than any name in the index.
+// limitQuery refuses a q longer than any name in the index, more traits than
+// SQLite can take in one condition, and a page too large to send.
 func limitQuery(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if utf8.RuneCountInString(r.URL.Query().Get("q")) > maxQueryLength {
 			jsonError(w, fmt.Sprintf("q must be at most %d characters", maxQueryLength), http.StatusBadRequest)
+			return
+		}
+		if strings.Count(r.URL.Query().Get("traits"), ",") >= maxTraits || len(r.URL.Query()["trait"]) > maxTraits {
+			jsonError(w, fmt.Sprintf("at most %d traits", maxTraits), http.StatusBadRequest)
+			return
+		}
+		if queryInt(r, "limit", 0) > maxPageSize {
+			jsonError(w, fmt.Sprintf("limit must be at most %d", maxPageSize), http.StatusBadRequest)
 			return
 		}
 		next.ServeHTTP(w, r)
@@ -142,7 +156,7 @@ func NewRouter(cfg Config) *chi.Mux {
 
 		// /{type} — paginated list
 		// /{type}/{schema_version}/{book}/{filename} — full JSON from S3
-		r.Get("/{type}", h.listType)
+		r.With(limitQuery).Get("/{type}", h.listType)
 		r.Get("/{type}/{schemaVersion}/{book}/{filename}", h.getFullJSON)
 	})
 
@@ -633,7 +647,7 @@ func (h *handler) applyToItemPost(w http.ResponseWriter, r *http.Request) {
 	// An item doc is small; cap the body so a runaway/hostile payload can't be read
 	// unbounded into memory (an oversized body then fails the decode → 400).
 	var itemDoc map[string]any
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&itemDoc); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBodyBytes)).Decode(&itemDoc); err != nil {
 		jsonError(w, "invalid item body: "+err.Error(), http.StatusBadRequest)
 		return
 	}
@@ -759,7 +773,7 @@ func (h *handler) applyRune(w http.ResponseWriter, r *http.Request, itemDoc map[
 	}
 	item, changed, skipped, err := runRuneEngine(itemDoc, effects, label)
 	if err != nil {
-		internalError(w, r, "handler", err)
+		applyError(w, r, err, r.Method == http.MethodPost) // a posted item is the caller's own
 		return
 	}
 	writeApplyResult(w, item, label, append(patches, changed...), skipped)
@@ -831,9 +845,12 @@ func writeApplyResult(w http.ResponseWriter, item map[string]any, applied string
 	jsonOK(w, result)
 }
 
-// applyStatus maps an apply error to a status: a boundary refusal is 409, any other
-// (a malformed document, a diff failure) is a server error.
+// applyStatus maps an apply error to a status: a boundary refusal is 409, an item
+// that can't take the effect is 400, any other is a server error.
 func applyStatus(err error) int {
+	if errors.Is(err, itemapply.ErrBadItem) {
+		return http.StatusBadRequest
+	}
 	if errors.Is(err, itemapply.ErrIneligible) {
 		return http.StatusConflict
 	}
@@ -999,7 +1016,7 @@ func (h *handler) applyTemplateInline(w http.ResponseWriter, r *http.Request) {
 		Template        *template.TemplateJSON     `json:"template,omitempty"`
 		Selections      []template.SelectionChoice `json:"selections,omitempty"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBodyBytes)).Decode(&body); err != nil {
 		jsonError(w, "invalid request body", http.StatusBadRequest)
 		return
 	}
