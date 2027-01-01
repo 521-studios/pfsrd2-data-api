@@ -59,9 +59,17 @@ func moveKnowledgeTypes(base, result map[string]any, edition any) {
 			came = append(came, t)
 		}
 	}
-	slices.Sort(came)
-	for _, t := range came {
-		if !okDC || hasTraitNamed(line, t) {
+	if okDC {
+		line = addKnowledge(line, came, dc, edition)
+	}
+	ct["knowledge"] = line
+}
+
+// addKnowledge puts an entry for each of types not on the line before the first later name, so the order of types
+// makes no difference.
+func addKnowledge(line []any, types []string, dc float64, edition any) []any {
+	for _, t := range types {
+		if hasTraitNamed(line, t) {
 			continue
 		}
 		at := slices.IndexFunc(line, func(e any) bool { return strings.ToLower(traitName(e)) > strings.ToLower(t) })
@@ -70,7 +78,7 @@ func moveKnowledgeTypes(base, result map[string]any, edition any) {
 		}
 		line = slices.Insert(line, at, any(knowledgeEntry(t, dc, edition)))
 	}
-	ct["knowledge"] = line
+	return line
 }
 
 // knowledgeDC is the DC of a new entry: the line's own, or for a line with none the level's, adjusted for rarity.

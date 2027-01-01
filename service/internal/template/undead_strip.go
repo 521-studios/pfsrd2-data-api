@@ -120,8 +120,8 @@ func rewriteList(parent map[string]any, key string, fn func([]any) []any) {
 func gslice(v any) []any { s, _ := v.([]any); return s }
 
 // applySelectionsThenStrip applies the chosen selections, then the undead
-// strip, so a chosen Mindless is already on the creature, and last the Recall
-// Knowledge line, which follows the types all of them leave.
+// strip (a chosen Mindless must be on the creature by then), then makes the
+// Recall Knowledge line follow the types that leaves.
 func applySelectionsThenStrip(creature, working, statBlock map[string]any, chosen []SelectionChoice, byID map[string]selectRef, pool, sections []any, resolver SpellResolver, missing *[]MissingRemoval) ([]PatchGroup, []string, error) {
 	applied, ids, err := applySelections(working, statBlock, chosen, byID, pool, sections, resolver, missing)
 	if err != nil {

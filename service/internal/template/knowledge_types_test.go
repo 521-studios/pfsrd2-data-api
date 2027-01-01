@@ -51,6 +51,10 @@ func TestKnowledgeFollowsTypes(t *testing.T) {
 		{"empty line, off the table", 26.0, nil, "[]", undead, "[]"},
 		{"empty line, no level", nil, nil, "[]", undead, "[]"},
 		{"empty line, half a level", 2.5, nil, "[]", undead, "[]"},
+		{"empty line, rare from the template", 3.0, nil, "[]", []Change{add("Undead"), add("Rare")}, "[Undead:23]"},
+		{"a type it keeps, not on the line", 3.0, []string{"Humanoid"}, "[Dragon:18]", []Change{add("Incorporeal")}, "[Dragon:18]"},
+		{"a lower-case entry goes", 3.0, []string{"Humanoid"}, "[humanoid:18]", swap, "[Undead:18]"},
+		{"a lower-case entry orders", 3.0, []string{"Spirit"}, "[spirit:18]", undead, "[spirit:18 Undead:18]"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ct := map[string]any{"level": tc.level, "traits": []any{}}
@@ -78,6 +82,36 @@ func TestKnowledgeFollowsTypes(t *testing.T) {
 				t.Errorf("line = %s, want %s", got, tc.want)
 			}
 		})
+	}
+}
+
+// A type a chosen option adds counts, and the line's patch group comes after the option's and the undead strip's.
+func TestKnowledgeFollowsChosenType(t *testing.T) {
+	const target = "$.creature_type.traits"
+	var tmpl TemplateJSON
+	if err := json.Unmarshal([]byte(`{"monster_template": {"changes": [{"change_category": "traits", "effects": [{
+		"operation": "select", "target": "`+target+`", "selection": {"min": 1, "max": 1, "options": [
+			{"operation": "add_item", "target": "`+target+`", "item": {"type": "trait", "name": "Undead"}}]}}]}]}}`), &tmpl); err != nil {
+		t.Fatal(err)
+	}
+	creature := map[string]any{"edition": "legacy", "stat_block": map[string]any{
+		"creature_type":         map[string]any{"level": 3.0, "traits": []any{}, "knowledge": []any{}},
+		"interaction_abilities": []any{map[string]any{"name": "Deep Breath"}},
+	}}
+	res, err := ApplyWithSelections(creature, tmpl, []SelectionChoice{{ID: "c0/e0", OptionIndices: []int{0}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := getStatBlockValue(t, res.Creature, "creature_type").(map[string]any)["knowledge"]
+	if want := []any{knowledgeEntry("Undead", 18, "legacy")}; !reflect.DeepEqual(got, want) {
+		t.Errorf("line = %v, want %v", got, want)
+	}
+	var groups []string
+	for _, g := range res.PatchDoc.AppliedPatches {
+		groups = append(groups, fmt.Sprintf("%s %t", g.ChangeCategory, len(g.Operations) > 0))
+	}
+	if want := []string{"traits true", undeadStripCategory + " true", "knowledge true"}; !reflect.DeepEqual(groups, want) {
+		t.Errorf("patch groups = %v, want %v", groups, want)
 	}
 }
 
