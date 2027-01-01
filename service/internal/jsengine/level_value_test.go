@@ -18,6 +18,10 @@ func TestLevelValuesMatch(t *testing.T) {
 			rests = append(rests, rest+`,"level_value":`+mark)
 		}
 	}
+	var stepped []string
+	for _, mark := range []string{`{"steps":[[-1,5],[8,10],[16,15]]}`, `{"steps":[[8,3]],"minimum":4}`, `{"steps":[[9,1],[8,2]]}`, `{"steps":[[1,5]],"times":1}`} {
+		stepped = append(stepped, `,"level_value":`+mark, `,"value":7,"level_value":`+mark)
+	}
 	step := func(by int) string {
 		return fmt.Sprintf(`{"operation":"adjustment","target":"$.creature_type.level","value":%d}`, by)
 	}
@@ -51,6 +55,16 @@ func TestLevelValuesMatch(t *testing.T) {
 				if level == "7" {
 					match(level, have, "add_item", item, true)
 				}
+			}
+		}
+	}
+	// Steps (a2s8d) against no value, a number, a times mark and steps: every pairing of all would take minutes under -race.
+	for _, level := range []string{"-1", "7", "null"} {
+		for _, s := range stepped {
+			match(level, rests[0], "add_items", s, false)
+			for _, other := range []string{rests[0], rests[1], `,"value":7,"level_value":{"times":1}`, stepped[1]} {
+				match(level, other, "add_item", s, false)
+				match(level, s, "add_item", other, false)
 			}
 		}
 	}
