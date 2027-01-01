@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dop251/goja"
 	"github.com/wI2L/jsondiff"
 
 	"github.com/521studios/pfsrd2-data-api/internal/template"
@@ -205,6 +206,39 @@ func TestPanicIsAnError(t *testing.T) {
 	}
 	if !strings.Contains(logs.String(), "jsengine_test.go:") || strings.Contains(logs.String(), "boom") {
 		t.Errorf("want the panic's place in the log and not its value: %s", &logs)
+	}
+}
+
+// Every global is the language's own or engine.js's Engine, so any host object added later fails.
+func TestScriptHasNoHostAccess(t *testing.T) {
+	prog, err := program()
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := func(vm *goja.Runtime) map[string]bool {
+		v, err := vm.RunString(`Object.getOwnPropertyNames(globalThis)`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		set := map[string]bool{}
+		for _, n := range v.Export().([]any) {
+			set[n.(string)] = true
+		}
+		return set
+	}
+	plain, vm := names(goja.New()), newRuntime()
+	if _, err := vm.RunProgram(prog); err != nil {
+		t.Fatal(err)
+	}
+	for n := range names(vm) {
+		if !plain[n] && n != "Engine" {
+			t.Errorf("global %q isn't plain goja's: the script must get no host access", n)
+		}
+	}
+	for _, n := range []string{"require", "process", "fetch", "XMLHttpRequest", "WebSocket", "setTimeout", "Deno", "Bun"} {
+		if v, err := vm.RunString("typeof " + n); err != nil || v.String() != "undefined" {
+			t.Errorf("typeof %s = %v, %v, want undefined", n, v, err)
+		}
 	}
 }
 

@@ -64,6 +64,9 @@ type Finders struct {
 	Record RecordFinder
 }
 
+// newRuntime is plain goja: the script gets no require, network, files, environment or timers, only what Apply passes
+// it. Keep it so (Devon 2026-12-31: JavaScript may run on a server only inside Go, with no Node or npm): don't add
+// goja_nodejs or any other host object. TestScriptHasNoHostAccess checks it.
 func newRuntime() *goja.Runtime {
 	vm := goja.New()
 	vm.SetMaxCallStackSize(maxCallStack)
