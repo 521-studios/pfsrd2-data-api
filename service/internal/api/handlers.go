@@ -9,12 +9,10 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"mime"
 	"mime/multipart"
 	"net/http"
 	"net/textproto"
 	"net/url"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -129,7 +127,6 @@ func NewRouter(cfg Config) *chi.Mux {
 		// POST chains onto the in-progress item in the body (stacking several
 		// modifications); GET always starts from the base S3 item.
 		r.Post("/entries/{itemGameID}/apply/{effectGameID}", h.applyToItemPost)
-		r.Get("/images/{category}/{filename}", h.serveImage)
 		r.Get("/db/status", h.dbStatus)
 		if cfg.LocalRoutes {
 			r.Post("/db/refresh", h.dbRefresh)
@@ -919,45 +916,6 @@ func (h *handler) getEntryFull(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	if _, err := w.Write(body); err != nil {
 		slog.ErrorContext(r.Context(), "failed to write response", "s3_key", s3Key, "err", err)
-	}
-}
-
-// ---------------------------------------------------------------------------
-// GET /images/{category}/{filename}
-// ---------------------------------------------------------------------------
-
-func (h *handler) serveImage(w http.ResponseWriter, r *http.Request) {
-	category := urlParam(r, "category")
-	filename := urlParam(r, "filename")
-
-	if strings.Contains(category, "..") || strings.Contains(filename, "..") ||
-		strings.Contains(category, "/") || strings.Contains(filename, "/") {
-		http.Error(w, "invalid path component", http.StatusBadRequest)
-		return
-	}
-
-	key := "images/" + category + "/" + filename
-
-	body, err := h.cfg.S3Client.GetObject(r.Context(), key)
-	if err != nil {
-		if isNotFound(err) {
-			http.NotFound(w, r)
-		} else {
-			slog.ErrorContext(r.Context(), "failed to get image from s3", "key", key, "err", err)
-			http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
-		}
-		return
-	}
-	defer body.Close()
-
-	contentType := mime.TypeByExtension(filepath.Ext(filename))
-	if contentType == "" {
-		contentType = "application/octet-stream"
-	}
-	w.Header().Set("Content-Type", contentType)
-	w.Header().Set("Cache-Control", "public, max-age=86400")
-	if _, err := io.Copy(w, body); err != nil {
-		slog.ErrorContext(r.Context(), "failed to write image to response", "key", key, "err", err)
 	}
 }
 

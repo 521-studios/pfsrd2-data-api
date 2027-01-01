@@ -1436,53 +1436,19 @@ func TestGetFullJSONHandler_UnservedType(t *testing.T) {
 	}
 }
 
-func TestServeImageHandler(t *testing.T) {
+// ve9oc: images stay in S3 but the API has no route to them.
+func TestImagesAreNotServed(t *testing.T) {
 	setupTestDB(t)
-
-	imgData := []byte{0x89, 0x50, 0x4E, 0x47} // PNG magic bytes
-	mock := &mockS3{objects: map[string][]byte{
-		"images/Monsters/dragon.png": imgData,
-	}}
-	r := newTestRouterWithS3(mock)
+	r := newTestRouterWithS3(&mockS3{objects: map[string][]byte{
+		"images/Monsters/dragon.png": {0x89, 0x50, 0x4E, 0x47},
+	}})
 
 	req := httptest.NewRequest("GET", "/api/pfsrd2/images/Monsters/dragon.png", nil)
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, req)
 
-	if w.Code != http.StatusOK {
-		t.Fatalf("expected 200, got %d", w.Code)
-	}
-	if w.Header().Get("Content-Type") != "image/png" {
-		t.Errorf("expected image/png, got %q", w.Header().Get("Content-Type"))
-	}
-}
-
-func TestServeImageHandler_NotFound(t *testing.T) {
-	setupTestDB(t)
-	r := newTestRouterWithS3(&mockS3{objects: map[string][]byte{}})
-
-	req := httptest.NewRequest("GET", "/api/pfsrd2/images/Monsters/nonexistent.png", nil)
-	w := httptest.NewRecorder()
-	r.ServeHTTP(w, req)
-
 	if w.Code != http.StatusNotFound {
 		t.Errorf("expected 404, got %d", w.Code)
-	}
-}
-
-func TestServeImageHandler_PathTraversal(t *testing.T) {
-	setupTestDB(t)
-	r := newTestRouterWithS3(&mockS3{objects: map[string][]byte{}})
-
-	// Chi normalizes /../ in URLs, so test with .. embedded in the path param.
-	// The handler checks for ".." in category/filename and returns 400.
-	req := httptest.NewRequest("GET", "/api/pfsrd2/images/Monsters/..%2f..%2fetc%2fpasswd", nil)
-	w := httptest.NewRecorder()
-	r.ServeHTTP(w, req)
-
-	// Chi URL-decodes path params, so handler sees "../etc/passwd" which contains "/"
-	if w.Code != http.StatusBadRequest {
-		t.Errorf("expected 400 for path traversal, got %d", w.Code)
 	}
 }
 
@@ -1508,19 +1474,6 @@ func TestGetEntryFull_S3Error(t *testing.T) {
 	r := newTestRouterWithS3(&errS3{})
 
 	req := httptest.NewRequest("GET", "/api/pfsrd2/entries/Monsters:100/full", nil)
-	w := httptest.NewRecorder()
-	r.ServeHTTP(w, req)
-
-	if w.Code != http.StatusInternalServerError {
-		t.Errorf("expected 500 for S3 error, got %d", w.Code)
-	}
-}
-
-func TestServeImage_S3Error(t *testing.T) {
-	setupTestDB(t)
-	r := newTestRouterWithS3(&errS3{})
-
-	req := httptest.NewRequest("GET", "/api/pfsrd2/images/Monsters/dragon.png", nil)
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, req)
 
