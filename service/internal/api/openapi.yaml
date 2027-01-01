@@ -919,7 +919,7 @@ paths:
                 items:
                   $ref: "#/components/schemas/ResolvedRef"
         "400":
-          description: An unreadable body, or more than 500 refs
+          description: A body that is unreadable or over 1 MiB, or more than 500 refs
           content:
             application/json:
               schema:
