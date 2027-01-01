@@ -51,19 +51,26 @@ type Config struct {
 // Router
 // ---------------------------------------------------------------------------
 
-func requestLogger(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		start := time.Now()
-		sw := &statusWriter{ResponseWriter: w, status: 200}
-		next.ServeHTTP(sw, r)
-		slog.Info("request",
-			"method", r.Method,
-			"path", r.URL.Path,
-			"status", sw.status,
-			"bytes", sw.bytes,
-			"duration", time.Since(start).Round(time.Millisecond),
-		)
-	})
+func requestLogger(countVisitor func(*http.Request) int) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			start := time.Now()
+			total := countVisitor(r)
+			sw := &statusWriter{ResponseWriter: w, status: 200}
+			next.ServeHTTP(sw, r)
+			attrs := []any{
+				"method", r.Method,
+				"path", r.URL.Path,
+				"status", sw.status,
+				"bytes", sw.bytes,
+				"duration", time.Since(start).Round(time.Millisecond),
+			}
+			if total > 0 {
+				attrs = append(attrs, "visitor_total", total)
+			}
+			slog.Info("request", attrs...)
+		})
+	}
 }
 
 const (
@@ -120,7 +127,7 @@ func (w *statusWriter) Write(b []byte) (int, error) {
 
 func NewRouter(cfg Config) *chi.Mux {
 	r := chi.NewRouter()
-	r.Use(requestLogger)
+	r.Use(requestLogger(visitorCounter()))
 	r.Use(startup.NudgeWatcher)
 	h := &handler{cfg: cfg}
 
