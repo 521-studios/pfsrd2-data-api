@@ -209,7 +209,8 @@ func TestPanicIsAnError(t *testing.T) {
 	}
 }
 
-// Every global is the language's own or engine.js's Engine, so any host object added later fails.
+// Every global is the language's own or engine.js's Engine, so any global added to newRuntime fails. It doesn't see a
+// function put on an existing object (Object.readFile), or what Apply adds or passes: a review has to catch those.
 func TestScriptHasNoHostAccess(t *testing.T) {
 	prog, err := program()
 	if err != nil {
