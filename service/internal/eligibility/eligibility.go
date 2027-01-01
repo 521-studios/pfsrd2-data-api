@@ -27,6 +27,17 @@ type ItemFacts struct {
 	Traits          []string
 	ItemCategory    string
 	ItemSubcategory string
+	Handwraps       bool // takes weapon runes for unarmed attacks, and no material
+}
+
+// handwraps are the entries that print that weapon runes can be etched onto them, by
+// entry_id: handwraps of mighty blows in both editions, and amphisbaena handwraps.
+// Handwraps that come with runes of their own (dragon handwraps, bloodknuckles) aren't
+// here (521-architect content-ref.md, "Runes on handwraps of mighty blows").
+var handwraps = map[string]bool{
+	"fadc52ed-ac0a-45b9-82eb-2fe535744d0b": true, // legacy
+	"eff5f97b-def5-4e93-9a58-4912f7d8343d": true, // remastered
+	"ee4f32df-2d65-47b8-94ea-71219d8dd185": true, // amphisbaena
 }
 
 // HostForType maps an index entry type to the rune/material host kind.
@@ -54,8 +65,9 @@ type itemAttrs struct {
 	ItemSubcategory string   `json:"item_subcategory"`
 }
 
-// FactsFor builds the eligibility facts from an item's type, name and index attrs.
-func FactsFor(itemType, name string, attrs json.RawMessage) (ItemFacts, error) {
+// FactsFor builds the eligibility facts from an item's ids, name and index attrs.
+// entryID is "" on an index without entry ids, where no item counts as handwraps.
+func FactsFor(entryID, itemType, name string, attrs json.RawMessage) (ItemFacts, error) {
 	var a itemAttrs
 	if len(attrs) > 0 {
 		if err := json.Unmarshal(attrs, &a); err != nil {
@@ -66,7 +78,7 @@ func FactsFor(itemType, name string, attrs json.RawMessage) (ItemFacts, error) {
 	if cat == "" {
 		cat = a.ArmorCategory
 	}
-	return ItemFacts{
+	f := ItemFacts{
 		Host:            HostForType(itemType),
 		WeaponTypes:     a.WeaponTypes,
 		DamageTypes:     a.DamageTypes,
@@ -75,7 +87,12 @@ func FactsFor(itemType, name string, attrs json.RawMessage) (ItemFacts, error) {
 		Traits:          a.Traits,
 		ItemCategory:    a.ItemCategory,
 		ItemSubcategory: a.ItemSubcategory,
-	}, nil
+	}
+	if handwraps[entryID] {
+		// "Treat the handwraps as melee weapons of the brawling group."
+		f.Handwraps, f.Host, f.WeaponTypes = true, "weapon", []string{"Melee"}
+	}
+	return f, nil
 }
 
 // Clause is one requires clause: op "in", a JSONPath, and the OR-set of values.
@@ -126,7 +143,12 @@ func clauseValues(path string, f ItemFacts) []string {
 
 // clauseSatisfied is true when any of the item's values for the clause's path is in
 // the clause's OR-set (an unknown path or a clause with no overlap is not satisfied).
+// On handwraps a damage type or trait is a question about each unarmed attack, so it
+// never refuses the rune: AppendRune records it for the reader to check.
 func clauseSatisfied(c Clause, f ItemFacts) bool {
+	if f.Handwraps && (strings.Contains(c.Path, "damage_type") || strings.Contains(c.Path, "traits")) {
+		return true
+	}
 	vals := clauseValues(c.Path, f)
 	for _, v := range vals {
 		for _, want := range c.Values {
@@ -180,7 +202,7 @@ func oneOrNone(s string) []string {
 var ErrIneligible = errors.New("ineligible")
 
 // MaterialEligible reports whether a material's use page fits the item — its host
-// must match. It is enforced on the write side (item-apply); the read side applies
+// must match, and handwraps are never made of one. It is enforced on the write side (item-apply); the read side applies
 // the same host rule through its DB query scoping. A malformed attrs blob is a
 // data-integrity error, distinct from a clean "doesn't fit" (false, nil).
 func MaterialEligible(materialAttrs json.RawMessage, f ItemFacts) (bool, error) {
@@ -190,7 +212,7 @@ func MaterialEligible(materialAttrs json.RawMessage, f ItemFacts) (bool, error) 
 	if err := json.Unmarshal(materialAttrs, &m); err != nil {
 		return false, err
 	}
-	return f.Host != "" && m.UseHost == f.Host, nil
+	return f.Host != "" && !f.Handwraps && m.UseHost == f.Host, nil
 }
 
 // takesChosenSpell excludes staves on purpose: a named staff's spells are fixed by its

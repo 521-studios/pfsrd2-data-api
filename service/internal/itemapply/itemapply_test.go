@@ -281,11 +281,11 @@ func TestAppendRune_RecordsGradeLevelPriceForm(t *testing.T) {
 			map[string]any{"level": float64(15), "name": "Flaming (Greater)", "price": map[string]any{"text": "6,500 gp", "value": float64(6500)}},
 		}}}
 	item := map[string]any{"stat_block": map[string]any{}}
-	if err := AppendRune(item, flaming, 15, Ref{}, nil, 0); err != nil {
+	if err := AppendRune(item, flaming, 15, Ref{}, nil, Host{}); err != nil {
 		t.Fatal(err)
 	}
 	r0 := item["stat_block"].(map[string]any)["runes"].([]any)[0].(map[string]any)
-	if err := AppendRune(item, flaming, 0, Ref{}, nil, 0); err != nil { // unspecified → lowest grade
+	if err := AppendRune(item, flaming, 0, Ref{}, nil, Host{}); err != nil { // unspecified → lowest grade
 		t.Fatal(err)
 	}
 	runes := item["stat_block"].(map[string]any)["runes"].([]any)
@@ -305,17 +305,17 @@ func TestAppendRune_RecordsGradeLevelPriceForm(t *testing.T) {
 	// Ungraded rune: name falls back to the doc, level/price from its stat_block.
 	plain := map[string]any{"name": "Ghost Touch", "stat_block": map[string]any{"level": float64(4)}}
 	item2 := map[string]any{"stat_block": map[string]any{}}
-	if err := AppendRune(item2, plain, 0, Ref{}, nil, 0); err != nil {
+	if err := AppendRune(item2, plain, 0, Ref{}, nil, Host{}); err != nil {
 		t.Fatal(err)
 	}
 	g := item2["stat_block"].(map[string]any)["runes"].([]any)[0].(map[string]any)
 	if g["name"] != "Ghost Touch" || g["level"] != float64(4) {
 		t.Errorf("ungraded record = %v", g)
 	}
-	if err := AppendRune(map[string]any{}, flaming, 8, Ref{}, nil, 0); err == nil {
+	if err := AppendRune(map[string]any{}, flaming, 8, Ref{}, nil, Host{}); err == nil {
 		t.Error("an item with no stat_block must error")
 	}
-	if err := AppendRune(item, flaming, 9, Ref{}, nil, 0); err == nil {
+	if err := AppendRune(item, flaming, 9, Ref{}, nil, Host{}); err == nil {
 		t.Error("a grade that matches no variant must error")
 	}
 }
@@ -331,7 +331,7 @@ func TestAppendRune_RaisesLevelAndAddsPrice(t *testing.T) {
 		"price": map[string]any{"type": "stat_block_section", "subtype": "price", "currency": "gp", "value": float64(1), "text": "1 gp"},
 	}}
 	for _, r := range []map[string]any{potency, flaming} {
-		if err := AppendRune(item, r, 0, Ref{}, nil, 0); err != nil {
+		if err := AppendRune(item, r, 0, Ref{}, nil, Host{}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -344,7 +344,7 @@ func TestAppendRune_RaisesLevelAndAddsPrice(t *testing.T) {
 		t.Errorf("price = %v, want 1 + 35 + 500 = 536 gp", p)
 	}
 	// A lower-level rune never lowers the level.
-	if err := AppendRune(item, potency, 0, Ref{}, nil, 0); err != nil {
+	if err := AppendRune(item, potency, 0, Ref{}, nil, Host{}); err != nil {
 		t.Fatal(err)
 	}
 	if sb["level"] != float64(8) {
@@ -398,7 +398,7 @@ func TestAppendRune_UpgradeChargesDifference(t *testing.T) {
 		doc   map[string]any
 		grade int
 	}{{potency, 2}, {flaming, 0}, {potency, 10}} {
-		if err := AppendRune(item, step.doc, step.grade, Ref{GameID: fmt.Sprintf("g%d", step.grade)}, nil, 0); err != nil {
+		if err := AppendRune(item, step.doc, step.grade, Ref{GameID: fmt.Sprintf("g%d", step.grade)}, nil, Host{}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -584,7 +584,7 @@ func TestRecordsNameTheAppliedEntry(t *testing.T) {
 	}
 
 	item := map[string]any{"stat_block": map[string]any{}}
-	if err := AppendRune(item, map[string]any{"name": "Flaming", "stat_block": map[string]any{}}, 0, full, nil, 0); err != nil {
+	if err := AppendRune(item, map[string]any{"name": "Flaming", "stat_block": map[string]any{}}, 0, full, nil, Host{}); err != nil {
 		t.Fatal(err)
 	}
 	want := []any{map[string]any{"name": "Flaming", "aonid": aonid, "game-obj": "Equipment", "game-id": "gid", "entry-id": "eid"}}
@@ -677,7 +677,7 @@ func TestAppendRune_ALowerGradeLowersTheLevel(t *testing.T) {
 		maps.Copy(sb, tc.add)
 		item := map[string]any{"stat_block": sb}
 		for _, grade := range []int{15, tc.then} {
-			if err := AppendRune(item, rune("Flaming"), grade, Ref{}, nil, tc.base); err != nil {
+			if err := AppendRune(item, rune("Flaming"), grade, Ref{}, nil, Host{Level: tc.base}); err != nil {
 				t.Fatal(err)
 			}
 		}

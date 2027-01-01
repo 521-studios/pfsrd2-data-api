@@ -22,7 +22,7 @@ var keen = mkRune("property", "property", "weapon", false, []Clause{
 func TestFactsFor(t *testing.T) {
 	attrs := json.RawMessage(`{"weapon_types":["Melee"],"damage_types":["piercing"],
 		"weapon_category":"Martial","traits":["Finesse"],"item_subcategory":"Base Weapons"}`)
-	f, err := FactsFor("weapons", "Rapier", attrs)
+	f, err := FactsFor("", "weapons", "Rapier", attrs)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -30,7 +30,7 @@ func TestFactsFor(t *testing.T) {
 		t.Fatalf("facts wrong: %+v", f)
 	}
 	// Armor category falls back to armor_category when weapon_category is absent.
-	af, _ := FactsFor("armor", "Plate", json.RawMessage(`{"armor_category":"Heavy"}`))
+	af, _ := FactsFor("", "armor", "Plate", json.RawMessage(`{"armor_category":"Heavy"}`))
 	if af.Host != "armor" || af.Category != "Heavy" {
 		t.Fatalf("armor facts wrong: %+v", af)
 	}
@@ -182,4 +182,19 @@ func mustAttrs(r RuneInfo) json.RawMessage {
 		"rune_needs_review": r.NeedsReview, "rune_requires": r.Requires,
 	})
 	return b
+}
+
+func TestFactsFor_Handwraps(t *testing.T) {
+	for id, want := range map[string]bool{
+		"fadc52ed-ac0a-45b9-82eb-2fe535744d0b": true,
+		"eff5f97b-def5-4e93-9a58-4912f7d8343d": true,
+		"ee4f32df-2d65-47b8-94ea-71219d8dd185": true,
+		"892ce785-c75b-4ea4-af0b-c933956a15f7": false, // dragon handwraps
+		"":                                     false,
+	} {
+		f, err := FactsFor(id, "equipment", "Handwraps", nil)
+		if err != nil || f.Handwraps != want || (f.Host == "weapon") != want {
+			t.Errorf("%q: %+v, %v, want handwraps %v", id, f, err, want)
+		}
+	}
 }

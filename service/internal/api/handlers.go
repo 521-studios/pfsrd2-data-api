@@ -566,7 +566,7 @@ func (h *handler) getEntryEligible(w http.ResponseWriter, r *http.Request) {
 	if entry == nil {
 		return
 	}
-	facts, err := eligibility.FactsFor(entry.Type, entry.Name, entry.Attrs)
+	facts, err := eligibility.FactsFor(entry.EntryID, entry.Type, entry.Name, entry.Attrs)
 	if err != nil {
 		internalError(w, r, "handler", err)
 		return
@@ -592,7 +592,8 @@ func (h *handler) getEntryEligible(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		resp.Runes = eligibility.BuildRunes(toCandidates(runes), facts)
-
+	}
+	if facts.Host != "" && !facts.Handwraps {
 		mats, err := db.EquipmentByAttr(r.Context(), db.Global(), "$.material_use_host", facts.Host, edition)
 		if err != nil {
 			internalError(w, r, "handler", err)
@@ -664,7 +665,7 @@ func (h *handler) loadApplyEntries(w http.ResponseWriter, r *http.Request) (item
 // dispatchApply applies the effect to itemDoc and writes the uniform result. itemDoc
 // is the base S3 item (GET) or the in-progress item from the body (POST).
 func (h *handler) dispatchApply(w http.ResponseWriter, r *http.Request, itemDoc map[string]any, itemEntry, effectEntry *db.Entry) {
-	facts, err := eligibility.FactsFor(itemEntry.Type, itemEntry.Name, itemEntry.Attrs)
+	facts, err := eligibility.FactsFor(itemEntry.EntryID, itemEntry.Type, itemEntry.Name, itemEntry.Attrs)
 	if err != nil {
 		internalError(w, r, "handler", err)
 		return
@@ -753,8 +754,9 @@ func (h *handler) applyRune(w http.ResponseWriter, r *http.Request, itemDoc map[
 	}
 	// Recorded first: a rune etched again takes its earlier damage off before it adds
 	// its own. Each patch group is diffed from the item as the one before left it.
+	onto := itemapply.Host{Level: *cmp.Or(host.Level, new(int)), Handwraps: facts.Handwraps}
 	patches, err := diffing(itemDoc, "rune", label, func() error {
-		return itemapply.AppendRune(itemDoc, runeDoc, grade, entryRef(rune), choices, *cmp.Or(host.Level, new(int)))
+		return itemapply.AppendRune(itemDoc, runeDoc, grade, entryRef(rune), choices, onto)
 	})
 	if err != nil {
 		internalError(w, r, "handler", err)

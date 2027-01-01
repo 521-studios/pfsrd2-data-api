@@ -553,7 +553,10 @@ paths:
       description: |
         Runes and materials are returned only
         when the item is a weapon/armor/shield host (`item.host` set); otherwise
-        both are empty. `spells` is present only when the item is a scroll or
+        both are empty. Handwraps of mighty blows (both editions) and amphisbaena
+        handwraps are a `weapon` host for runes only: `materials` is empty, and a
+        rune that needs a damage type or trait is listed, since that depends on
+        each unarmed attack. `spells` is present only when the item is a scroll or
         wand: a staff's spells are fixed. Candidates are scoped to the item's edition.
       parameters:
         - name: gameID
@@ -2257,8 +2260,11 @@ components:
                   aonid, game-obj, game-id, entry-id}` (the ids are the rune's
                   own; `effects_complete: false` means that some of what the
                   grade prints is only in its text), plus `choices` when
-                  the request gave them, and raises the item's
-                  `stat_block.level` to the rune's when higher and adds the rune's
+                  the request gave them. On handwraps of mighty blows it also has
+                  the rune's own `requires`, when it prints any
+                  (`[{op, path, values}]`): the rune counts only for an unarmed
+                  attack that meets them all. A rune raises the item's
+                  `stat_block.level` to its own when higher and adds its
                   price to `stat_block.price` (restated in gp). A lower grade that
                   replaces a higher one also lowers the level it had set, unless
                   the item has a material. A damage entry a rune added names the

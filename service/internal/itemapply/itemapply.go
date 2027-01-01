@@ -230,10 +230,16 @@ func choiceAnswer(v any) bool {
 	return true
 }
 
+// Host is what AppendRune needs to know of the plain item.
+type Host struct {
+	Level     int  // to fall back to when a lower grade replaces a higher
+	Handwraps bool // the rune's requires are recorded, to check on each attack
+}
+
 // AppendRune records an applied rune on the item, in stat_block.runes (created if
 // absent): {name, level, price, form, slot, edition, effects_complete} and ref's ids, plus choices when there are
-// any. baseLevel is the plain item's, to fall back to when a lower grade replaces a higher.
-func AppendRune(itemDoc, runeDoc map[string]any, grade int, ref Ref, choices map[string]any, baseLevel int) error {
+// any, and the rune's requires on handwraps. A weapon's runes were checked when etched.
+func AppendRune(itemDoc, runeDoc map[string]any, grade int, ref Ref, choices map[string]any, host Host) error {
 	sb, ok := itemDoc["stat_block"].(map[string]any)
 	if !ok {
 		return fmt.Errorf("item has no stat_block")
@@ -251,6 +257,9 @@ func AppendRune(itemDoc, runeDoc map[string]any, grade int, ref Ref, choices map
 	if len(choices) > 0 {
 		rec["choices"] = choices
 	}
+	if rune, _ := rsb["rune"].(map[string]any); host.Handwraps && rune["requires"] != nil {
+		rec["requires"] = rune["requires"]
+	}
 	runes, _ := sb["runes"].([]any)
 	newCp, priced := priceCp(rec["price"])
 	// A fundamental rune fills its slot once: +1 → +2 potency replaces the +1
@@ -262,7 +271,7 @@ func AppendRune(itemDoc, runeDoc map[string]any, grade int, ref Ref, choices map
 			newCp, priced = newCp-oldCp, true
 		}
 		runes[i] = rec
-		dropLevel(sb, runes, old["level"], baseLevel)
+		dropLevel(sb, runes, old["level"], host.Level)
 		dropRuneDamage(sb, baseRune(rec["name"]))
 	} else {
 		sb["runes"] = append(runes, rec)
