@@ -760,19 +760,19 @@ func (h *handler) applyRune(w http.ResponseWriter, r *http.Request, itemDoc map[
 		internalError(w, r, "handler", err)
 		return
 	}
-	item, changed, skipped, err := runRuneEngine(itemDoc, effects, label)
+	item, changed, skipped, err := h.runRuneEngine(r.Context(), itemDoc, effects, label)
 	if err != nil {
-		internalError(w, r, "handler", err)
+		applyError(w, r, err, false) // the engine's text can quote the caller's item
 		return
 	}
 	writeApplyResult(w, item, label, append(patches, changed...), skipped)
 }
 
-// runRuneEngine applies a rune's structured effects, most of them through the template
-// engine. A property rune whose mechanics are prose has none: the item is returned as
+// runRuneEngine applies a rune's structured effects, most of them through the configured
+// template engine, as applyTemplate does for a creature. A property rune whose mechanics are prose has none: the item is returned as
 // is. The returned patches start from itemDoc as given; skipped tells what an effect
 // found nothing to add to.
-func runRuneEngine(itemDoc map[string]any, effects []template.Effect, label string) (item map[string]any, patches []template.PatchGroup, skipped []string, err error) {
+func (h *handler) runRuneEngine(ctx context.Context, itemDoc map[string]any, effects []template.Effect, label string) (item map[string]any, patches []template.PatchGroup, skipped []string, err error) {
 	// Add the rune's damage, then seed the modifier arrays the rune targets so the
 	// engine appends rather than no-op'ing on a base item that carries no modifier list.
 	// This also drops an item bonus the rune supersedes; that is diffed here, as the
@@ -785,7 +785,7 @@ func runRuneEngine(itemDoc map[string]any, effects []template.Effect, label stri
 	if err != nil || len(effects) == 0 {
 		return itemDoc, seeded, skipped, err
 	}
-	resp, err := template.Apply(itemDoc, itemapply.AsTemplate(effects, label))
+	resp, err := h.applyTemplate(ctx, itemDoc, itemapply.AsTemplate(effects, label), nil, jsengine.Finders{})
 	if err != nil {
 		return nil, nil, nil, err
 	}

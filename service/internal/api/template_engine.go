@@ -31,7 +31,7 @@ func ParseTemplateEngine(v string) (js bool, err error) {
 // can't be read, or a JS engine that breaks instead of refusing.
 var errOurs = errors.New("server-side failure")
 
-// applyTemplate applies a monster template with the configured engine: JSTemplates picks which one answers. With
+// applyTemplate applies a monster template, or a rune's effects, with the configured engine: JSTemplates picks which one answers. With
 // CompareTemplates the other one runs too and any difference is logged; it never changes the answer.
 // A selection that names a record runs only in JS, whatever the config.
 func (h *handler) applyTemplate(ctx context.Context, creature map[string]any, tmpl template.TemplateJSON, selections []template.SelectionChoice, find jsengine.Finders) (*template.ApplyResult, error) {

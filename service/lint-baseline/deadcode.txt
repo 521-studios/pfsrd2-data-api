@@ -7,4 +7,6 @@ internal/db/db.go: unreachable func: wrappedRow.Err
 internal/db/db.go: unreachable func: wrappedRow.Next
 internal/db/db.go: unreachable func: wrappedRow.Scan
 internal/startup/startup.go: unreachable func: DBPath
+internal/template/engine.go: unreachable func: Apply
+internal/template/engine.go: unreachable func: ApplyWithSelections
 internal/template/path.go: unreachable func: toJSONPointer

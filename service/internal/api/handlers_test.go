@@ -190,9 +190,11 @@ func newTestRouter() http.Handler {
 	return newTestRouterWithS3(nil)
 }
 
+// newTestRouterWithS3 runs templates and runes in the JS engine, as production does.
 func newTestRouterWithS3(s3Client s3.ObjectFetcher) http.Handler {
 	cfg := Config{
 		ImageDomain: "images.example.com",
+		JSTemplates: true,
 	}
 	if s3Client != nil {
 		cfg.S3Client = s3Client
