@@ -1,4 +1,4 @@
-// 521-engine commit 5958b5b05f1d90842b57302b50e393cbf13acb34
+// 521-engine commit eb5ee1f34abfef8871d8b5d597a0e1ddae4a8638
 // 521-engine for goja: go run . bundle <root> in 521-engine/goja wrote this; don't edit it by hand.
 'use strict';
 const { refsOf, build } = (() => {
@@ -5148,6 +5148,7 @@ const { STAGES, atStage, companionType, companionBuilds, companionSection } = ((
 
 
 
+
 const cmp = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 const list = (x) => (Array.isArray(x) ? x : []);
 const id = (s) => String(s).toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
@@ -5229,7 +5230,7 @@ const immunitiesOf = (c) => each([...list(c.immunities), ...Object.entries(TRAIT
 // would train it; nor does a specialization raise its Intelligence.
 const mindful = (e) => !/^rank\.skills\.(?!acrobatics$|athletics$)/.test(e.target) && e.target !== 'attributes.int';
 // A record's lists with only entries that can be read: one with no words or number is left out, not shown as undefined.
-const ROWS = { immunities: (x) => typeof x.name === 'string', weaknesses: (x) => typeof x.name === 'string' && Number.isFinite(x.level_value ? x.level_value.times : x.value), special: (x) => typeof x.text === 'string', skills: (x) => typeof x.name === 'string' };
+const ROWS = { immunities: (x) => typeof x.name === 'string', weaknesses: (x) => typeof x.name === 'string' && (isMarked(x) ? !badMark(x) : Number.isFinite(x.value)), special: (x) => typeof x.text === 'string', skills: (x) => typeof x.name === 'string' };
 ROWS.resistances = ROWS.weaknesses;
 const tidy = (c) => ({ ...c, ...Object.fromEntries(Object.entries(ROWS).filter(([k]) => c[k] !== undefined).map(([k, ok]) => [k, list(c[k]).filter((x) => x !== null && typeof x === 'object' && ok(x))])) });
 // The Fiery Leopard is its base and what it prints itself: { json's animal_companion, joined }.
@@ -5267,7 +5268,7 @@ function companionType(published) {
         ...(hasTrait(c, 'undead') || list(c.automatic_abilities).some((a) => /^(void|negative) healing$/i.test(a?.name)) ? [{ target: 'abilities.automatic', op: 'add',
           entry: { id: 'void_healing', ...(published.edition === 'legacy' ? { name: 'negative healing', aonid: 42 } : { name: 'void healing', aonid: 83 }), game_obj: 'MonsterAbilities', on: 'hitpoints' } }] : []),
         // "Resistances fire (equal to the water elemental's level)".
-        ...list(c.resistances).filter((x) => RESISTANCES.includes(id(x?.name))).map((x) => ({ target: `resistances.${id(x.name)}`, ...(x.level_value ? { from: 'level' } : { value: x.value }), bonus_type: 'resistance' })),
+        ...list(c.resistances).filter((x) => RESISTANCES.includes(id(x?.name))).map((x) => ({ target: `resistances.${id(x.name)}`, ...(isMarked(x) ? { compute: LEVEL_VALUE, args: x.level_value } : { value: x.value }), bonus_type: 'resistance' })),
         ...(precision ? [{ target: 'strikes.*.*.damage', op: 'append', value: { count: Number(precision[1]), die: Number(precision[2]), type: 'precision' }, against: OFF_GUARD }] : []),
         ...(all ? [{ target: 'strikes.*.*.damage', op: 'append', value: { count: 0, die: Number(all[4]), flat: Number(all[1]), type: all[2] } },
           { target: `strikes.*.*.damage.${published['entry-id']}@{app}.count`, compute: WHEN_NODE, args: { node: 'companion.advanced', value: Number(all[3]) } },
@@ -5410,7 +5411,7 @@ function companionSection(result, write, place, skipped) {
     const hp = stat_block.defense.hitpoints[0];
     const immunities = immunitiesOf(c);
     if (immunities.length) hp.immunities = immunities;
-    if (list(c.weaknesses).length) hp.weaknesses = c.weaknesses.map(({ level_value, ...w }) => ({ ...w, ...(level_value ? { value: level_value.times * result.level } : {}) }));
+    if (list(c.weaknesses).length) hp.weaknesses = c.weaknesses.map(({ level_value, ...w }) => ({ ...w, ...(level_value ? { value: levelValueAt(level_value, result.level) } : {}) }));
     const more = advancements.flatMap((a) => list(a.record.companion.resistances));
     if (more.length) hp.resistances = [...list(hp.resistances), ...more];
     for (const s of list(c.skills).filter((x) => list(x.modifiers).length)) {
@@ -7929,6 +7930,8 @@ function moveKnowledgeTypes(base, result, edition, made = (x) => x) {
 // ---- numbers print makes equal to the creature's level (6vuhg) ----
 // level_value: { times: 0.5 | 1 | 2, minimum? } beside an item's value: it is times x level rounded down, never below
 // minimum (0 when absent), and follows every later level change by the difference, so a GM's own bonus on it stays.
+// In place of times, steps: [[level, value], …] (a2s8d), levels rising: the value of the last one the level has reached, or below the first, the first's
+// (a ghost's resistance: 5, 10 from 9th level, 15 from 16th).
 // As Go's level_value.go.
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const isMarked = (item) => isObject(item) && Object.hasOwn(item, 'level_value');
@@ -7936,10 +7939,15 @@ const isMarked = (item) => isObject(item) && Object.hasOwn(item, 'level_value');
 // What is wrong with an item's mark, or undefined.
 function badMark(item) {
   const m = item.level_value;
-  if (!isObject(m) || ![0.5, 1, 2].includes(m.times)) return `level_value on "${item.name ?? ''}": times must be 0.5, 1 or 2`;
-  return m.minimum === undefined || Number.isFinite(m.minimum) ? undefined : `level_value on "${item.name ?? ''}": minimum is not a number`;
+  const bad = (why) => `level_value on "${item.name ?? ''}": ${why}`;
+  if (isObject(m) && Object.hasOwn(m, 'steps')) {
+    if (Object.hasOwn(m, 'times')) return bad('times and steps, not both');
+    const ok = Array.isArray(m.steps) && m.steps.length > 0 && m.steps.every((s, i) => Array.isArray(s) && s.length === 2 && Number.isInteger(s[0]) && Number.isFinite(s[1]) && (i === 0 || s[0] > m.steps[i - 1][0]));
+    if (!ok) return bad('steps must be [level, value] pairs, levels rising');
+  } else if (!isObject(m) || ![0.5, 1, 2].includes(m.times)) return bad('times must be 0.5, 1 or 2');
+  return m.minimum === undefined || Number.isFinite(m.minimum) ? undefined : bad('minimum is not a number');
 }
-const levelValueAt = (mark, level) => Math.max(mark.minimum ?? 0, Math.floor(mark.times * level));
+const levelValueAt = (mark, level) => Math.max(mark.minimum ?? 0, mark.steps ? (mark.steps.findLast(([from]) => from <= level) ?? mark.steps[0])[1] : Math.floor(mark.times * level));
 
 // Each marked item in v, with its path: [[item, path], …]. The options in an embedded family aren't on the creature, so they are left out.
 function markedItems(v, path = []) {
@@ -7976,7 +7984,7 @@ function moveLevelValues(statBlock, from, to, warn = () => {}) {
 
 return { moveAcNotes, averageDamage, impliedLevel, rate, levelInputs, calculatedLevel, defaultRank, proficiency, moveKnowledgeDcs, moveKnowledgeTypes, isMarked, badMark, levelValueAt, markedItems, DC_LEAD, moveLevelValues };
 })();
-const { MODULES, PER_DIE, HP_CON_SHARE, DRAINED_HP, PROFICIENCY, BOOSTED, HALF_LEVEL_MIN_1, STRIKE_RANK, STRIKE_PROFICIENCY, FINESSE, CLASS_HP, WHILE_UNARMORED, WEAPON_SPECIALIZATION, DEX_CAP, ARMOR_SPEED, WHEN_NODE, WHEN_RANKED, ARMOR_CHECK, FINESSE_CLUMSY, FINESSE_ENFEEBLED, DRAINED_HP_CHARACTER, PROPULSIVE, FROM_LEVEL, SKILL_SLOTS, BY_RANK, UNTRAINED_IMPROVISATION, ALREADY_TRAINED, SNEAK_ATTACK, SMALL_DIE, FINESSE_DAMAGE, FINESSE_DAMAGE_CLUMSY, FINESSE_DAMAGE_ENFEEBLED, FOCUS_POINTS } = (() => {
+const { MODULES, LEVEL_VALUE, PER_DIE, HP_CON_SHARE, DRAINED_HP, PROFICIENCY, BOOSTED, HALF_LEVEL_MIN_1, STRIKE_RANK, STRIKE_PROFICIENCY, FINESSE, CLASS_HP, WHILE_UNARMORED, WEAPON_SPECIALIZATION, DEX_CAP, ARMOR_SPEED, WHEN_NODE, WHEN_RANKED, ARMOR_CHECK, FINESSE_CLUMSY, FINESSE_ENFEEBLED, DRAINED_HP_CHARACTER, PROPULSIVE, FROM_LEVEL, SKILL_SLOTS, BY_RANK, UNTRAINED_IMPROVISATION, ALREADY_TRAINED, SNEAK_ATTACK, SMALL_DIE, FINESSE_DAMAGE, FINESSE_DAMAGE_CLUMSY, FINESSE_DAMAGE_ENFEEBLED, FOCUS_POINTS } = (() => {
 // Vetted compute modules, keyed by cmp:<first 12 hex of the sha256 of the function's source>
 // (test/pf2e-modules.test.js checks the ids).
 
@@ -8000,6 +8008,11 @@ const boosted = ({ graph, args }) => {
   return r > 4 ? 4 + Math.floor((r - 4) / 2) : r;
 };
 
+// A level_value mark's number at the level (levelValueAt in level.js, which a test compares it with): a companion's resistance.
+const levelValue = ({ graph, args }) => {
+  const l = graph.resolve('level');
+  return Math.max(args.minimum ?? 0, args.steps ? (args.steps.findLast(([from]) => from <= l) ?? args.steps[0])[1] : Math.floor(args.times * l));
+};
 // Arctic Elf (Player Core p. 47): cold resistance equal to half your level (minimum 1).
 const halfLevelMin1 = ({ graph }) => Math.max(1, Math.floor(graph.resolve('level') / 2));
 
@@ -8124,7 +8137,8 @@ const MODULES = { 'cmp:082031233884': conTimesLevel, 'cmp:fa8096a61188': drained
   'cmp:9a9f6d7a2dbd': fromLevel, 'cmp:a83b6db429f6': skillSlots,
   'cmp:00bbace46ba6': byRank, 'cmp:5fcac980cc19': untrainedImprovisation, 'cmp:b7796dca3a43': alreadyTrained,
   'cmp:77dad2bcbd40': sneakAttack, 'cmp:fe09cd947d7c': smallDie, 'cmp:4df4d85ea58a': finesseDamage, 'cmp:379d7661e25f': finesseDamageClumsy, 'cmp:a5111249930e': finesseDamageEnfeebled,
-  'cmp:3aaf6e0c0773': focusPoints, 'cmp:a7c4ca998d78': perDie };
+  'cmp:3aaf6e0c0773': focusPoints, 'cmp:a7c4ca998d78': perDie, 'cmp:633e45e7d9dd': levelValue };
+const LEVEL_VALUE = 'cmp:633e45e7d9dd';
 const PER_DIE = 'cmp:a7c4ca998d78';
 const HP_CON_SHARE = 'cmp:082031233884';
 const DRAINED_HP = 'cmp:fa8096a61188';
@@ -8158,7 +8172,7 @@ const FINESSE_DAMAGE_CLUMSY = 'cmp:379d7661e25f';
 const FINESSE_DAMAGE_ENFEEBLED = 'cmp:a5111249930e';
 const FOCUS_POINTS = 'cmp:3aaf6e0c0773';
 
-return { MODULES, PER_DIE, HP_CON_SHARE, DRAINED_HP, PROFICIENCY, BOOSTED, HALF_LEVEL_MIN_1, STRIKE_RANK, STRIKE_PROFICIENCY, FINESSE, CLASS_HP, WHILE_UNARMORED, WEAPON_SPECIALIZATION, DEX_CAP, ARMOR_SPEED, WHEN_NODE, WHEN_RANKED, ARMOR_CHECK, FINESSE_CLUMSY, FINESSE_ENFEEBLED, DRAINED_HP_CHARACTER, PROPULSIVE, FROM_LEVEL, SKILL_SLOTS, BY_RANK, UNTRAINED_IMPROVISATION, ALREADY_TRAINED, SNEAK_ATTACK, SMALL_DIE, FINESSE_DAMAGE, FINESSE_DAMAGE_CLUMSY, FINESSE_DAMAGE_ENFEEBLED, FOCUS_POINTS };
+return { MODULES, LEVEL_VALUE, PER_DIE, HP_CON_SHARE, DRAINED_HP, PROFICIENCY, BOOSTED, HALF_LEVEL_MIN_1, STRIKE_RANK, STRIKE_PROFICIENCY, FINESSE, CLASS_HP, WHILE_UNARMORED, WEAPON_SPECIALIZATION, DEX_CAP, ARMOR_SPEED, WHEN_NODE, WHEN_RANKED, ARMOR_CHECK, FINESSE_CLUMSY, FINESSE_ENFEEBLED, DRAINED_HP_CHARACTER, PROPULSIVE, FROM_LEVEL, SKILL_SLOTS, BY_RANK, UNTRAINED_IMPROVISATION, ALREADY_TRAINED, SNEAK_ATTACK, SMALL_DIE, FINESSE_DAMAGE, FINESSE_DAMAGE_CLUMSY, FINESSE_DAMAGE_ENFEEBLED, FOCUS_POINTS };
 })();
 const { readPrerequisite, withPrerequisites } = (() => {
 // Whether each feat a person picked has its printed prerequisites (fc82.57, 521-Architect; doc 14 §4). build() stays free of
@@ -10255,7 +10269,7 @@ function mergeMarked(entry, item) {
   const [a, b] = [entry, item].map((x) => (isMarked(x) && !badMark(x) ? x.level_value : undefined));
   if (!isNumber(entry.value) || !isNumber(item.value) || (!a && !b)) return false;
   if (a && b) { if (item.value > entry.value) entry.level_value = clone(b); }
-  else entry.level_value = { times: (a ?? b).times, minimum: Math.max((a ?? b).minimum ?? 0, a ? item.value : entry.value) };
+  else entry.level_value = { ...clone(a ?? b), minimum: Math.max((a ?? b).minimum ?? 0, a ? item.value : entry.value) };
   entry.value = Math.max(entry.value, item.value);
   return true;
 }

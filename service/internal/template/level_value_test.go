@@ -48,6 +48,9 @@ func TestLevelValue(t *testing.T) {
 	resist := func(rest string) string { return `{"name":"all","subtype":"resistance",` + rest + `}` }
 	mark := func(m string) string { return `"level_value":{` + m + `}` }
 	one := mark(`"times":1`)
+	const ghostSteps = `"steps":[[-1,5],[9,10],[16,15]]` // Monster Core p. 160
+	ghost := mark(ghostSteps)
+	ghostMin := func(m string) string { return mark(ghostSteps + `,"minimum":` + m) }
 	add := func(rest string) string { return lvAdd(lvResist, resist(rest)) }
 	has := func(entries string) string { return `{"resistances":[` + entries + `]}` }
 	const silver = `"modifiers":[{"name":"except silver"}],`
@@ -92,6 +95,26 @@ func TestLevelValue(t *testing.T) {
 		"half of level -1, then up":             {"-1", `{}`, []string{add(mark(`"times":0.5`)), lvUp("3")}, has(resist(`"value":1,` + mark(`"times":0.5`)))},
 		"added at level 0, then up":             {"0", `{}`, []string{lvAdd(lvHeal, `{"name":"fast healing",`+one+`}`), lvUp("1")}, `{"automatic_abilities":[{"name":"fast healing","value":1,` + one + `}]}`},
 		"the level change first":                {"7", `{}`, []string{lvUp("1"), add(one)}, has(resist(`"value":8,` + one))},
+
+		"steps, before one":              {"8", `{}`, []string{add(ghost)}, has(resist(`"value":5,` + ghost))},
+		"steps, on one":                  {"9", `{}`, []string{add(ghost)}, has(resist(`"value":10,` + ghost))},
+		"steps, past the last":           {"24", `{}`, []string{add(ghost)}, has(resist(`"value":15,` + ghost))},
+		"steps, Noble + Ghost up one":    {"5", `{}`, []string{add(ghost), lvUp("1")}, has(resist(`"value":5,` + ghost))},
+		"steps, up to 9th":               {"5", `{}`, []string{add(ghost), lvUp("4")}, has(resist(`"value":10,` + ghost))},
+		"steps, over two, then back":     {"8", `{}`, []string{add(ghost), lvUp("8"), lvUp("-1")}, has(resist(`"value":10,` + ghost))},
+		"steps, below the first":         {"1", `{}`, []string{add(mark(`"steps":[[5,3],[16,15]]`))}, has(resist(`"value":3,` + mark(`"steps":[[5,3],[16,15]]`)))},
+		"steps, only one":                {"1", `{}`, []string{add(mark(`"steps":[[1,5]]`)), lvUp("9")}, has(resist(`"value":5,` + mark(`"steps":[[1,5]]`)))},
+		"steps, minimum holds":           {"5", `{}`, []string{add(ghostMin("7"))}, has(resist(`"value":7,` + ghostMin("7")))},
+		"steps, minimum passes":          {"5", `{}`, []string{add(ghostMin("7")), lvUp("4")}, has(resist(`"value":10,` + ghostMin("7")))},
+		"steps, never below 0":           {"1", `{}`, []string{add(mark(`"steps":[[1,-5]]`))}, has(resist(`"value":0,` + mark(`"steps":[[1,-5]]`)))},
+		"steps, a GM's bonus stays":      {"8", has(resist(`"value":7,` + ghost)), []string{lvUp("1")}, has(resist(`"value":12,` + ghost))},
+		"steps, printed higher":          {"5", has(resist(`"value":7`)), []string{add(ghost), lvUp("1")}, has(resist(`"value":7,` + ghostMin("7")))},
+		"steps, then passes it":          {"5", has(resist(`"value":7`)), []string{add(ghost), lvUp("4")}, has(resist(`"value":10,` + ghostMin("7")))},
+		"steps, then an unmarked one":    {"5", has(resist(`"value":5,` + ghost)), []string{add(`"value":12`)}, has(resist(`"value":12,` + ghostMin("12")))},
+		"steps and times, higher stays":  {"12", has(resist(`"value":10,` + ghost)), []string{add(one)}, has(resist(`"value":12,` + one))},
+		"steps, no level, minimum":       {"null", `{}`, []string{add(ghostMin("3"))}, has(resist(`"value":3,` + ghostMin("3")))},
+		"steps, no level, no minimum":    {"null", `{}`, []string{add(ghost)}, `{}`},
+		"bad steps on the creature stay": {"8", has(resist(`"value":5,` + mark(`"steps":[[9,10],[1,5]]`))), []string{lvUp("1")}, has(resist(`"value":5,` + mark(`"steps":[[9,10],[1,5]]`)))},
 
 		"no level, minimum":                 {"null", `{}`, []string{add(mark(`"times":1,"minimum":3`))}, has(resist(`"value":3,` + mark(`"times":1,"minimum":3`)))},
 		"no level, no minimum":              {"null", `{}`, []string{add(one)}, `{}`},
@@ -179,6 +202,22 @@ func TestBadLevelValueFailsTheApply(t *testing.T) {
 		"times":                      lvAdd(lvResist, item(`"level_value":{"times":3}`)),
 		"no times":                   lvAdd(lvResist, item(`"level_value":{}`)),
 		"not an object":              lvAdd(lvResist, item(`"level_value":1`)),
+		"steps, empty":               lvAdd(lvResist, item(`"level_value":{"steps":[]}`)),
+		"steps, number":              lvAdd(lvResist, item(`"level_value":{"steps":5}`)),
+		"steps, null":                lvAdd(lvResist, item(`"level_value":{"steps":null}`)),
+		"steps, no pair":             lvAdd(lvResist, item(`"level_value":{"steps":[5]}`)),
+		"steps, short pair":          lvAdd(lvResist, item(`"level_value":{"steps":[[1]]}`)),
+		"steps, long pair":           lvAdd(lvResist, item(`"level_value":{"steps":[[1,5,6]]}`)),
+		"steps, level as text":       lvAdd(lvResist, item(`"level_value":{"steps":[["1",5]]}`)),
+		"steps, half a level":        lvAdd(lvResist, item(`"level_value":{"steps":[[1.5,5]]}`)),
+		"steps, value as text":       lvAdd(lvResist, item(`"level_value":{"steps":[[1,"5"]]}`)),
+		"steps, null value":          lvAdd(lvResist, item(`"level_value":{"steps":[[1,null]]}`)),
+		"steps, level twice":         lvAdd(lvResist, item(`"level_value":{"steps":[[5,1],[5,2]]}`)),
+		"steps, levels falling":      lvAdd(lvResist, item(`"level_value":{"steps":[[5,1],[1,2]]}`)),
+		"steps, null pair":           lvAdd(lvResist, item(`"level_value":{"steps":[[1,5],null]}`)),
+		"steps and times":            lvAdd(lvResist, item(`"level_value":{"steps":[[1,5]],"times":1}`)),
+		"steps and null times":       lvAdd(lvResist, item(`"level_value":{"steps":[[1,5]],"times":null}`)),
+		"steps, bad minimum":         lvAdd(lvResist, item(`"level_value":{"steps":[[1,5]],"minimum":"3"}`)),
 		"minimum":                    lvAdd(lvResist, item(`"level_value":{"times":1,"minimum":"3"}`)),
 		"with a value":               lvAdd(lvResist, item(`"value":5,`+good)),
 		"with value_from":            `{"operation":"add_item","target":"` + lvResist + `","value_from":"$.creature_type.level","item":` + item(good) + `}`,

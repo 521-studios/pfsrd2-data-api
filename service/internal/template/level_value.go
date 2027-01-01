@@ -13,18 +13,30 @@ import (
 // levelValueKey marks an item whose number print makes equal to the creature's level, half of it or twice it
 // (6vuhg): {"times": 0.5|1|2, "minimum": N} beside its "value". add_item works the value out, and it follows
 // every later level change. It moves by the difference, so a GM's own bonus on it stays.
+// In place of times, "steps": [[level, value], …], levels rising (a2s8d): a ghost's resistance is 5, 10 from 9th level
+// and 15 from 16th.
 const levelValueKey = "level_value"
 
 type levelValue struct {
 	times, minimum float64
+	steps          [][2]float64 // used in place of times when there are any
 	hasMinimum     bool
 }
 
 func readLevelValue(m map[string]any) (levelValue, error) {
 	mark, _ := m[levelValueKey].(map[string]any)
 	var lv levelValue
+	_, hasTimes := mark["times"]
+	steps, hasSteps := mark["steps"]
 	lv.times, _ = toFloat64(mark["times"])
-	if lv.times != 0.5 && lv.times != 1 && lv.times != 2 {
+	if hasSteps {
+		if hasTimes {
+			return lv, fmt.Errorf("level_value on %q: times and steps, not both: %v", abilityName(m), m[levelValueKey])
+		}
+		if lv.steps = readLevelSteps(steps); lv.steps == nil {
+			return lv, fmt.Errorf("level_value on %q: steps must be [level, value] pairs, levels rising: %v", abilityName(m), steps)
+		}
+	} else if lv.times != 0.5 && lv.times != 1 && lv.times != 2 {
 		return lv, fmt.Errorf("level_value on %q: times must be 0.5, 1 or 2: %v", abilityName(m), m[levelValueKey])
 	}
 	if v, ok := mark["minimum"]; ok {
@@ -35,9 +47,38 @@ func readLevelValue(m map[string]any) (levelValue, error) {
 	return lv, nil
 }
 
-// at is the number at a level, never below the minimum, which is 0 when absent.
+// readLevelSteps is nil unless v is one or more [whole level, value] pairs, each level above the one before.
+func readLevelSteps(v any) [][2]float64 {
+	var steps [][2]float64
+	list, _ := v.([]any)
+	for i, el := range list {
+		pair, _ := el.([]any)
+		if len(pair) != 2 {
+			return nil
+		}
+		level, okLevel := toFloat64(pair[0])
+		value, okValue := toFloat64(pair[1])
+		if !okLevel || !okValue || level != math.Trunc(level) || i > 0 && level <= steps[i-1][0] {
+			return nil
+		}
+		steps = append(steps, [2]float64{level, value})
+	}
+	return steps
+}
+
+// at is the number at a level, never below the minimum, which is 0 when absent. By steps it is the value of the last
+// one the level has reached, or below the first, the first's.
 func (lv levelValue) at(level float64) float64 {
-	return max(lv.minimum, math.Floor(lv.times*level))
+	if lv.steps == nil {
+		return max(lv.minimum, math.Floor(lv.times*level))
+	}
+	value := lv.steps[0][1]
+	for _, s := range lv.steps {
+		if s[0] <= level {
+			value = s[1]
+		}
+	}
+	return max(lv.minimum, value)
 }
 
 func isMarked(m map[string]any) bool { _, ok := m[levelValueKey]; return ok }
@@ -193,10 +234,17 @@ func mergeMarked(el, item map[string]any) bool {
 			el[levelValueKey] = deepCopy(item[levelValueKey])
 		}
 	case elErr == nil:
-		el[levelValueKey] = map[string]any{"times": elMark.times, "minimum": max(elMark.minimum, added)}
+		el[levelValueKey] = withMinimum(el, max(elMark.minimum, added))
 	default:
-		el[levelValueKey] = map[string]any{"times": itemMark.times, "minimum": max(itemMark.minimum, had)}
+		el[levelValueKey] = withMinimum(item, max(itemMark.minimum, had))
 	}
 	el["value"] = max(had, added)
 	return true
+}
+
+// withMinimum is a copy of a marked item's mark with another minimum.
+func withMinimum(m map[string]any, minimum float64) any {
+	mark := deepCopy(m[levelValueKey]).(map[string]any)
+	mark["minimum"] = minimum
+	return mark
 }
