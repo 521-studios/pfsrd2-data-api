@@ -583,7 +583,8 @@ func (h *handler) getEntryEligible(w http.ResponseWriter, r *http.Request) {
 		Spells:    eligibility.SpellsFor(entry.Attrs),
 	}
 
-	// Runes + materials only apply to a weapon/armor/shield host; a non-host item
+	// Runes + materials only apply to a weapon/armor/shield host (handwraps take
+	// runes only); a non-host item
 	// (e.g. a consumable, or a rune itself) still returns its spell slots if any.
 	if facts.Host != "" {
 		runes, err := db.EquipmentByAttr(r.Context(), db.Global(), "$.rune_host", facts.Host, edition)
