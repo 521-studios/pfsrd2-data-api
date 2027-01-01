@@ -783,6 +783,10 @@ func (h *handler) applyRune(w http.ResponseWriter, r *http.Request, itemDoc map[
 		itemApplyError(w, r, fmt.Errorf("%w: %w", itemapply.ErrBadItem, err), rune)
 		return
 	}
+	if err := credit(item, runeDoc); err != nil {
+		itemApplyError(w, r, err, rune)
+		return
+	}
 	writeApplyResult(w, item, label, append(patches, changed...), skipped)
 }
 
@@ -1005,7 +1009,7 @@ func (h *handler) applyTemplateByID(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	resp, err := h.applyTemplate(r.Context(), creature, tmpl, nil, jsengine.Finders{})
+	resp, err := h.applyAndCredit(r.Context(), creature, tmpl, nil, jsengine.Finders{}, false)
 	if err != nil {
 		internalError(w, r, "handler", err)
 		return
@@ -1054,7 +1058,7 @@ func (h *handler) applyTemplateInline(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	resp, err := h.applyTemplate(r.Context(), body.Creature, tmpl, body.Selections, jsengine.Finders{Spell: h.spellFinder(r), Record: h.recordFinder(w, r)})
+	resp, err := h.applyAndCredit(r.Context(), body.Creature, tmpl, body.Selections, jsengine.Finders{Spell: h.spellFinder(r), Record: h.recordFinder(w, r)}, body.Template != nil)
 	if err != nil {
 		applyError(w, r, err, body.Template != nil)
 		return
@@ -1110,9 +1114,9 @@ func (e *effectShape) hole() string {
 	return ""
 }
 
-// applyError answers 400 for a bad selection, and for a template of the caller's own that can't be applied.
+// applyError answers 400 for a bad selection, for a creature that can't take a credit, and for a template of the caller's own that can't be applied.
 func applyError(w http.ResponseWriter, r *http.Request, err error, callersTemplate bool) {
-	if errors.Is(err, template.ErrBadSelection) || callersTemplate && !errors.Is(err, errOurs) {
+	if errors.Is(err, template.ErrBadSelection) || errors.Is(err, errOtherLicences) || callersTemplate && !errors.Is(err, errOurs) {
 		// Monster Lab sends options out of our own entries, so this can be a fault in our data.
 		// The error can quote what a person typed, so the caller gets it and the log doesn't (wyng6).
 		slog.WarnContext(r.Context(), "template apply refused", "reason", jsengine.Reason(err))

@@ -39,6 +39,10 @@ func (m *mockS3) GetObjectBytes(_ context.Context, key string) ([]byte, error) {
 	if !ok {
 		return nil, fmt.Errorf("NoSuchKey: %s", key)
 	}
+	// Every published record has a licence; the fixtures leave it out.
+	if rest, isObject := bytes.CutPrefix(data, []byte(`{"`)); isObject && !bytes.Contains(data, []byte(`"license"`)) {
+		data = append([]byte(`{"license":{"name":"Fixture Licence"},"`), rest...)
+	}
 	return data, nil
 }
 
