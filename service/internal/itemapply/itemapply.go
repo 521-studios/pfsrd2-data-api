@@ -254,12 +254,7 @@ func AppendRune(itemDoc, runeDoc map[string]any, grade int, ref Ref, choices map
 	}
 	rec := runeRecord(runeDoc, rsb, v)
 	ref.addIDs(rec)
-	if len(choices) > 0 {
-		rec["choices"] = choices
-	}
-	if rune, _ := rsb["rune"].(map[string]any); host.Handwraps && rune["requires"] != nil {
-		rec["requires"] = rune["requires"]
-	}
+	addEtching(rec, rsb, choices, host)
 	runes, _ := sb["runes"].([]any)
 	newCp, priced := priceCp(rec["price"])
 	// A fundamental rune fills its slot once: +1 → +2 potency replaces the +1
@@ -281,6 +276,18 @@ func AppendRune(itemDoc, runeDoc map[string]any, grade int, ref Ref, choices map
 		addCp(sb, newCp)
 	}
 	return nil
+}
+
+// addEtching writes on rec what this etching of the rune adds to it: the choices made,
+// and on handwraps the rune's requires.
+func addEtching(rec, rsb, choices map[string]any, host Host) {
+	if len(choices) > 0 {
+		rec["choices"] = choices
+	}
+	rune, _ := rsb["rune"].(map[string]any)
+	if requires, ok := rune["requires"]; ok && host.Handwraps {
+		rec["requires"] = requires
+	}
 }
 
 // replacedIndex is the index of the recorded rune that rec takes the place of, or -1:
