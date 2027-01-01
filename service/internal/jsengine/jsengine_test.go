@@ -165,20 +165,21 @@ func TestSpellResolver(t *testing.T) {
 // The timeout ends a spell lookup the engine is waiting on, and then the engine.
 func TestTimeout(t *testing.T) {
 	prev := timeout
-	timeout = 50 * time.Millisecond
+	timeout = time.Second // loading engine.js counts too: about 2 ms, but over 50 under -race in CI
 	t.Cleanup(func() { timeout = prev })
 	for name, find := range map[string]SpellFinder{
 		"in the lookup": func(ctx context.Context, _ string) (map[string]any, error) {
 			select {
 			case <-ctx.Done():
 				return nil, ctx.Err()
-			case <-time.After(2 * time.Second):
+			case <-time.After(10 * time.Second):
 				t.Error("the timeout did not reach the lookup")
 				return nil, nil
 			}
 		},
-		"in the engine": func(context.Context, string) (map[string]any, error) {
-			time.Sleep(200 * time.Millisecond)
+		"in the engine": func(ctx context.Context, _ string) (map[string]any, error) {
+			<-ctx.Done()
+			time.Sleep(200 * time.Millisecond) // the interrupt is set just after
 			return gust(), nil
 		},
 	} {
