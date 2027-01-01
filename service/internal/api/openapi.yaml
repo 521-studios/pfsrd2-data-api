@@ -718,36 +718,6 @@ paths:
         "502":
           $ref: "#/components/responses/ItemApplyError"
 
-  /images/{category}/{filename}:
-    get:
-      operationId: getImage
-      summary: Stream an image from S3
-      parameters:
-        - name: category
-          in: path
-          required: true
-          schema:
-            type: string
-        - name: filename
-          in: path
-          required: true
-          schema:
-            type: string
-      responses:
-        "200":
-          description: The image bytes, with a Content-Type from the file extension
-          content:
-            image/*:
-              schema:
-                type: string
-                format: binary
-        "400":
-          description: A path component contains ".." or "/"
-        "404":
-          description: No such image
-        "500":
-          description: S3 read failed
-
   /db/status:
     get:
       operationId: dbStatus
