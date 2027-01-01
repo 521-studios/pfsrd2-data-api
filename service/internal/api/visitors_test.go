@@ -61,6 +61,7 @@ func TestRequestLogHasVisitorTotal(t *testing.T) {
 	for _, tc := range []struct{ method, path, ip, want string }{
 		{"GET", "types", "2001:db8:1:2::1", " visitor_total=1\n"},
 		{"POST", "templates/apply", "2001:db8:1:2:ffff::", " visitor_total=4\n"},
+		{"GET", "templates/x/apply/y", "2001:db8:1:2::1", " visitor_total=7\n"},
 		{"GET", "types", "2001:db8:1:3::1", " visitor_total=1\n"},
 		{"GET", "types", "", ""},
 	} {
@@ -72,7 +73,7 @@ func TestRequestLogHasVisitorTotal(t *testing.T) {
 		}
 		r.ServeHTTP(httptest.NewRecorder(), req)
 		got := logged.String()
-		if !strings.Contains(got, "msg=request") || !strings.Contains(got, tc.want) || (tc.want == "" && strings.Contains(got, "visitor_total")) {
+		if !strings.Contains(got, "msg=request method="+tc.method+" path=/api/pfsrd2/"+tc.path+" status=") || !strings.Contains(got, " bytes=") || !strings.Contains(got, " duration=") || !strings.Contains(got, tc.want) || (tc.want == "" && strings.Contains(got, "visitor_total")) {
 			t.Errorf("%s from %q: want %q in %s", tc.path, tc.ip, tc.want, got)
 		}
 		if strings.Contains(got, "2001:db8") || strings.Contains(got, "198.51") {

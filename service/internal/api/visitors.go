@@ -27,7 +27,7 @@ func visitorCounter() func(*http.Request) int {
 		if key == "" {
 			return 0
 		}
-		v := visit{key: key, weight: 1, at: time.Now(), total: make(chan int)}
+		v := visit{key: key, weight: 1, total: make(chan int)}
 		if strings.HasPrefix(r.URL.Path, "/api/pfsrd2/templates/") {
 			v.weight = applyWeight
 		}
@@ -53,15 +53,15 @@ func visitorKey(ip string) string {
 type visit struct {
 	key    string
 	weight int
-	at     time.Time
 	total  chan int // gets the visitor's total for the minute
 }
 
-// tallyVisits is the only goroutine that touches the tally.
+// tallyVisits is the only goroutine that touches the tally. It reads the clock itself,
+// so a call that waited can't bring back the minute before.
 func tallyVisits(visits <-chan visit) {
 	var t tally
 	for v := range visits {
-		v.total <- t.add(v.key, v.weight, v.at)
+		v.total <- t.add(v.key, v.weight, time.Now())
 	}
 }
 
