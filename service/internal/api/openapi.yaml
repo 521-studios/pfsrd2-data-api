@@ -138,7 +138,7 @@ paths:
                   - $ref: "#/components/schemas/SearchResult"
                   - $ref: "#/components/schemas/PairResult"
         "400":
-          description: Invalid price_min, price_max, level_min, level_max, sort or tradition value, or a parameter that doesn't go with `pairs` or needs it
+          description: Invalid price_min, price_max, level_min, level_max, sort or tradition value, a `q`, `limit` or number of traits over its maximum, or a parameter that doesn't go with `pairs` or needs it
           content:
             application/json:
               schema:
@@ -1053,6 +1053,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/SearchResult"
+        "400":
+          $ref: "#/components/responses/Error"
 
   /{type}/{schemaVersion}/{book}/{filename}:
     get:

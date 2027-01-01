@@ -235,6 +235,9 @@ func TestOversizedRequestsAreRefused(t *testing.T) {
 			t.Errorf("%d byte body: got %d %s, want %q", size, w.Code, w.Body, want)
 		}
 	}
+	if w := do(r, "POST", "/api/pfsrd2/resolve", "{"+strings.Repeat(" ", maxBodyBytes)+"}"); w.Code != 400 {
+		t.Errorf("resolve with a body over the maximum: got %d %s, want 400", w.Code, w.Body)
+	}
 }
 
 // A search row names its counterparts in the other edition, on both index shapes.

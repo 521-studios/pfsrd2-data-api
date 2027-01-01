@@ -695,7 +695,7 @@ func (h *handler) dispatchApply(w http.ResponseWriter, r *http.Request, itemDoc 
 			jsonError(w, "price must be add or replace", http.StatusBadRequest)
 			return
 		}
-		h.applyMutation(w, itemDoc, "material", effectEntry.Name, func() error {
+		h.applyMutation(w, r, itemDoc, "material", effectEntry, func() error {
 			return itemapply.ApplyMaterial(itemDoc, entryRef(effectEntry), effectEntry.Attrs, facts, pick)
 		})
 	case itemapply.KindSpell:
@@ -718,7 +718,7 @@ func (h *handler) applySpell(w http.ResponseWriter, r *http.Request, itemDoc map
 			return
 		}
 	}
-	h.applyMutation(w, itemDoc, "spell", spell.Name, func() error {
+	h.applyMutation(w, r, itemDoc, "spell", spell, func() error {
 		if err := itemapply.ApplySpell(itemDoc, holder.Attrs, spell.Name,
 			int64Deref(spell.AonID), rank, castRank, spellType); err != nil {
 			return err
@@ -734,13 +734,13 @@ func entryRef(e *db.Entry) itemapply.Ref {
 func (h *handler) applyRune(w http.ResponseWriter, r *http.Request, itemDoc map[string]any, host, rune *db.Entry, facts eligibility.ItemFacts) {
 	// Boundary: the rune must be eligible for this item (the API is the authority).
 	if err := itemapply.CheckRuneBoundary(rune.Attrs, facts); err != nil {
-		jsonError(w, err.Error(), applyStatus(err))
+		itemApplyError(w, r, err, rune)
 		return
 	}
 	// The item must take a rune record; refuse a malformed (POST) body up front,
 	// before the engine runs.
 	if err := itemapply.CheckRunesTarget(itemDoc); err != nil {
-		jsonError(w, err.Error(), http.StatusBadRequest)
+		itemApplyError(w, r, err, rune)
 		return
 	}
 	choices, err := itemapply.ParseChoices(r.URL.Query().Get("choices"))
@@ -773,7 +773,7 @@ func (h *handler) applyRune(w http.ResponseWriter, r *http.Request, itemDoc map[
 	}
 	item, changed, skipped, err := runRuneEngine(itemDoc, effects, label)
 	if err != nil {
-		applyError(w, r, err, r.Method == http.MethodPost) // a posted item is the caller's own
+		itemApplyError(w, r, fmt.Errorf("%w: %w", itemapply.ErrBadItem, err), rune)
 		return
 	}
 	writeApplyResult(w, item, label, append(patches, changed...), skipped)
@@ -815,20 +815,20 @@ func diffing(doc map[string]any, category, label string, change func() error) ([
 
 // applyMutation runs a non-engine apply (material/spell), diffs the item before/after
 // into the same patch shape a rune apply returns, and writes the uniform response.
-func (h *handler) applyMutation(w http.ResponseWriter, itemDoc map[string]any, category, label string, apply func() error) {
+func (h *handler) applyMutation(w http.ResponseWriter, r *http.Request, itemDoc map[string]any, category string, effect *db.Entry, apply func() error) {
 	before, _ := json.Marshal(itemDoc)
 	if err := apply(); err != nil {
-		jsonError(w, err.Error(), applyStatus(err))
+		itemApplyError(w, r, err, effect)
 		return
 	}
 	after, _ := json.Marshal(itemDoc)
-	patches, err := template.DiffPatch(before, after, category, label)
+	patches, err := template.DiffPatch(before, after, category, effect.Name)
 	if err != nil {
 		slog.Error("applyMutation: diff", "err", err)
 		jsonError(w, "internal error", http.StatusInternalServerError)
 		return
 	}
-	writeApplyResult(w, itemDoc, label, patches, nil)
+	writeApplyResult(w, itemDoc, effect.Name, patches, nil)
 }
 
 // writeApplyResult is the single item-apply contract for all effect kinds:
@@ -845,16 +845,19 @@ func writeApplyResult(w http.ResponseWriter, item map[string]any, applied string
 	jsonOK(w, result)
 }
 
-// applyStatus maps an apply error to a status: a boundary refusal is 409, an item
-// that can't take the effect is 400, any other is a server error.
-func applyStatus(err error) int {
-	if errors.Is(err, itemapply.ErrBadItem) {
-		return http.StatusBadRequest
+// itemApplyError answers 409 for an effect the item can't take, and 400 for a posted
+// item that is malformed. Anything else, a stored item included, is a fault in our data.
+// The caller's item can be quoted in the error, so that log names only the effect.
+func itemApplyError(w http.ResponseWriter, r *http.Request, err error, effect *db.Entry) {
+	switch {
+	case errors.Is(err, itemapply.ErrIneligible):
+		jsonError(w, err.Error(), http.StatusConflict)
+	case errors.Is(err, itemapply.ErrBadItem) && r.Method == http.MethodPost:
+		slog.WarnContext(r.Context(), "item apply refused", "effect", cmp.Or(effect.EntryID, effect.GameID))
+		jsonError(w, err.Error(), http.StatusBadRequest)
+	default:
+		internalError(w, r, "item apply", err)
 	}
-	if errors.Is(err, itemapply.ErrIneligible) {
-		return http.StatusConflict
-	}
-	return http.StatusInternalServerError
 }
 
 // fetchDoc pulls an entry's JSON from S3 and unmarshals it to a map. The cause of
