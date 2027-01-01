@@ -195,6 +195,26 @@ func TestLevelValueSkipsTheEmbeddedFamily(t *testing.T) {
 	}
 }
 
+// The merged mark is a copy: neither its minimum nor its steps reach the template's own item.
+func TestMergedLevelValueIsACopy(t *testing.T) {
+	const mark = `"level_value":{"steps":[[-1,5],[9,10]]}`
+	for name, have := range map[string]string{"unmarked": `"value":7`, "marked": `"value":1,"level_value":{"times":1}`} {
+		t.Run(name, func(t *testing.T) {
+			var el, item, want map[string]any
+			lvJSON(t, `{"name":"all",`+have+`}`, &el)
+			lvJSON(t, `{"name":"all","value":5,`+mark+`}`, &item)
+			lvJSON(t, `{"name":"all","value":5,`+mark+`}`, &want)
+			if !mergeMarked(el, item) {
+				t.Fatal("not merged")
+			}
+			el[levelValueKey].(map[string]any)["steps"].([]any)[0].([]any)[1] = 99.0
+			if !reflect.DeepEqual(item, want) {
+				t.Errorf("item = %v, want %v", item, want)
+			}
+		})
+	}
+}
+
 func TestBadLevelValueFailsTheApply(t *testing.T) {
 	item := func(rest string) string { return `{"name":"all","subtype":"resistance",` + rest + `}` }
 	const good = `"level_value":{"times":1}`
