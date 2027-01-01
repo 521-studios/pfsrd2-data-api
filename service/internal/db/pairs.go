@@ -61,21 +61,20 @@ func SearchPairs(ctx context.Context, db *sql.DB, p SearchParams, counts []strin
 func pairPage(ctx context.Context, db *sql.DB, p SearchParams) ([]*Half, int, error) {
 	types := slices.DeleteFunc(slices.Clone(p.Types), func(t string) bool { return t == "" }) // a bare ?type= is no filter
 	q := rankedPairs(ctx, db, p, [][]string{types})
-	order := "ranked.rank, m.name, m.id"
+	order := "page.rank, m.name, m.id"
 	if p.SortByPrice != "" {
 		order, _ = searchOrder(p, "")
 		order = strings.ReplaceAll(order, "e.", "m.")
 	}
 	q.add(`, page AS MATERIALIZED (
-		SELECT ranked.main, ROW_NUMBER() OVER (ORDER BY `+order+`) AS place FROM ranked CROSS JOIN entries m ON m.id = ranked.main
-		ORDER BY place LIMIT ? OFFSET ?)
+		SELECT page.* FROM ranked page CROSS JOIN entries m ON m.id = page.main ORDER BY `+order+` LIMIT ? OFFSET ?)
 	SELECT (SELECT COUNT(*) FROM ranked), page.main, hit.variant, `+q.fits+`, e.id, e.entry_id, e.game_id, e.aonid, e.type,
 		e.name, e.current_schema_version, e.base_path, e.s3_key, e.level, e.source, e.source_page, e.edition, e.image_s3_key,
 		e.attrs, e.indexed_at
 	FROM page CROSS JOIN entries m ON m.id = page.main JOIN typ mt ON mt.type = m.type
 		CROSS JOIN entries e ON e.id = m.id OR (m.edition = 'remastered' AND e.entry_id IN (`+linked("m", "legacy", "mt.grp")+`))
 		LEFT JOIN hit ON hit.id = e.id
-	ORDER BY page.place, e.id <> m.id, hit.id IS NULL, e.name <> m.name, e.name, e.id`, p.Limit, p.Offset)
+	ORDER BY `+order+`, e.id <> m.id, hit.id IS NULL, e.name <> m.name, e.name, e.id`, p.Limit, p.Offset)
 
 	rows, err := db.QueryContext(ctx, q.sql.String(), q.args...)
 	if err != nil {
@@ -195,7 +194,7 @@ func linked(entry, edition, group string) string {
 		return `SELECT o.entry_id FROM alternates x CROSS JOIN entries o ON o.entry_id = x.` + to + ` CROSS JOIN typ ot ON ot.type = o.type
 			WHERE x.` + from + ` = ` + entry + `.entry_id AND o.edition = '` + edition + `' AND ot.grp = ` + group
 	}
-	return half("entry_id", "alternate_entry_id") + " UNION " + half("alternate_entry_id", "entry_id")
+	return half("entry_id", "alternate_entry_id") + " UNION ALL " + half("alternate_entry_id", "entry_id")
 }
 
 // Where a name matches the query, best first. hit.rank is this times tierStep plus BM25, which is far smaller.

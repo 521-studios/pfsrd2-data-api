@@ -174,7 +174,7 @@ resource "aws_lambda_function" "api" {
   handler          = "bootstrap"
   runtime          = "provided.al2023"
   architectures    = ["arm64"]
-  memory_size      = 512
+  memory_size      = 1769 # one full vCPU: CPU share follows memory, and most requests wait on CPU
   timeout          = 30
 
   environment {
