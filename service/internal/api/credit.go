@@ -32,32 +32,35 @@ func (h *handler) applyAndCredit(ctx context.Context, creature map[string]any, t
 	return resp, nil
 }
 
-// creditTemplate credits tmpl in the creature it was applied to. A template the caller
-// sent may have no licence; one of ours must.
+// creditTemplate credits tmpl in the creature it was applied to.
 func creditTemplate(creature map[string]any, tmpl template.TemplateJSON, callers bool) error {
 	var from map[string]any
 	if err := json.Unmarshal(tmpl.Raw, &from); err != nil {
 		return err
 	}
-	if callers && from["license"] == nil && from["other_licenses"] == nil {
-		return nil
-	}
-	return credit(creature, from)
+	return credit(creature, from, callers)
 }
 
 // credit adds what from's licences credit to doc's, matched by name at each level. A
 // licence doc doesn't have goes whole into its other_licenses. Nothing in doc is
-// removed or reworded, and crediting twice changes nothing.
-func credit(doc, from map[string]any) error {
-	fromOthers, ok := list(from["other_licenses"])
+// removed or reworded, and crediting twice changes nothing. A from the caller sent may
+// have no licence; one of ours must.
+func credit(doc, from map[string]any, callers bool) error {
+	licences, ok := list(from["other_licenses"])
 	if !ok {
 		return errors.New("the applied record's other_licenses is not a list")
+	}
+	if !callers || from["license"] != nil {
+		licences = append([]any{from["license"]}, licences...)
+	}
+	if len(licences) == 0 {
+		return nil
 	}
 	others, ok := list(doc["other_licenses"])
 	if !ok {
 		return errOtherLicences
 	}
-	for _, v := range append([]any{from["license"]}, fromOthers...) {
+	for _, v := range licences {
 		if !readable(v) {
 			return errors.New("the applied record has a licence that can't be read")
 		}

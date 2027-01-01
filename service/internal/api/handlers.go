@@ -783,7 +783,7 @@ func (h *handler) applyRune(w http.ResponseWriter, r *http.Request, itemDoc map[
 		itemApplyError(w, r, fmt.Errorf("%w: %w", itemapply.ErrBadItem, err), rune)
 		return
 	}
-	if err := credit(item, runeDoc); err != nil {
+	if err := credit(item, runeDoc, false); err != nil {
 		itemApplyError(w, r, err, rune)
 		return
 	}

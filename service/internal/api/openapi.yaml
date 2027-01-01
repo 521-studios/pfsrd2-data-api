@@ -688,6 +688,8 @@ paths:
           $ref: "#/components/responses/ItemApplyError"
         "422":
           $ref: "#/components/responses/ItemApplyError"
+        "500":
+          $ref: "#/components/responses/Error"
         "502":
           $ref: "#/components/responses/ItemApplyError"
     post:
@@ -718,6 +720,8 @@ paths:
           $ref: "#/components/responses/ItemApplyError"
         "422":
           $ref: "#/components/responses/ItemApplyError"
+        "500":
+          $ref: "#/components/responses/Error"
         "502":
           $ref: "#/components/responses/ItemApplyError"
 
@@ -2276,7 +2280,7 @@ components:
 
     ItemApplyError:
       description: |
-        400 a body that is unreadable, over 1 MiB or can't take the effect, malformed `choices`, or the effect is not a rune/material/spell; 409 the effect
+        400 a body that is unreadable, over 1 MiB, can't take the effect or whose `other_licenses` isn't a list, malformed `choices`, or the effect is not a rune/material/spell; 409 the effect
         is ineligible for the item, or several entries share a game_id in the
         path (then with `candidates`, as in SharedID); 422 the rune has no usable variant for the
         requested grade; 502 an item or rune document could not be fetched
