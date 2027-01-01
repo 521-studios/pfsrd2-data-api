@@ -1,4 +1,4 @@
-// 521-engine commit eb5ee1f34abfef8871d8b5d597a0e1ddae4a8638
+// 521-engine commit 06285db79061a9e564ccd2f3a9c76373aec8ff77
 // 521-engine for goja: go run . bundle <root> in 521-engine/goja wrote this; don't edit it by hand.
 'use strict';
 const { refsOf, build } = (() => {
@@ -484,6 +484,8 @@ function build(root, steps, loadRecord, { registry, lists = {}, userCap = USER_C
     // leaves what it gave, unless it's ends_with_parent.
     return ['granted', 'picked'].includes(a?.from.how) && ended(a.from.parent);
   };
+  // One of those crossed out itself is all of one thing too: nothing it asks for is open, and what's picked on it doesn't count (fc82.96).
+  const shut = (app) => crossed.get(app)?.whole === true && apps.get(app).record.ends_with_parent === true;
   // drops (fc82.66): the parts of what a record is picked on that it replaces: { grant } by the grant's id, or { effects } by their targets (a grant's, with both),
   // with the part's name. A dropped grant, and what it grants, has no effects and no slots. It's a rule, not a cross-out, so nothing is
   // marked. One that names nothing there does nothing (a Vindicator on another class, which is marked for that): a test checks each against its own class.
@@ -562,8 +564,9 @@ function build(root, steps, loadRecord, { registry, lists = {}, userCap = USER_C
   };
   // if_on: ['<record id>', …] (fc82.66): the effect counts only with all of those records on the character, not crossed out; if_off, with none.
   const onSheet = new Set([...apps].filter(([p]) => !crossed.get(p)?.whole && !ended(p) && !dropped(p)).map(([, a]) => a.record.id));
+  const waits = (e) => (e?.if_on !== undefined && !e.if_on.every((x) => onSheet.has(x))) || (e?.if_off !== undefined && e.if_off.some((x) => onSheet.has(x)));
   const outOf = (app, record) => {
-    const gone = (record.effects ?? []).flatMap((e, i) => ((e?.unless !== undefined && swapped.has(`${app}/${e.unless}`)) || (e?.if_listed !== undefined && !listedAs(app, e.if_listed)) || (e?.if_on !== undefined && !e.if_on.every((x) => onSheet.has(x))) || (e?.if_off !== undefined && e.if_off.some((x) => onSheet.has(x))) ? [i] : []));
+    const gone = (record.effects ?? []).flatMap((e, i) => ((e?.unless !== undefined && swapped.has(`${app}/${e.unless}`)) || (e?.if_listed !== undefined && !listedAs(app, e.if_listed)) || waits(e) ? [i] : []));
     return gone.length ? new Set([...gone, ...(crossedOut(app, record) ?? [])]) : crossedOut(app, record);
   };
   // adds (fc82.42): a choice or grant that puts its record on a list, a spell in a spellbook; { list, rank } for one learned at a
@@ -595,13 +598,14 @@ function build(root, steps, loadRecord, { registry, lists = {}, userCap = USER_C
       added.set(path, { ...record, effects: [...(record.effects ?? []), { target: list, op: 'add', entry }] });
     } else if (!marks.some((m) => m.code === 'repeated' && m.app === path)) mark('repeated', { app: path, record: record.id, first: has.get(key) });
   }
+  // Nobody can change a grant's answer, so it goes when what it answers is crossed out whole; a person's pick stays (fc82.39),
+  // unless what it answers ends with its parent: that's all of one thing (fc82.60, a familiar's aquatic form). What has ended has no answers.
+  const pickGone = (p) => (p.step.grant !== undefined && crossed.get(p.app)?.whole) || dropped(p.app) || ended(p.app) || closed.get(p.slot)?.gives || shut(p.app);
   const unsorted = [
     ...[...apps].map(([path, { record, level: at, user }]) => ({ app: path, level: at, obj: added.get(path) ?? record, user, crossed: outOf(path, record) })),
     ...expansions.values(),
     ...picks.map((p) => ({ app: p.step.id, level: p.level, obj: { id: apps.get(p.app).record.id, effects: p.effects }, user: apps.get(p.app).user,
-      // Nobody can change a grant's answer, so it goes when what it answers is crossed out whole; a person's pick stays (fc82.39),
-      // unless what it answers ends with its parent: that's all of one thing (fc82.60, a familiar's aquatic form). What has ended has no answers.
-      ...((p.step.grant !== undefined && crossed.get(p.app)?.whole) || dropped(p.app) || ended(p.app) || closed.get(p.slot)?.gives || (apps.get(p.app).record.ends_with_parent === true && crossed.get(p.app)?.whole) ? { crossed: new Set(p.effects.map((_, i) => i)) } : {}) })),
+      ...(pickGone(p) || p.effects.some(waits) ? { crossed: new Set(p.effects.flatMap((e, i) => (pickGone(p) || waits(e) ? [i] : []))) } : {}) })),
   ];
   // User effects across the build (doc 14 §7), under four caps: effects; effects that read (a from), whose chains and
   // cycles cost the most; effect-node pairs once wildcards are matched, counted without building them (521-Architect);
@@ -817,7 +821,7 @@ function build(root, steps, loadRecord, { registry, lists = {}, userCap = USER_C
     const v = read({ slot }, c?.node);
     return v === undefined ? undefined : Math.max(c.min ?? 0, v + (c.plus ?? 0));
   })());
-  const slots = [...apps].filter(([path]) => !dropped(path) && !ended(path)).flatMap(([path, { record }]) => (record.choices ?? []).filter((c) => (c.level ?? 0) <= level).map((c) => [`${path}/${c.id}`, choiceAt(path, c)]));
+  const slots = [...apps].filter(([path]) => !dropped(path) && !ended(path) && !shut(path)).flatMap(([path, { record }]) => (record.choices ?? []).filter((c) => (c.level ?? 0) <= level).map((c) => [`${path}/${c.id}`, choiceAt(path, c)]));
   const pools = new Map(); // pool node -> applied steps across its choices
   const counts = new Map();
   // distinct: true is one slot's own; a string is a group, every choice with that string across the build (fc82.45:
@@ -945,6 +949,8 @@ function build(root, steps, loadRecord, { registry, lists = {}, userCap = USER_C
       for (const p of new Set(ps)) {
         if (!grant && before(p).length === 0) continue;
         if (before(p).some((q) => twice(p, q))) continue;
+        // shared: true: print has it in both places, so the pick wasted nothing (fc82.96, a sin's mind probe).
+        if (p.effects.some((e) => e.shared === true && e.target === list && e.entry?.id === entry.id)) continue;
         mark('already_has', { step: p.step.id, slot: p.slot, list, entry: entry.id, by: entry.sources.filter((s) => pickOf.get(s) !== p) });
       }
     }
@@ -1181,7 +1187,7 @@ function build(root, steps, loadRecord, { registry, lists = {}, userCap = USER_C
     // Each application's printed rules its record leaves out (doc 14 §6), for a host to show beside the character.
     not_encoded: [...apps].map(([path, { record }]) => ({ app: path, record: record.id, rules: [...(Array.isArray(record.not_encoded) ? record.not_encoded : []), ...(unlisted.get(path) ?? [])] })).filter((x) => x.rules.length),
     // One a grant answered (fc82.39) has the grant's path in place of a step.
-    picks: picks.map((p) => ({ ...(p.step.grant !== undefined ? { grant: p.step.grant } : { step: p.step.id }), slot: p.slot, value: p.value, ...(p.name ?? p.step.params.pick.name ? { name: p.name ?? p.step.params.pick.name } : {}), level: p.level, choice: p.choice })),
+    picks: picks.map((p) => ({ ...(p.step.grant !== undefined ? { grant: p.step.grant } : { step: p.step.id }), slot: p.slot, value: p.value, ...(pickGone(p) ? { ended: true } : {}), ...(p.name ?? p.step.params.pick.name ? { name: p.name ?? p.step.params.pick.name } : {}), level: p.level, choice: p.choice })),
     steps: steps.map((s) => ({ id: s.id, ...status.get(s.id) })),
     marks,
     notes,
@@ -4737,7 +4743,7 @@ function write(result, { name, license } = {}, graph, drawn, writeCompanion = ch
     for (const e of (result.held?.[`${node}.learned`] ?? []).filter((x) => !readable(x))) skipped.push({ list: `${node}.learned`, id: e.id, why: 'no name, or no rank from 1 to 10' });
     const book = new Map((learned ? learnedOf(node) : []).map((e) => [e.id, e]));
     const ranks = new Map(); // rank, 0 for cantrips -> entry -> how many
-    for (const p of picks.filter((x) => x.choice.prepares && !x.choice.prepares.font && !x.choice.prepares.collection && `spellcasting.${x.choice.prepares.class}` === node)) {
+    for (const p of picks.filter((x) => !x.ended && x.choice.prepares && !x.choice.prepares.font && !x.choice.prepares.collection && `spellcasting.${x.choice.prepares.class}` === node)) {
       const e = book.get(p.value);
       if (!e) { skipped.push({ list: `${node}.learned`, id: p.value, why: 'prepared, but not learned' }); continue; }
       const r = p.choice.prepares.cantrips ? 0 : p.choice.prepares.rank;
@@ -4761,7 +4767,7 @@ function write(result, { name, license } = {}, graph, drawn, writeCompanion = ch
     }
     // A flexible spellcaster's collection (fc82.66), a block of its own beside what is still prepared: at each rank with slots below 10th, every
     // spell of it that can be cast there, since any can be heightened. Its slots are counted as a spontaneous caster's are.
-    const collected = new Map([...picks.filter((p) => p.choice.prepares?.collection && `spellcasting.${p.choice.prepares.class}` === node).map((p) => {
+    const collected = new Map([...picks.filter((p) => !p.ended && p.choice.prepares?.collection && `spellcasting.${p.choice.prepares.class}` === node).map((p) => {
       if (!book.has(p.value)) skipped.push({ list: `${node}.learned`, id: p.value, why: 'in the collection, but not learned' });
       return book.get(p.value);
     }), ...pickedSpells.filter((x) => x.via.prepares.collection && `spellcasting.${x.via.prepares.class}` === node).map((a) => a.record.entry)].filter(Boolean).map((e) => [e.id, e]));
@@ -8683,6 +8689,7 @@ const TAUGHT = 'spellcasting.wizard.curriculum';
 // Worked out when asked for: goja's bundle loads this file before rules.js.
 const schoolChoices = () => curriculumChoices({ on_list: { list: TAUGHT, off: "not in your school's curriculum" } });
 
+// A school is all of one thing: crossed out, its branch or sin, its slots and the spells picked on it go with it (fc82.96).
 function schoolRules(published) {
   const s = published?.subclass;
   if (published?.type !== 'subclass' || s?.class !== 'Wizard' || s.kind !== 'Arcane School') return undefined;
@@ -8717,7 +8724,7 @@ function schoolRules(published) {
       const it = spell ? focus(spell, name) : [];
       if (spell && !it.length) not_encoded.push(`${published.name}: ${y.name}'s initial school spell, ${name ?? 'unnamed'}, has no link. Not on the sheet`);
       const anathema = list(y.sections).find((z) => z?.name === 'Anathema')?.text;
-      return { id: entryId(y.name), name: y.name, effects: [...more.spells.filter((s) => !taught.has(s.id)).map((entry) => ({ target: TAUGHT, op: 'add', entry })), ...it,
+      return { id: entryId(y.name), name: y.name, effects: [...more.spells.map((entry) => ({ target: TAUGHT, op: 'add', entry, ...(taught.has(entry.id) ? { shared: true } : {}) })), ...it,
         ...(typeof anathema === 'string' ? [{ target: 'abilities.automatic', op: 'add', entry: { id: `${entryId(y.name)}_anathema`, name: `Anathema (${y.name})`, text: anathema } }] : [])] };
     });
     if (missing.length) not_encoded.push(`${published.name}: ${missing.join(', ')}: no link, so not in the curriculum`);
@@ -8725,10 +8732,10 @@ function schoolRules(published) {
     if (options.some((o) => o.effects.length)) choices.push({ id: entryId(x.name.replace(/ Curriculums$/, '')), level: 1, options });
     else if (parts.length) not_encoded.push(`${published.name}: ${x.name} (${parts.map((y) => y.name).join(', ')}): not on the sheet`);
   }
-  if (!taught.size && !choices.length) return { nodes: {}, effects, choices, not_encoded };
+  if (!taught.size && !choices.length) return { ends_with_parent: true, nodes: {}, effects, choices, not_encoded };
   effects.push(...[...taught.values()].map((entry) => ({ target: TAUGHT, op: 'add', entry })));
   effects.push(...schoolSlots.effects);
-  return { nodes: { [TAUGHT]: { list: true }, ...schoolSlots.nodes }, effects, choices: [...choices, ...schoolChoices()], not_encoded };
+  return { ends_with_parent: true, nodes: { [TAUGHT]: { list: true }, ...schoolSlots.nodes }, effects, choices: [...choices, ...schoolChoices()], not_encoded };
 }
 
 // A Witch's patron from print (fc82.58; Player Core pp. 182-184), all 26: its tradition (a list, spellcasting.witch.tradition,
@@ -9346,7 +9353,7 @@ function mergeOverlay(published, overlay, { variant } = {}) {
     ...(rules.grants?.length ? { grants: [...(overlay.grants ?? []), ...rules.grants.filter((g) => !(overlay.grants ?? []).some((o) => o?.id === g.id))] } : {}),
     ...(rules.not_encoded.length ? { not_encoded: [...(overlay.not_encoded ?? []), ...rules.not_encoded] } : {}),
     // For the companion's own build (fc82.56, pf2e/companion.js).
-    ...(rules.companion ? { companion: rules.companion } : {}), ...(rules.entry ? { entry: rules.entry } : {}),
+    ...(rules.companion ? { companion: rules.companion } : {}), ...(rules.entry ? { entry: rules.entry } : {}), ...(rules.ends_with_parent ? { ends_with_parent: true } : {}),
     // Rule breaks the printed record carries (fc82.28): { id, node, text }, each an off_book mark on its own node.
     ...(rules.breaks?.length ? { breaks: [...(overlay.breaks ?? []), ...rules.breaks] } : {}),
   };
@@ -10786,6 +10793,8 @@ function applyOperation(statBlock, rv, eff) {
   if (!op) throw new Error(`template operation ${eff.operation} is not supported yet`);
   // A flat check's DC is fixed, not one of the creature's (1exr); its text stays with it.
   if (rv.key === 'dc' && rv.parent?.save_type === 'Flat Check') return;
+  // A damage entry a rune added names it (rune): striking replaces the number of the weapon's own dice, not of these (1n3n5).
+  if (eff.operation === 'replace' && typeof rv.parent?.rune === 'string') return;
   op(statBlock, rv, eff);
 }
 const ACCUMULATING = new Set(['add_item', 'remove_item', 'add_modifier', 'fill']);
@@ -12942,9 +12951,7 @@ return [
       'Staff Nexus: "You can Craft your makeshift staff into any other type of magical staff for the new staff\'s usual cost, adding the two spells you originally chose to the staff you Craft. This staff gains charges from preparing it along with expended spells." Not on the sheet',
       'Staff Nexus: "At 8th level, you can expend two spells instead of one when preparing any staff, adding additional charges equal to the combined ranks of the expended spells. At 16th level, you can expend up to a total of three spells to add charges to the staff, adding additional charges equal to the combined ranks of all three spells." Not on the sheet'] },
   // School of Thassilonian Rune Magic, for runelords (archetype/runelord.js). The trait is ours, for the choice's filter.
-  { entry_id: '35bf8c37-27a1-4324-a25a-285e7493c859', traits: ['runelord'], ends_with_parent: true },
-  // School of Rooted Wisdom. Its branch goes with it when it's crossed out, as a sin does with the school above.
-  { entry_id: '6d33fbcf-b291-46ab-98ab-53d149b1a22d', ends_with_parent: true },
+  { entry_id: '35bf8c37-27a1-4324-a25a-285e7493c859', traits: ['runelord'] },
   // School of Unified Magical Theory
   { entry_id: '89146c15-bdc0-47f3-beb6-42c0e8e4b75c',
     choices: [{ id: 'feat', level: 1, feat_kind: 'class', from: { type: 'feat', traits: ['wizard'], level: { max: 1 } } },
@@ -13847,6 +13854,9 @@ const ref = (name, entry_id, game_id, page, book) => ({ name, entry_id, game_id,
 const feature = (id) => `pf2e:class-feature:fighter:${id}`;
 const TRAINS = ['acrobatics', 'athletics'];
 const TYPES = ['bludgeoning', 'piercing', 'slashing'];
+// Its feats that change its weakness, or the other types' resistance (feat/fighter_human_elf.js has the rest).
+const SPEAR_OF_DOOM = '71654fe1-79ca-45b9-a9fc-e82de70507fc';
+const ONLY_MY_DOOM = 'd61ad7ca-ed08-4f6b-b773-7d3516a6ac99';
 const HEAVY = { name: 'Heavy armor', effects: ['rank.armor.heavy'] };
 const group = (id, level, value) => ['spear', 'polearm'].flatMap((g) => [['weapon_groups', value], ['weapon_groups_advanced', value - 1]].map(([n, v]) => ({ target: `rank.${n}.${g}`, op: 'rank', value: v, level, if_on: [feature(id)] })));
 
@@ -13864,8 +13874,10 @@ return {
   fixes: [{ id: 'dedication', slot: 'fighter-feat-2', ref: ref('Warrior Of Legend Dedication', '02822996-4c02-4659-9a10-98191d2428ec', 'b708f0ef21ed0fc9b67d6947f0ec227c', 66, 'War of Immortals') }],
   // The class's own, declared again for one someone puts on another class; and the weaknesses.
   nodes: Object.fromEntries([...TRAINS.map((s) => `class.fighter.trains.${s}`), ...TYPES.map((t) => `weaknesses.${t}`)].map((n) => [n, { base: 0 }])),
-  choices: [{ id: 'cursed-weakness', level: 1, text: 'Choose one physical damage type, which becomes your cursed weakness.', effects: [{ target: 'weaknesses.{pick}', compute: HALF_LEVEL_MIN_1 }],
-    options: TYPES.map((id) => ({ id, effects: [{ target: 'abilities.automatic', op: 'add', entry: { id: 'cursed_weakness', name: 'Cursed Weakness', text: `You become doomed 2 whenever you take damage from your cursed weakness, ${id} (unless your doomed value is already higher).` } }] })) }],
+  choices: [{ id: 'cursed-weakness', level: 1, text: 'Choose one physical damage type, which becomes your cursed weakness.', effects: [{ target: 'weaknesses.{pick}', compute: HALF_LEVEL_MIN_1, bonus_type: 'resistance' },
+    // "While in spear of doom stance, your cursed weakness is equal to your level instead of half your level": the higher counts.
+    { target: 'weaknesses.{pick}', from: 'level', bonus_type: 'resistance', situation: 'in Spear of Doom stance', if_on: [SPEAR_OF_DOOM] }],
+    options: TYPES.map((id) => ({ id, effects: [...TYPES.filter((t) => t !== id).map((t) => ({ target: `resistances.${t}`, compute: HALF_LEVEL_MIN_1, bonus_type: 'resistance', situation: 'against weapon and unarmed attacks', if_on: [ONLY_MY_DOOM] })), { target: 'abilities.automatic', op: 'add', entry: { id: 'cursed_weakness', name: 'Cursed Weakness', text: `You become doomed 2 whenever you take damage from your cursed weakness, ${id} (unless your doomed value is already higher).` } }] })) }],
   effects: [
     ...TRAINS.flatMap((s) => [{ target: `rank.skills.${s}`, op: 'rank', value: 1 }, { target: `skills.class_trains.${s}`, value: 1 }, { target: `class.fighter.trains.${s}`, value: 1 }]),
     ...group('weapon-mastery', 5, 3), ...group('weapon-legend', 13, 4),
@@ -14079,7 +14091,7 @@ return [
   ['metal', 'Metal', 'serrate', 1380, 'repel metal', 1381],
   ['water', 'Water', 'rising surf', 1310, 'pulverizing cascade', 1311],
   ['wood', 'Wood', 'arms of nature', 1418, 'wood walk', 1419],
-].map(([element, name, initial, one, advanced, two]) => ({ id: `pf2e:elemental-school:${element}`, name: `Elemental School (${name})`, type: 'subclass', class: 'wizard', kind: 'arcane_school',
+].map(([element, name, initial, one, advanced, two]) => ({ id: `pf2e:elemental-school:${element}`, name: `Elemental School (${name})`, type: 'subclass', class: 'wizard', kind: 'arcane_school', ends_with_parent: true,
   source: { book: 'Rage of Elements', page: 58 }, traits: ['elemental_school', element], nodes: schoolSlots.nodes,
   effects: [focus(initial, one), { ...focus(advanced, two), if_on: [ADVANCED_SCHOOL_SPELL] }, ...schoolSlots.effects],
   choices: curriculumChoices({ traits: [element] }, ACCESS) }));
@@ -14998,6 +15010,8 @@ const better = (id, from, to, more) => SAVES.map((s) => ({ target: `degrees.save
 // Every weapon's Strike of a kind, so no unarmed attack's. A thrown weapon "is a ranged weapon when thrown" (Player Core,
 // the thrown trait). A damage line reaches only the main damage: a bomb's may be persistent.
 const weapons = (part, kind, line) => ['simple', 'martial', 'advanced'].map((category) => ({ target: `strikes.*.*.${part}`, where: { kind, category, ...(part.startsWith('damage.') ? { main: true } : {}) }, ...line }));
+// A benefit with no number, in print's words, among the sheet's abilities.
+const says = (id, name, text) => ({ target: 'abilities.automatic', op: 'add', entry: { id, name, text } });
 // An effect that takes control of you: Ancestral Suspicion and Haughty Obstinacy share the words.
 const CONTROL = 'effects that would control you';
 
@@ -15011,6 +15025,14 @@ return [
     circumstance('ac', 1, 'parrying with a spear or polearm, without heavy armor or a shield'), circumstance('ac', 2, 'parrying with a spear or polearm that has parry, without heavy armor or a shield'),
     ...['spear', 'polearm'].flatMap((group) => [1, 2, 3, 4].map((value) => ({ target: 'strikes.*.*.damage.0.flat', value, bonus_type: 'doomed', where: { group }, situation: `while doomed ${value}` }))),
   ], not_encoded: ['Warrior of Legend Dedication: "spears and polearms you wield gain the parry trait". It isn\'t among the weapon\'s traits; the bonus to AC is a switch'] },
+  // Its later feats (fc82.93), War of Immortals p. 67 and Titanbane (Pathfinder #218) pp. 67-68. Spear of Doom's weakness and Only My Doom's
+  // resistance to the other physical types are the archetype's, which knows the type.
+  { entry_id: '02706ba9-eef9-4282-b969-c222ad94f9c5', effects: [says('hero_gods_bond', "Hero-God's Bond", "Select an ally. They are your bonded partner. While you and your bonded partner are on the same plane, you and your bonded partner always have the same doomed value (defaulting to the highest value), so when your bonded partner's doomed condition would increase or be set to a specific amount, your doomed value also increases to match (if it is lower than your current doomed value). When either of you are dying, the other knows this immediately, as well as the distance and direction to the dying partner's location. When either of you attempts a recovery check, as long as the other is on the same plane, reduce the DC of the recovery check by 2. You can communicate telepathically with your bonded partner as long as you are within 60 feet of each other. You can change your bonded partner by spending 1 week of downtime bonding with another ally.")] },
+  // Spear of Doom: its extra reactions and the Strike are inside the stance.
+  { entry_id: '71654fe1-79ca-45b9-a9fc-e82de70507fc', effects: [] },
+  { entry_id: 'd1590e07-4219-49c9-84a1-2c2c96254f9a', effects: ['strikes.*.*.attack', 'spellcasting.*.attack', 'spells.innate_attack'].map((target) => ({ target, value: 2, bonus_type: 'status', situation: "with Grief's Fury, against a creature that attacked or dealt damage to your partner in the last minute" })),
+    not_encoded: ["Grief's Fury: \"Increase the value of your doomed condition by 1, to a maximum of doomed 3\". Set your doomed value yourself", "Grief's Fury: \"If you reduce a creature to 0 HP that attacked or damaged your partner, you gain temporary Hit Points equal to twice their level\". Not on the sheet"] },
+  { entry_id: 'd61ad7ca-ed08-4f6b-b773-7d3516a6ac99', effects: [says('only_my_doom', 'Only My Doom May Claim Me', 'You gain resistance equal to half your level against weapon and unarmed attacks that deal a damage type other than the type chosen for your cursed weakness.')] },
   // Ageless Patience, p. 48.
   { entry_id: 'fdf9d128-b493-4f13-9a8d-34fd805ceb00',
     effects: ['perception', 'skills.*'].map((n) => circumstance(n, 2, 'when you spend twice as much time as normal')),
@@ -15439,6 +15461,16 @@ return [
   // stone works as one worn does. The school has Advanced School Spell's spell (Player Core p. 203; schoolRules).
   { entry_id: 'cc3e3620-fd2a-4d5b-a3eb-1e32f49cd843', name: 'Embed Aeon Stone' },
   { entry_id: 'aea0a596-dd95-4501-b077-ec7f62bbf92f', name: 'Advanced School Spell' },
+  // The Warrior of Legend's later feats (War of Immortals p. 67, Titanbane p. 68; fc82.93), and the two it shares with the Mauler and the Barbarian,
+  // in both editions: all inside the action, an ally's AC, or an action's cost.
+  { entry_id: '841251e9-871b-46d3-8e25-22ee36244e3d', name: 'Clear the Way' },
+  { entry_id: '4e4bca3a-f0d8-4e45-914b-cc1f3408d3e3', name: 'Clear the Way' },
+  { entry_id: '78595f75-3966-4f05-9de5-da2fcb3f281b', name: 'Unbalancing Sweep' },
+  { entry_id: 'fed545b7-5f43-43a8-9b71-fb48c0d2d793', name: 'Unbalancing Sweep' },
+  { entry_id: '07bac042-737f-4712-9803-dd5c34d1a6f6', name: "Martyr's Parry" },
+  { entry_id: '77f07667-51a1-4922-89e1-82be0081b93f', name: 'Piercing Doom' },
+  { entry_id: '7d062808-b426-479a-a565-cd7c9e66d065', name: 'Know thy Doom' },
+  { entry_id: 'af9508ce-fe28-44b8-b2a5-f20b39aa3301', name: "Razor's Edge" },
 ];
 
 })();

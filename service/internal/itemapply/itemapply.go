@@ -483,12 +483,12 @@ func decodeEffects(raw any) ([]template.Effect, error) {
 }
 
 // AsTemplate wraps rune effects as a single-change TemplateJSON so they run through
-// the existing engine (template.Apply) and produce the same RFC 6902 patch document.
+// the template engines and produce the same RFC 6902 patch document.
 func AsTemplate(effects []template.Effect, label string) template.TemplateJSON {
 	if label == "" {
 		label = "rune"
 	}
-	return template.TemplateJSON{
+	tmpl := template.TemplateJSON{
 		Name: label,
 		MonsterTemplate: template.MonsterTemplate{
 			Changes: []template.Change{{
@@ -498,6 +498,9 @@ func AsTemplate(effects []template.Effect, label string) template.TemplateJSON {
 			}},
 		},
 	}
+	// The JS engine reads Raw. Effects decoded from JSON always encode; without Raw the apply would fail.
+	tmpl.Raw, _ = json.Marshal(tmpl)
+	return tmpl
 }
 
 // EnsureModifierTargets pre-creates the leaf array each add_modifier effect targets,

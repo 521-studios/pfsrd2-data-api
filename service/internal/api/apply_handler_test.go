@@ -575,9 +575,9 @@ func TestApplyRune_AddsDamage(t *testing.T) {
 		{"level":8,"name":"Flaming","price":{"currency":"gp","value":500},` + damage("flaming") + `},
 		{"level":15,"name":"Flaming (Greater)","price":{"currency":"gp","value":6500},` + damage("flaming") + `}]}}`
 	}
-	r := newTestRouterWithS3(&mockS3{objects: map[string][]byte{
+	s3 := &mockS3{objects: map[string][]byte{
 		"str": []byte(striking), "fla": []byte(flaming("remastered")), "old": []byte(flaming("legacy")),
-	}})
+	}}
 	insertEntry(t, "sword", "weapons", "Longsword", "sword", "remastered", `{"weapon_types":["Melee"],"damage_types":["slashing"],"weapon_category":"Martial"}`)
 	insertEntry(t, "str", "equipment", "Striking", "str", "remastered", `{"rune_form":"fundamental","rune_slot":"striking","rune_host":"weapon"}`)
 	for _, id := range []string{"fla", "old"} {
@@ -612,6 +612,18 @@ func TestApplyRune_AddsDamage(t *testing.T) {
 		"a mode without a damage": {fmt.Sprintf(sword, `,{"weapon_type":"Ranged"}`), []string{"fla?grade=8"}, "1d8 slashing, 1d6 fire | none", 1, 501, 1},
 	} {
 		t.Run(name, func(t *testing.T) {
+			logs := captureLogs(t)
+			r := NewRouter(Config{S3Client: s3, JSTemplates: true, CompareTemplates: true})
+			// The engines run for striking's replace only: a rune's damage is added before them.
+			want := 0
+			for _, a := range tc.applies {
+				want += strings.Count(a, "str?")
+			}
+			defer func() {
+				if got := strings.Count(logs.String(), "template engines match"); got != want || strings.Contains(logs.String(), "template engines differ") {
+					t.Errorf("engines matched %d times, want %d: %s", got, want, logs)
+				}
+			}()
 			doc, skipped := tc.item, 0
 			for _, a := range tc.applies {
 				w := httptest.NewRecorder()
@@ -678,6 +690,25 @@ func TestApplyRune_AddsDamage(t *testing.T) {
 				if rec["edition"] == nil || judged != (rec["form"] == "property") {
 					t.Errorf("record %v: want its edition, and effects_complete where the grade has it", rec)
 				}
+			}
+		})
+	}
+}
+
+// An engine that fails on a caller's item answers 500, and neither the answer nor the log quotes the item (wyng6).
+func TestApplyRune_EngineErrorIsNotQuoted(t *testing.T) {
+	setupTestDB(t)
+	insertEntry(t, "sword", "weapons", "Longsword", "sword", "remastered", `{"weapon_types":["Melee"],"damage_types":["slashing"],"weapon_category":"Martial"}`)
+	insertEntry(t, "har", "equipment", "Hardening", "har", "remastered", `{"rune_form":"fundamental","rune_slot":"potency","rune_host":"weapon"}`)
+	s3 := &mockS3{objects: map[string][]byte{"har": []byte(`{"name":"Hardening","stat_block":{"rune":{"form":"fundamental","slot":"potency"},"variants":[
+		{"level":4,"name":"Hardening","effects":[{"operation":"adjustment","target":"$.stat_block.hardness","value":3}]}]}}`)}}
+	for name, cfg := range map[string]Config{"go": {S3Client: s3}, "js": {S3Client: s3, JSTemplates: true}, "both": {S3Client: s3, JSTemplates: true, CompareTemplates: true}} {
+		t.Run(name, func(t *testing.T) {
+			logs := captureLogs(t)
+			w := httptest.NewRecorder()
+			NewRouter(cfg).ServeHTTP(w, httptest.NewRequest("POST", "/api/pfsrd2/entries/sword/apply/har?grade=4", strings.NewReader(`{"name":"Zqxmark","stat_block":{"level":1,"hardness":"Zqxmark"}}`)))
+			if w.Code != http.StatusInternalServerError || strings.Contains(w.Body.String()+logs.String(), "Zqxmark") || !strings.Contains(logs.String(), "template apply failed") {
+				t.Errorf("%d %s, log %s", w.Code, w.Body, logs)
 			}
 		})
 	}
