@@ -8,7 +8,7 @@ require (
 	github.com/aws/aws-sdk-go-v2/config v1.27.27
 	github.com/aws/aws-sdk-go-v2/service/dynamodb v1.34.4
 	github.com/aws/aws-sdk-go-v2/service/s3 v1.61.0
-	github.com/awslabs/aws-lambda-go-api-proxy v0.16.0
+	github.com/awslabs/aws-lambda-go-api-proxy v0.16.2
 	github.com/dop251/goja v0.0.0-20261220122146-9812e7653544
 	github.com/go-chi/chi/v5 v5.1.0
 	github.com/google/uuid v1.6.0
