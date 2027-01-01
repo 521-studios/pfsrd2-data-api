@@ -212,6 +212,34 @@ func TestLongQueryIsRefused(t *testing.T) {
 	}
 }
 
+func TestOversizedRequestsAreRefused(t *testing.T) {
+	setupTestDB(t)
+	r := newTestRouter()
+	traits := func(n int) string { return "traits=x" + strings.Repeat(",x", n-1) }
+	for _, tc := range []struct {
+		path string
+		want int
+	}{
+		{"search?limit=1000", 200}, {"search?limit=1001", 400}, {"monsters?limit=1000", 200}, {"monsters?limit=1001", 400},
+		{"search?" + traits(50), 200}, {"search?" + traits(51), 400}, {"search?pairs=true&" + traits(51), 400},
+		{"search/suggest?q=a&" + traits(51), 400}, {"search/suggest/unified?q=a&" + traits(51), 400},
+		{"search/traits?q=a" + strings.Repeat("&trait=x", 50), 200}, {"search/traits?q=a" + strings.Repeat("&trait=x", 51), 400},
+	} {
+		if w := do(r, "GET", "/api/pfsrd2/"+tc.path, ""); w.Code != tc.want {
+			t.Errorf("%.60s: got %d %s, want %d", tc.path, w.Code, w.Body, tc.want)
+		}
+	}
+	for size, want := range map[int]string{maxBodyBytes: "creature is required", maxBodyBytes + 1: "invalid request body"} {
+		body := "{" + strings.Repeat(" ", size-2) + "}"
+		if w := do(r, "POST", "/api/pfsrd2/templates/apply", body); w.Code != 400 || !strings.Contains(w.Body.String(), want) {
+			t.Errorf("%d byte body: got %d %s, want %q", size, w.Code, w.Body, want)
+		}
+	}
+	if w := do(r, "POST", "/api/pfsrd2/resolve", "{"+strings.Repeat(" ", maxBodyBytes)+"}"); w.Code != 400 {
+		t.Errorf("resolve with a body over the maximum: got %d %s, want 400", w.Code, w.Body)
+	}
+}
+
 // A search row names its counterparts in the other edition, on both index shapes.
 func TestSearchAlternates(t *testing.T) {
 	setupTestDB(t)

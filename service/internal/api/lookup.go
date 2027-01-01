@@ -111,7 +111,7 @@ func (h *handler) resolveRefs(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Refs []resolveRef `json:"refs"`
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&body); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBodyBytes)).Decode(&body); err != nil {
 		jsonError(w, "invalid request body", http.StatusBadRequest)
 		return
 	}

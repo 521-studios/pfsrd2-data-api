@@ -47,7 +47,7 @@ Every entry has an `entry_id`, a permanent random UUID (design: `521-architect/d
 
 ## Key endpoints
 
-A `q` over 200 characters is a 400 on every /search route.
+On every /search route a `q` over 200 characters, more than 50 traits or a `limit` over 1000 (also on /{type}) is a 400. So is a POST body over 1 MiB.
 
 ```
 GET /search?q=dragon&type=monsters&type=npcs&level=5-10&traits=fire,dragon&category=Runes&subcategory=Property%20Runes&complexity=Complex&price_min=100&price_max=5000&sort=-price  (type repeatable = OR; price_* in copper, inclusive; unpriced excluded when a bound is set; sort=price|-price, unpriced last; rows carry alternates [{entry_id, game_id, name, edition}], their other-edition counterparts, when they have any; affliction=1 keeps only curses/diseases/poisons; tradition=arcane|divine|occult|primal keeps only its spells (also on both suggest routes; 503 on an index without traditions); applies_as_template=1 keeps monster templates plus the families that apply as one, attrs.applies_as_template; level_min/level_max inclusive integers; bad values → 400)
