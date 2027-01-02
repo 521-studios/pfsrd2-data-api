@@ -1,6 +1,8 @@
 # pfsrd2-data-api
 
-Go Lambda + API Gateway service that serves Pathfinder 2e data from S3/SQLite.
+Go Lambda behind a Function URL that serves Pathfinder 2e data from S3/SQLite.
+
+**New here? Read [docs/LANE.md](docs/LANE.md) first**: releases, index builds, checks, ways back, decisions and traps.
 
 ## Quick Start (local dev)
 
@@ -12,14 +14,14 @@ docker compose up
 
 ## Architecture
 
-- **Lambda** (`service/main.go`): cold start downloads SQLite DB from S3, serves via chi router
+- **Lambda** (`service/cmd/lambda/main.go`): cold start downloads SQLite DB from S3, serves via chi router
 - **Local dev** (`service/cmd/local/main.go`): same code, plain net/http, Air hot-reload
 - **DB watcher**: a goroutine checks the S3 ETag at most once per `WATCHER_INTERVAL` (default 5m) and refreshes if it changed. There is no ticker: each request nudges the watcher, and the request that starts a check waits for it, since Lambda freezes the instance once the request returns (xapg, kvkx). /db/status `last_error` shows a failed check or refresh
 - **Template engine**: monster templates run in Go (`internal/template`) or in 521-engine's JS (`internal/jsengine`, goja), by `TEMPLATE_ENGINE=go|js` (terraform `template_engine`, default go; `deploy.yml` sets js for staging and production). Staging and local dev run both, production only one (`CompareTemplates`), to log `template engines match` or `template engines differ`. A selection that names a deity (`record`) runs only in JS: Go doesn't know `choose_deity`. `internal/jsengine/engine.js` is vendored: update it only with `service/scripts/vendor-engine.sh` (its first line names the 521-engine commit). Rune/material/spell applies stay in Go
 - **Licence credits** (`internal/api/credit.go`; 521-architect content-ref.md, "Licences on a changed record"): the apply routes credit the licence of each template, family and rune in the record they return, in the licence of that name or in `other_licenses`. Not spells, materials or deities, and not `/creatures/{id}/resolved`. One of our records without a readable licence is a 500
 - **No log quotes a caller's creature, template, answers or query string** (wyng6; the privacy policy promises it). Log an error from an apply as `jsengine.Reason(err)`, never as its text, and log only published ids. The `engine.js:N` in the reason, at the logged `engine_commit`, is the line that threw it
 - **Visitor count** (`internal/api/visitors.go`): each running copy adds up a visitor's calls per minute by the `X-Viewer-Ip` header, which CloudFront sets, and puts `visitor_total` on the request's log line, never the address. A template apply counts as 3. It refuses nobody. Calls without the header aren't counted. Let's Roll's and Monster Lab's servers call through their sites, so each counts as a visitor
-- **Indexer**: Python in `pfsrd2-parser/pfsrd2/indexer/` — builds the DB and uploads to S3
+- **Indexer**: Python in the pfsrd2-automation repo, `pfsrd2/indexer/`: builds the DB and uploads to S3
 
 ## Terraform Ownership
 
@@ -37,7 +39,7 @@ Public-facing DNS, CloudFront distributions, and ACM certs are owned by `infra-f
 | `s3_bucket_name` | Data bucket name |
 | `s3_bucket_regional_domain` | S3 regional domain — CloudFront images origin |
 | `s3_bucket_arn` | Data bucket ARN |
-| `indexer_iam_policy_arn` | IAM policy for pfsrd2-parser to write to S3 |
+| `indexer_iam_policy_arn` | IAM policy for pfsrd2-automation's index build to write to S3 |
 
 ## Entry IDs and game IDs
 
