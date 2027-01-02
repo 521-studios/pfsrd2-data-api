@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/textproto"
 	"net/url"
+	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
@@ -128,7 +129,7 @@ func (w *statusWriter) Write(b []byte) (int, error) {
 func NewRouter(cfg Config) *chi.Mux {
 	r := chi.NewRouter()
 	r.Use(requestLogger(visitorCounter()))
-	r.Use(startup.NudgeWatcher)
+	r.Use(startup.NudgeWatcher, versionHeader) // in this order: a nudge can change the index
 	h := &handler{cfg: cfg}
 
 	r.Route("/api/pfsrd2", func(r chi.Router) {
@@ -954,13 +955,45 @@ func (h *handler) getEntryFull(w http.ResponseWriter, r *http.Request) {
 // GET /db/status
 // ---------------------------------------------------------------------------
 
+// codeCommit is the git commit Go stamped this build with; empty in tests and builds outside a checkout.
+var codeCommit = func() string {
+	info, _ := debug.ReadBuildInfo()
+	return revision(info)
+}()
+
+func revision(info *debug.BuildInfo) string {
+	if info == nil {
+		return ""
+	}
+	for _, s := range info.Settings {
+		if s.Key == "vcs.revision" {
+			return s.Value
+		}
+	}
+	return ""
+}
+
+// versionHeader names the index and code that answer. Running copies change one by
+// one, so a caller that caches results can't take them from another reply's /db/status.
+func versionHeader(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if etag := startup.Status().LocalEtag; etag != "" && codeCommit != "" {
+			w.Header().Set("X-Rules-Version", strings.Trim(etag, `"`)+"-"+codeCommit)
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
 func (h *handler) dbStatus(w http.ResponseWriter, r *http.Request) {
 	status := startup.Status()
 	if step, _, found := strings.Cut(status.LastError, ": "); found && !h.cfg.LocalRoutes {
 		// The rest is a raw S3 error, and this route is public. The watcher logs it.
 		status.LastError = step + " failed"
 	}
-	jsonOK(w, status)
+	jsonOK(w, struct {
+		startup.DBStatus
+		Code string `json:"code,omitempty"`
+	}{status, codeCommit})
 }
 
 // ---------------------------------------------------------------------------

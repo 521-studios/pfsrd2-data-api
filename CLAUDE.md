@@ -71,7 +71,7 @@ GET /entries/{item_game_id}/apply/{effect_game_id}?grade=N   → apply a rune/ma
 POST /entries/{item_game_id}/apply/{effect_game_id}?grade=N  → same, but applies onto the in-progress item in the body (stacking)
 GET /creatures/{game_id}/resolved?template=T1&template=T2&version=1.3  → {game_id, version, name, display_name, level, size, edition, max_health, templates:[{game_id,name}]}; templates apply in order with default selections (lets-roll ImportFromEb)
 GET /openapi.yaml                    → this API's OpenAPI 3.1 spec (service/internal/api/openapi.yaml, embedded; root openapi.yaml is a symlink). TestEveryRouteIsInTheSpec fails CI when a route and the spec disagree
-GET /db/status
+GET /db/status                        → code is the git commit of this build. Every reply has X-Rules-Version: <local_etag>-<code>, the key for a cache of results
 POST /db/refresh
 ```
 

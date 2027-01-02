@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"testing"
 
@@ -134,4 +135,39 @@ func TestDBRefreshAndStatus(t *testing.T) {
 			t.Errorf("status = %+v, want etag-f34 up to date", got)
 		}
 	})
+
+	t.Run("every reply names the index and the code", func(t *testing.T) {
+		old := codeCommit
+		t.Cleanup(func() { codeCommit = old })
+		codeCommit = "abc123"
+		for path, code := range map[string]int{"/api/pfsrd2/db/status": 200, "/api/pfsrd2/entries/by-aonid/Spells/abc": 400, "/nowhere": 404} {
+			w := serveDB(t, "GET", path)
+			if got := w.Header().Get("X-Rules-Version"); w.Code != code || got != "etag-f34-abc123" {
+				t.Errorf("%s: %d with version %q, want %d with etag-f34-abc123", path, w.Code, got, code)
+			}
+		}
+		codeCommit = ""
+		if got := serveDB(t, "GET", "/api/pfsrd2/db/status").Header().Values("X-Rules-Version"); got != nil {
+			t.Errorf("version %q without a commit, want no header", got)
+		}
+	})
+}
+
+func TestDBStatusNamesItsCode(t *testing.T) {
+	old := codeCommit
+	t.Cleanup(func() { codeCommit = old })
+	for commit, want := range map[string]any{"abc123": "abc123", "": nil} {
+		codeCommit = commit
+		var got map[string]any
+		if err := json.Unmarshal(serveDB(t, "GET", "/api/pfsrd2/db/status").Body.Bytes(), &got); err != nil {
+			t.Fatal(err)
+		}
+		if _, hasEtag := got["local_etag"]; got["code"] != want || !hasEtag {
+			t.Errorf("commit %q: got %v", commit, got)
+		}
+	}
+	info := &debug.BuildInfo{Settings: []debug.BuildSetting{{Key: "GOOS", Value: "linux"}, {Key: "vcs.revision", Value: "abc123"}}}
+	if revision(info) != "abc123" || revision(&debug.BuildInfo{}) != "" || revision(nil) != "" {
+		t.Error("revision doesn't read vcs.revision")
+	}
 }
