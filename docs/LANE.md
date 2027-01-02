@@ -93,7 +93,7 @@ two replies can differ for about 5 to 8 minutes.
   Staging also runs the old Go engine and logs `template engines match` or
   `template engines differ`. Production runs only the JavaScript.
 - Runes still run through the Go engine in production, whatever `TEMPLATE_ENGINE`
-  says. PR #196 changes that. So the Go engine can't simply be deleted (`qn7m4`).
+  says. PR #196 changes that (`c7unw`). So the Go engine can't simply be deleted (`qn7m4`).
 - Some differences on staging are expected, because new rules are added only to the
   JavaScript (the list is on `qn7m4`). Look at what differs before calling it a bug.
 - In production, `template engine failed or warned` is almost always a harmless
@@ -142,7 +142,7 @@ sleep 15; aws logs get-query-results --profile 521-$E-Admin --region us-east-2 -
 
 Two open pieces belong to this. `vfrbm` is one route that reads up to 50 records, so
 that opening a big module takes about 6 calls instead of 280. PR #202 sets a limit on
-production's running copies; when it may merge is on `nils2`.
+production's running copies (`gjfs5`).
 
 ## Releasing the API
 
@@ -275,7 +275,7 @@ Compare with the data at the commit the index was built from
 ### Going back to an earlier index
 
 Both buckets keep every version of `db/pfsrd2.db`. The restore below is written from
-the bucket's settings and **has never been tried**:
+the bucket's settings and **has never been tried** (`t69wq`):
 
 ```bash
 B=521studios-production-pfsrd2-data; P=521-Production-Admin
@@ -296,7 +296,7 @@ check for lost ids can stop such a build if the newer data added records.
 | Change | What to do |
 |---|---|
 | New index, same schema version | Nothing. Monster Lab works saved creatures out again, because the index's MD5 is in its key |
-| New API code that changes results (an engine, credits) | Until `588g0` is done, **Monster Lab keeps old results**: its key has the index but not our code. It needs its own release that raises `version` in `service/internal/replay/replay.go`. Its fix, monster-lab #177, reads `X-Rules-Version`, so this API must send that header in production before #177 goes there |
+| New API code that changes results (an engine, credits) | Until `588g0` is done, **Monster Lab keeps old results**: its key has the index but not our code. It needs its own release that raises `version` in `service/internal/replay/replay.go`. Its fix, monster-lab #177, reads `X-Rules-Version`, which production sends since 2027-01-02 |
 | A new schema version | The apps first. Let's Roll refuses a version newer than `NEWEST_SCHEMA` in its `Monster.js` (1.5), and Monster Lab refuses one in a base creature above 1.4 |
 | A new kind of option or effect in the data | 521-engine, this API, and every app that shows the option first; the data last. An older app lists an option it can't carry out |
 | A route or parameter removed | Ask each app. The web apps and Let's Roll read `/api/pfsrd2` straight from the browser, and an open tab keeps its old code |
@@ -354,8 +354,8 @@ State, branches and next steps are on the tickets.
 | Ticket | What |
 |---|---|
 | `588g0` | Monster Lab doesn't notice new API code |
-| `hnwng`, `dx1wz`, `4hhyd`, `vfrbm`, `nils2` | signed calls, the visitor limit, many records in one call, #202 |
-| `qn7m4` | retire the Go template engine; first step is #196 |
+| `hnwng`, `dx1wz`, `4hhyd`, `vfrbm`, `gjfs5` | signed calls, the visitor limit, many records in one call, #202 |
+| `c7unw`, then `qn7m4` | runes on the JavaScript engine (#196), then delete the Go engine |
 | `4b67t` | runes on handwraps, #203 |
 | `x8h4a` | rituals have no level or traits in the index, so a level filter drops them |
 | `a2s8d` | Ghost resistance that goes by steps of level: waits for the schema and the data |
@@ -365,5 +365,5 @@ State, branches and next steps are on the tickets.
 | `lujf`, `7a75` | old record files left in S3 |
 | `tsdhu` | a setting nothing reads |
 
-Dependency PRs: #126 (goja) needs its own PR and the full engine comparison, since it
+Dependency PRs (`mo98c`): #126 (goja) needs its own PR and the full engine comparison, since it
 runs every template. #21 (SQLite) is marked abandoned by Renovate.
