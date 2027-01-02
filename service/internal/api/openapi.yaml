@@ -1498,6 +1498,9 @@ components:
           type: string
         s3_etag:
           type: string
+        code:
+          type: string
+          description: The git commit this API was built from. Results can change with it even when `local_etag` doesn't, so a cache of results needs both. Absent in a build made outside git.
         up_to_date:
           type: boolean
         last_checked:

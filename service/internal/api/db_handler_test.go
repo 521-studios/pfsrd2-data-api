@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"testing"
 
@@ -134,4 +135,23 @@ func TestDBRefreshAndStatus(t *testing.T) {
 			t.Errorf("status = %+v, want etag-f34 up to date", got)
 		}
 	})
+}
+
+func TestDBStatusNamesItsCode(t *testing.T) {
+	old := codeCommit
+	t.Cleanup(func() { codeCommit = old })
+	for commit, want := range map[string]any{"abc123": "abc123", "": nil} {
+		codeCommit = commit
+		var got map[string]any
+		if err := json.Unmarshal(serveDB(t, "GET", "/api/pfsrd2/db/status").Body.Bytes(), &got); err != nil {
+			t.Fatal(err)
+		}
+		if _, hasEtag := got["local_etag"]; got["code"] != want || !hasEtag {
+			t.Errorf("commit %q: got %v", commit, got)
+		}
+	}
+	info := &debug.BuildInfo{Settings: []debug.BuildSetting{{Key: "GOOS", Value: "linux"}, {Key: "vcs.revision", Value: "abc123"}}}
+	if revision(info) != "abc123" || revision(&debug.BuildInfo{}) != "" || revision(nil) != "" {
+		t.Error("revision doesn't read vcs.revision")
+	}
 }

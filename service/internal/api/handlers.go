@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/textproto"
 	"net/url"
+	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
@@ -954,13 +955,34 @@ func (h *handler) getEntryFull(w http.ResponseWriter, r *http.Request) {
 // GET /db/status
 // ---------------------------------------------------------------------------
 
+// codeCommit is the git commit Go stamped this build with; empty in tests and builds outside a checkout.
+var codeCommit = func() string {
+	info, _ := debug.ReadBuildInfo()
+	return revision(info)
+}()
+
+func revision(info *debug.BuildInfo) string {
+	if info == nil {
+		return ""
+	}
+	for _, s := range info.Settings {
+		if s.Key == "vcs.revision" {
+			return s.Value
+		}
+	}
+	return ""
+}
+
 func (h *handler) dbStatus(w http.ResponseWriter, r *http.Request) {
 	status := startup.Status()
 	if step, _, found := strings.Cut(status.LastError, ": "); found && !h.cfg.LocalRoutes {
 		// The rest is a raw S3 error, and this route is public. The watcher logs it.
 		status.LastError = step + " failed"
 	}
-	jsonOK(w, status)
+	jsonOK(w, struct {
+		startup.DBStatus
+		Code string `json:"code,omitempty"`
+	}{status, codeCommit})
 }
 
 // ---------------------------------------------------------------------------
