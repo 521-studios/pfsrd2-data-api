@@ -176,6 +176,9 @@ resource "aws_lambda_function" "api" {
   memory_size      = 1769 # one full vCPU: CPU share follows memory, and most requests wait on CPU
   timeout          = 30
 
+  # Production only. Above the highest it has needed.
+  reserved_concurrent_executions = var.env == "production" ? 300 : -1
+
   environment {
     variables = {
       BUCKET_NAME      = aws_s3_bucket.data.id
