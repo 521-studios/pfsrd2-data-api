@@ -9,12 +9,11 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"mime"
 	"mime/multipart"
 	"net/http"
 	"net/textproto"
 	"net/url"
-	"path/filepath"
+	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
@@ -53,28 +52,49 @@ type Config struct {
 // Router
 // ---------------------------------------------------------------------------
 
-func requestLogger(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		start := time.Now()
-		sw := &statusWriter{ResponseWriter: w, status: 200}
-		next.ServeHTTP(sw, r)
-		slog.Info("request",
-			"method", r.Method,
-			"path", r.URL.Path,
-			"status", sw.status,
-			"bytes", sw.bytes,
-			"duration", time.Since(start).Round(time.Millisecond),
-		)
-	})
+func requestLogger(countVisitor func(*http.Request) int) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			start := time.Now()
+			total := countVisitor(r)
+			sw := &statusWriter{ResponseWriter: w, status: 200}
+			next.ServeHTTP(sw, r)
+			attrs := []any{
+				"method", r.Method,
+				"path", r.URL.Path,
+				"status", sw.status,
+				"bytes", sw.bytes,
+				"duration", time.Since(start).Round(time.Millisecond),
+			}
+			if total > 0 {
+				attrs = append(attrs, "visitor_total", total)
+			}
+			slog.Info("request", attrs...)
+		})
+	}
 }
 
-const maxQueryLength = 200
+const (
+	maxQueryLength = 200
+	maxTraits      = 50
+	maxPageSize    = 1000
+	maxBodyBytes   = 1 << 20 // the largest creature with six templates on it is about 264 KB
+)
 
-// limitQuery refuses a q longer than any name in the index.
+// limitQuery refuses a q longer than any name in the index, more traits than
+// SQLite can take in one condition, and a page too large to send.
 func limitQuery(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if utf8.RuneCountInString(r.URL.Query().Get("q")) > maxQueryLength {
 			jsonError(w, fmt.Sprintf("q must be at most %d characters", maxQueryLength), http.StatusBadRequest)
+			return
+		}
+		if strings.Count(r.URL.Query().Get("traits"), ",") >= maxTraits || len(r.URL.Query()["trait"]) > maxTraits {
+			jsonError(w, fmt.Sprintf("at most %d traits", maxTraits), http.StatusBadRequest)
+			return
+		}
+		if queryInt(r, "limit", 0) > maxPageSize {
+			jsonError(w, fmt.Sprintf("limit must be at most %d", maxPageSize), http.StatusBadRequest)
 			return
 		}
 		next.ServeHTTP(w, r)
@@ -108,8 +128,8 @@ func (w *statusWriter) Write(b []byte) (int, error) {
 
 func NewRouter(cfg Config) *chi.Mux {
 	r := chi.NewRouter()
-	r.Use(requestLogger)
-	r.Use(startup.NudgeWatcher)
+	r.Use(requestLogger(visitorCounter()))
+	r.Use(startup.NudgeWatcher, versionHeader) // in this order: a nudge can change the index
 	h := &handler{cfg: cfg}
 
 	r.Route("/api/pfsrd2", func(r chi.Router) {
@@ -129,7 +149,6 @@ func NewRouter(cfg Config) *chi.Mux {
 		// POST chains onto the in-progress item in the body (stacking several
 		// modifications); GET always starts from the base S3 item.
 		r.Post("/entries/{itemGameID}/apply/{effectGameID}", h.applyToItemPost)
-		r.Get("/images/{category}/{filename}", h.serveImage)
 		r.Get("/db/status", h.dbStatus)
 		if cfg.LocalRoutes {
 			r.Post("/db/refresh", h.dbRefresh)
@@ -145,7 +164,7 @@ func NewRouter(cfg Config) *chi.Mux {
 
 		// /{type} — paginated list
 		// /{type}/{schema_version}/{book}/{filename} — full JSON from S3
-		r.Get("/{type}", h.listType)
+		r.With(limitQuery).Get("/{type}", h.listType)
 		r.Get("/{type}/{schemaVersion}/{book}/{filename}", h.getFullJSON)
 	})
 
@@ -636,7 +655,7 @@ func (h *handler) applyToItemPost(w http.ResponseWriter, r *http.Request) {
 	// An item doc is small; cap the body so a runaway/hostile payload can't be read
 	// unbounded into memory (an oversized body then fails the decode → 400).
 	var itemDoc map[string]any
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&itemDoc); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBodyBytes)).Decode(&itemDoc); err != nil {
 		jsonError(w, "invalid item body: "+err.Error(), http.StatusBadRequest)
 		return
 	}
@@ -684,7 +703,7 @@ func (h *handler) dispatchApply(w http.ResponseWriter, r *http.Request, itemDoc 
 			jsonError(w, "price must be add or replace", http.StatusBadRequest)
 			return
 		}
-		h.applyMutation(w, itemDoc, "material", effectEntry.Name, func() error {
+		h.applyMutation(w, r, itemDoc, "material", effectEntry, func() error {
 			return itemapply.ApplyMaterial(itemDoc, entryRef(effectEntry), effectEntry.Attrs, facts, pick)
 		})
 	case itemapply.KindSpell:
@@ -707,7 +726,7 @@ func (h *handler) applySpell(w http.ResponseWriter, r *http.Request, itemDoc map
 			return
 		}
 	}
-	h.applyMutation(w, itemDoc, "spell", spell.Name, func() error {
+	h.applyMutation(w, r, itemDoc, "spell", spell, func() error {
 		if err := itemapply.ApplySpell(itemDoc, holder.Attrs, spell.Name,
 			int64Deref(spell.AonID), rank, castRank, spellType); err != nil {
 			return err
@@ -723,13 +742,13 @@ func entryRef(e *db.Entry) itemapply.Ref {
 func (h *handler) applyRune(w http.ResponseWriter, r *http.Request, itemDoc map[string]any, host, rune *db.Entry, facts eligibility.ItemFacts) {
 	// Boundary: the rune must be eligible for this item (the API is the authority).
 	if err := itemapply.CheckRuneBoundary(rune.Attrs, facts); err != nil {
-		jsonError(w, err.Error(), applyStatus(err))
+		itemApplyError(w, r, err, rune)
 		return
 	}
 	// The item must take a rune record; refuse a malformed (POST) body up front,
 	// before the engine runs.
 	if err := itemapply.CheckRunesTarget(itemDoc); err != nil {
-		jsonError(w, err.Error(), http.StatusBadRequest)
+		itemApplyError(w, r, err, rune)
 		return
 	}
 	choices, err := itemapply.ParseChoices(r.URL.Query().Get("choices"))
@@ -762,7 +781,11 @@ func (h *handler) applyRune(w http.ResponseWriter, r *http.Request, itemDoc map[
 	}
 	item, changed, skipped, err := runRuneEngine(itemDoc, effects, label)
 	if err != nil {
-		internalError(w, r, "handler", err)
+		itemApplyError(w, r, fmt.Errorf("%w: %w", itemapply.ErrBadItem, err), rune)
+		return
+	}
+	if err := credit(item, runeDoc, false); err != nil {
+		itemApplyError(w, r, err, rune)
 		return
 	}
 	writeApplyResult(w, item, label, append(patches, changed...), skipped)
@@ -804,20 +827,20 @@ func diffing(doc map[string]any, category, label string, change func() error) ([
 
 // applyMutation runs a non-engine apply (material/spell), diffs the item before/after
 // into the same patch shape a rune apply returns, and writes the uniform response.
-func (h *handler) applyMutation(w http.ResponseWriter, itemDoc map[string]any, category, label string, apply func() error) {
+func (h *handler) applyMutation(w http.ResponseWriter, r *http.Request, itemDoc map[string]any, category string, effect *db.Entry, apply func() error) {
 	before, _ := json.Marshal(itemDoc)
 	if err := apply(); err != nil {
-		jsonError(w, err.Error(), applyStatus(err))
+		itemApplyError(w, r, err, effect)
 		return
 	}
 	after, _ := json.Marshal(itemDoc)
-	patches, err := template.DiffPatch(before, after, category, label)
+	patches, err := template.DiffPatch(before, after, category, effect.Name)
 	if err != nil {
 		slog.Error("applyMutation: diff", "err", err)
 		jsonError(w, "internal error", http.StatusInternalServerError)
 		return
 	}
-	writeApplyResult(w, itemDoc, label, patches, nil)
+	writeApplyResult(w, itemDoc, effect.Name, patches, nil)
 }
 
 // writeApplyResult is the single item-apply contract for all effect kinds:
@@ -834,13 +857,19 @@ func writeApplyResult(w http.ResponseWriter, item map[string]any, applied string
 	jsonOK(w, result)
 }
 
-// applyStatus maps an apply error to a status: a boundary refusal is 409, any other
-// (a malformed document, a diff failure) is a server error.
-func applyStatus(err error) int {
-	if errors.Is(err, itemapply.ErrIneligible) {
-		return http.StatusConflict
+// itemApplyError answers 409 for an effect the item can't take, and 400 for a posted
+// item that is malformed. Anything else, a stored item included, is a fault in our data.
+// The caller's item can be quoted in the error, so that log names only the effect.
+func itemApplyError(w http.ResponseWriter, r *http.Request, err error, effect *db.Entry) {
+	switch {
+	case errors.Is(err, itemapply.ErrIneligible):
+		jsonError(w, err.Error(), http.StatusConflict)
+	case errors.Is(err, itemapply.ErrBadItem) && r.Method == http.MethodPost:
+		slog.WarnContext(r.Context(), "item apply refused", "effect", cmp.Or(effect.EntryID, effect.GameID))
+		jsonError(w, err.Error(), http.StatusBadRequest)
+	default:
+		internalError(w, r, "item apply", err)
 	}
-	return http.StatusInternalServerError
 }
 
 // fetchDoc pulls an entry's JSON from S3 and unmarshals it to a map. The cause of
@@ -923,47 +952,37 @@ func (h *handler) getEntryFull(w http.ResponseWriter, r *http.Request) {
 }
 
 // ---------------------------------------------------------------------------
-// GET /images/{category}/{filename}
-// ---------------------------------------------------------------------------
-
-func (h *handler) serveImage(w http.ResponseWriter, r *http.Request) {
-	category := urlParam(r, "category")
-	filename := urlParam(r, "filename")
-
-	if strings.Contains(category, "..") || strings.Contains(filename, "..") ||
-		strings.Contains(category, "/") || strings.Contains(filename, "/") {
-		http.Error(w, "invalid path component", http.StatusBadRequest)
-		return
-	}
-
-	key := "images/" + category + "/" + filename
-
-	body, err := h.cfg.S3Client.GetObject(r.Context(), key)
-	if err != nil {
-		if isNotFound(err) {
-			http.NotFound(w, r)
-		} else {
-			slog.ErrorContext(r.Context(), "failed to get image from s3", "key", key, "err", err)
-			http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
-		}
-		return
-	}
-	defer body.Close()
-
-	contentType := mime.TypeByExtension(filepath.Ext(filename))
-	if contentType == "" {
-		contentType = "application/octet-stream"
-	}
-	w.Header().Set("Content-Type", contentType)
-	w.Header().Set("Cache-Control", "public, max-age=86400")
-	if _, err := io.Copy(w, body); err != nil {
-		slog.ErrorContext(r.Context(), "failed to write image to response", "key", key, "err", err)
-	}
-}
-
-// ---------------------------------------------------------------------------
 // GET /db/status
 // ---------------------------------------------------------------------------
+
+// codeCommit is the git commit Go stamped this build with; empty in tests and builds outside a checkout.
+var codeCommit = func() string {
+	info, _ := debug.ReadBuildInfo()
+	return revision(info)
+}()
+
+func revision(info *debug.BuildInfo) string {
+	if info == nil {
+		return ""
+	}
+	for _, s := range info.Settings {
+		if s.Key == "vcs.revision" {
+			return s.Value
+		}
+	}
+	return ""
+}
+
+// versionHeader names the index and code that answer. Running copies change one by
+// one, so a caller that caches results can't take them from another reply's /db/status.
+func versionHeader(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if etag := startup.Status().LocalEtag; etag != "" && codeCommit != "" {
+			w.Header().Set("X-Rules-Version", strings.Trim(etag, `"`)+"-"+codeCommit)
+		}
+		next.ServeHTTP(w, r)
+	})
+}
 
 func (h *handler) dbStatus(w http.ResponseWriter, r *http.Request) {
 	status := startup.Status()
@@ -971,7 +990,10 @@ func (h *handler) dbStatus(w http.ResponseWriter, r *http.Request) {
 		// The rest is a raw S3 error, and this route is public. The watcher logs it.
 		status.LastError = step + " failed"
 	}
-	jsonOK(w, status)
+	jsonOK(w, struct {
+		startup.DBStatus
+		Code string `json:"code,omitempty"`
+	}{status, codeCommit})
 }
 
 // ---------------------------------------------------------------------------
@@ -1020,7 +1042,7 @@ func (h *handler) applyTemplateByID(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	resp, err := h.applyTemplate(r.Context(), creature, tmpl, nil, jsengine.Finders{})
+	resp, err := h.applyAndCredit(r.Context(), creature, tmpl, nil, jsengine.Finders{}, false)
 	if err != nil {
 		internalError(w, r, "handler", err)
 		return
@@ -1041,7 +1063,7 @@ func (h *handler) applyTemplateInline(w http.ResponseWriter, r *http.Request) {
 		Template        *template.TemplateJSON     `json:"template,omitempty"`
 		Selections      []template.SelectionChoice `json:"selections,omitempty"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBodyBytes)).Decode(&body); err != nil {
 		jsonError(w, "invalid request body", http.StatusBadRequest)
 		return
 	}
@@ -1069,7 +1091,7 @@ func (h *handler) applyTemplateInline(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	resp, err := h.applyTemplate(r.Context(), body.Creature, tmpl, body.Selections, jsengine.Finders{Spell: h.spellFinder(r), Record: h.recordFinder(w, r)})
+	resp, err := h.applyAndCredit(r.Context(), body.Creature, tmpl, body.Selections, jsengine.Finders{Spell: h.spellFinder(r), Record: h.recordFinder(w, r)}, body.Template != nil)
 	if err != nil {
 		applyError(w, r, err, body.Template != nil)
 		return
@@ -1125,9 +1147,9 @@ func (e *effectShape) hole() string {
 	return ""
 }
 
-// applyError answers 400 for a bad selection, and for a template of the caller's own that can't be applied.
+// applyError answers 400 for a bad selection, for a creature that can't take a credit, and for a template of the caller's own that can't be applied.
 func applyError(w http.ResponseWriter, r *http.Request, err error, callersTemplate bool) {
-	if errors.Is(err, template.ErrBadSelection) || callersTemplate && !errors.Is(err, errOurs) {
+	if errors.Is(err, template.ErrBadSelection) || errors.Is(err, errOtherLicences) || callersTemplate && !errors.Is(err, errOurs) {
 		// Monster Lab sends options out of our own entries, so this can be a fault in our data.
 		// The error can quote what a person typed, so the caller gets it and the log doesn't (wyng6).
 		slog.WarnContext(r.Context(), "template apply refused", "reason", jsengine.Reason(err))

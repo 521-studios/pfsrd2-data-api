@@ -156,9 +156,8 @@ func (r Ref) addIDs(rec map[string]any) {
 	}
 }
 
-// ErrBadItem marks an item document a rune can't be recorded on (no stat_block,
-// or a stat_block.runes that isn't a list): a client error (400), checked before
-// anything is applied.
+// ErrBadItem marks an item document that can't take the effect, such as one with no
+// stat_block: a client error (400).
 var ErrBadItem = errors.New("bad item")
 
 // CheckRunesTarget reports whether AppendRune can record onto itemDoc. A null

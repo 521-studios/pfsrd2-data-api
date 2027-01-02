@@ -7,6 +7,11 @@ info:
     Every parameter that takes an entry's id (`gameID`, `template`,
     `template_game_id` and so on) takes its `entry_id`, or a deprecated alias:
     its game_id, or an id it had before.
+
+    Every reply has the header `X-Rules-Version`: one opaque string for the index
+    and the code that answered. Key a cache of results by it. Running copies
+    change one by one, so two replies can differ for some minutes after a release
+    or an index change. It is absent in a build made outside git.
   version: 0.1.0
 
 servers:
@@ -89,7 +94,7 @@ paths:
             enum: [legacy, remastered]
         - name: traits
           in: query
-          description: Comma-separated trait names to filter by
+          description: Comma-separated trait names to filter by, at most 50
           schema:
             type: string
         - $ref: "#/components/parameters/Category"
@@ -104,6 +109,7 @@ paths:
           schema:
             type: integer
             default: 20
+            maximum: 1000
         - name: offset
           in: query
           schema:
@@ -137,7 +143,7 @@ paths:
                   - $ref: "#/components/schemas/SearchResult"
                   - $ref: "#/components/schemas/PairResult"
         "400":
-          description: Invalid price_min, price_max, level_min, level_max, sort or tradition value, or a parameter that doesn't go with `pairs` or needs it
+          description: Invalid price_min, price_max, level_min, level_max, sort or tradition value, a `q`, `limit` or number of traits over its maximum, or a parameter that doesn't go with `pairs` or needs it
           content:
             application/json:
               schema:
@@ -330,7 +336,7 @@ paths:
               type: string
         - name: trait
           in: query
-          description: Already-selected traits. Results co-occur with all of them.
+          description: Already-selected traits, at most 50. Results co-occur with all of them.
           explode: true
           schema:
             type: array
@@ -671,7 +677,9 @@ paths:
       description: |
         Fetches the base item from S3, applies the effect, and returns the
         modified item. The apply is boundary-checked against the eligibility
-        rules; an ineligible effect is refused with 409.
+        rules; an ineligible effect is refused with 409. An item credits the
+        licence of each rune put on it, as `/templates/apply` credits a template's;
+        a material or spell adds no credit.
       responses:
         "200":
           $ref: "#/components/responses/ItemApplyResult"
@@ -685,6 +693,8 @@ paths:
           $ref: "#/components/responses/ItemApplyError"
         "422":
           $ref: "#/components/responses/ItemApplyError"
+        "500":
+          $ref: "#/components/responses/Error"
         "502":
           $ref: "#/components/responses/ItemApplyError"
     post:
@@ -715,38 +725,10 @@ paths:
           $ref: "#/components/responses/ItemApplyError"
         "422":
           $ref: "#/components/responses/ItemApplyError"
+        "500":
+          $ref: "#/components/responses/Error"
         "502":
           $ref: "#/components/responses/ItemApplyError"
-
-  /images/{category}/{filename}:
-    get:
-      operationId: getImage
-      summary: Stream an image from S3
-      parameters:
-        - name: category
-          in: path
-          required: true
-          schema:
-            type: string
-        - name: filename
-          in: path
-          required: true
-          schema:
-            type: string
-      responses:
-        "200":
-          description: The image bytes, with a Content-Type from the file extension
-          content:
-            image/*:
-              schema:
-                type: string
-                format: binary
-        "400":
-          description: A path component contains ".." or "/"
-        "404":
-          description: No such image
-        "500":
-          description: S3 read failed
 
   /db/status:
     get:
@@ -823,6 +805,8 @@ paths:
         alternate template for the creature's edition via the `alternates` table.
         For example, requesting the remastered Elite (MonsterTemplates:22) for a
         legacy creature will automatically use the legacy Elite (MonsterTemplates:1).
+
+        The creature credits the template's licence, as in `/templates/apply`.
       parameters:
         - name: monsterGameID
           in: path
@@ -874,6 +858,12 @@ paths:
 
         Supports chaining: submit the creature part from a previous response
         as `creature` with a new template.
+
+        The returned creature credits the template's licence. The credits go into the
+        creature's licence of the same name, in `license`, nested in its `sections` or
+        in `other_licenses`; if it has none, the whole licence is added to
+        `other_licenses`, a list. The patches don't show it. A template sent inline
+        needs no licence.
       requestBody:
         required: true
         content:
@@ -885,9 +875,10 @@ paths:
           $ref: "#/components/responses/TemplateApplyResult"
         "400":
           description: |
-            Invalid request: an unreadable body, no creature or template, an inline
+            Invalid request: an unreadable body or one over 1 MiB, no creature or template, an inline
             template that can't be applied, or a bad selection (an unknown or repeated
-            id, or an answer the choice doesn't allow)
+            id, or an answer the choice doesn't allow), or a creature whose
+            `other_licenses` isn't a list
           content:
             application/json:
               schema:
@@ -948,7 +939,7 @@ paths:
                 items:
                   $ref: "#/components/schemas/ResolvedRef"
         "400":
-          description: An unreadable body, or more than 500 refs
+          description: A body that is unreadable or over 1 MiB, or more than 500 refs
           content:
             application/json:
               schema:
@@ -1069,6 +1060,7 @@ paths:
           schema:
             type: integer
             default: 20
+            maximum: 1000
         - name: offset
           in: query
           schema:
@@ -1081,6 +1073,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/SearchResult"
+        "400":
+          $ref: "#/components/responses/Error"
 
   /{type}/{schemaVersion}/{book}/{filename}:
     get:
@@ -1509,6 +1503,9 @@ components:
           type: string
         s3_etag:
           type: string
+        code:
+          type: string
+          description: The git commit this API was built from. Absent in a build made outside git.
         up_to_date:
           type: boolean
         last_checked:
@@ -2156,7 +2153,7 @@ components:
     Traits:
       name: traits
       in: query
-      description: Comma-separated trait names; every one must match
+      description: Comma-separated trait names, at most 50; every one must match
       schema:
         type: string
     Category:
@@ -2291,7 +2288,7 @@ components:
 
     ItemApplyError:
       description: |
-        400 bad body, malformed `choices`, or the effect is not a rune/material/spell; 409 the effect
+        400 a body that is unreadable, over 1 MiB, can't take the effect or whose `other_licenses` isn't a list, malformed `choices`, or the effect is not a rune/material/spell; 409 the effect
         is ineligible for the item, or several entries share a game_id in the
         path (then with `candidates`, as in SharedID); 422 the rune has no usable variant for the
         requested grade; 502 an item or rune document could not be fetched
