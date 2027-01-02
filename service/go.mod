@@ -9,7 +9,7 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/dynamodb v1.76.6
 	github.com/aws/aws-sdk-go-v2/service/s3 v1.119.6
 	github.com/awslabs/aws-lambda-go-api-proxy v0.16.2
-	github.com/dop251/goja v0.0.0-20261220122146-9812e7653544
+	github.com/dop251/goja v0.0.0-20270101231914-ac483033daac
 	github.com/go-chi/chi/v5 v5.5.0
 	github.com/google/uuid v1.6.0
 	github.com/wI2L/jsondiff v0.7.0
@@ -34,7 +34,7 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/ssooidc v1.46.6 // indirect
 	github.com/aws/aws-sdk-go-v2/service/sts v1.57.6 // indirect
 	github.com/aws/smithy-go v1.33.1 // indirect
-	github.com/dlclark/regexp2/v2 v2.14.0 // indirect
+	github.com/dlclark/regexp2/v2 v2.19.0 // indirect
 	github.com/dustin/go-humanize v1.0.1 // indirect
 	github.com/go-sourcemap/sourcemap v2.1.3+incompatible // indirect
 	github.com/google/pprof v0.0.0-20240409012703-83162a5b38cd // indirect
