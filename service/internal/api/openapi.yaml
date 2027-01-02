@@ -7,6 +7,11 @@ info:
     Every parameter that takes an entry's id (`gameID`, `template`,
     `template_game_id` and so on) takes its `entry_id`, or a deprecated alias:
     its game_id, or an id it had before.
+
+    Every reply has the header `X-Rules-Version`: one opaque string for the index
+    and the code that answered. Key a cache of results by it. Running copies
+    change one by one, so two replies can differ for some minutes after a release
+    or an index change. It is absent in a build made outside git.
   version: 0.1.0
 
 servers:
@@ -1500,7 +1505,7 @@ components:
           type: string
         code:
           type: string
-          description: The git commit this API was built from. Results can change with it even when `local_etag` doesn't, so a cache of results needs both. Absent in a build made outside git.
+          description: The git commit this API was built from. Absent in a build made outside git.
         up_to_date:
           type: boolean
         last_checked:

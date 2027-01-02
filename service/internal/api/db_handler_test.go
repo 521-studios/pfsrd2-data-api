@@ -135,6 +135,22 @@ func TestDBRefreshAndStatus(t *testing.T) {
 			t.Errorf("status = %+v, want etag-f34 up to date", got)
 		}
 	})
+
+	t.Run("every reply names the index and the code", func(t *testing.T) {
+		old := codeCommit
+		t.Cleanup(func() { codeCommit = old })
+		codeCommit = "abc123"
+		for path, code := range map[string]int{"/api/pfsrd2/db/status": 200, "/api/pfsrd2/entries/by-aonid/Spells/abc": 400, "/nowhere": 404} {
+			w := serveDB(t, "GET", path)
+			if got := w.Header().Get("X-Rules-Version"); w.Code != code || got != "etag-f34-abc123" {
+				t.Errorf("%s: %d with version %q, want %d with etag-f34-abc123", path, w.Code, got, code)
+			}
+		}
+		codeCommit = ""
+		if got := serveDB(t, "GET", "/api/pfsrd2/db/status").Header().Values("X-Rules-Version"); got != nil {
+			t.Errorf("version %q without a commit, want no header", got)
+		}
+	})
 }
 
 func TestDBStatusNamesItsCode(t *testing.T) {
