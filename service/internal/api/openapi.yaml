@@ -672,7 +672,9 @@ paths:
       description: |
         Fetches the base item from S3, applies the effect, and returns the
         modified item. The apply is boundary-checked against the eligibility
-        rules; an ineligible effect is refused with 409.
+        rules; an ineligible effect is refused with 409. An item credits the
+        licence of each rune put on it, as `/templates/apply` credits a template's;
+        a material or spell adds no credit.
       responses:
         "200":
           $ref: "#/components/responses/ItemApplyResult"
@@ -686,6 +688,8 @@ paths:
           $ref: "#/components/responses/ItemApplyError"
         "422":
           $ref: "#/components/responses/ItemApplyError"
+        "500":
+          $ref: "#/components/responses/Error"
         "502":
           $ref: "#/components/responses/ItemApplyError"
     post:
@@ -716,6 +720,8 @@ paths:
           $ref: "#/components/responses/ItemApplyError"
         "422":
           $ref: "#/components/responses/ItemApplyError"
+        "500":
+          $ref: "#/components/responses/Error"
         "502":
           $ref: "#/components/responses/ItemApplyError"
 
@@ -794,6 +800,8 @@ paths:
         alternate template for the creature's edition via the `alternates` table.
         For example, requesting the remastered Elite (MonsterTemplates:22) for a
         legacy creature will automatically use the legacy Elite (MonsterTemplates:1).
+
+        The creature credits the template's licence, as in `/templates/apply`.
       parameters:
         - name: monsterGameID
           in: path
@@ -845,6 +853,12 @@ paths:
 
         Supports chaining: submit the creature part from a previous response
         as `creature` with a new template.
+
+        The returned creature credits the template's licence. The credits go into the
+        creature's licence of the same name, in `license`, nested in its `sections` or
+        in `other_licenses`; if it has none, the whole licence is added to
+        `other_licenses`, a list. The patches don't show it. A template sent inline
+        needs no licence.
       requestBody:
         required: true
         content:
@@ -858,7 +872,8 @@ paths:
           description: |
             Invalid request: an unreadable body or one over 1 MiB, no creature or template, an inline
             template that can't be applied, or a bad selection (an unknown or repeated
-            id, or an answer the choice doesn't allow)
+            id, or an answer the choice doesn't allow), or a creature whose
+            `other_licenses` isn't a list
           content:
             application/json:
               schema:
@@ -2265,7 +2280,7 @@ components:
 
     ItemApplyError:
       description: |
-        400 a body that is unreadable, over 1 MiB or can't take the effect, malformed `choices`, or the effect is not a rune/material/spell; 409 the effect
+        400 a body that is unreadable, over 1 MiB, can't take the effect or whose `other_licenses` isn't a list, malformed `choices`, or the effect is not a rune/material/spell; 409 the effect
         is ineligible for the item, or several entries share a game_id in the
         path (then with `candidates`, as in SharedID); 422 the rune has no usable variant for the
         requested grade; 502 an item or rune document could not be fetched
